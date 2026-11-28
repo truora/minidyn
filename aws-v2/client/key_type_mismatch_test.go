@@ -12,6 +12,10 @@ import (
 
 const keyTypeMismatchMsg = "ValidationException: One or more parameter values were invalid: Type mismatch for key"
 
+// A transaction reports the items it rejects as cancellation reasons: DynamoDB Local cancels
+// a TransactWriteItems whose Put has a key of the wrong type with a ValidationError reason.
+const transactKeyTypeMismatchMsg = "TransactionCanceledException: Transaction cancelled, please refer cancellation reasons for specific reasons [ValidationError]"
+
 func TestKeyTypeMismatch(t *testing.T) {
 	t.Parallel()
 
@@ -98,7 +102,13 @@ func TestKeyTypeMismatch(t *testing.T) {
 
 			err := op(client)
 			require.Error(t, err)
-			require.Contains(t, err.Error(), keyTypeMismatchMsg)
+
+			want := keyTypeMismatchMsg
+			if name == "TransactWriteItemsPut" {
+				want = transactKeyTypeMismatchMsg
+			}
+
+			require.Contains(t, err.Error(), want)
 		})
 	}
 }

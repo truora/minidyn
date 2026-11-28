@@ -124,8 +124,10 @@ engine's behavior separately:
   [GSI guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html)
   and the
   [`AttributeDefinition`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_AttributeDefinition.html)
-  reference). The test asserts the rejection on minidyn and the success on
-  Local. Inside a transaction, Local reports every item of the request, not
+  reference). A `TransactWriteItems` `Update` of such a key behaves the same:
+  Local runs it, minidyn cancels the transaction with a `ValidationError`
+  reason. The test asserts the rejection on minidyn and the success on Local,
+  for both calls. Inside a transaction, Local reports every item of the request, not
   only the first, as `ValidationError` before it runs any (a
   `TransactionCanceledException` whose reasons are `ValidationError` for the
   items with an N or B index key under an S key); minidyn reports the first

@@ -229,6 +229,22 @@ func (ks keySchema) emptyKeyAttr(item map[string]*types.Item) (attr, kind string
 	return "", ""
 }
 
+// declaredEmptyKeyAttr is emptyKeyAttr for an item put: a value is empty only when it has the
+// type attrs declares for its attribute, since one of another type is a type mismatch.
+func (ks keySchema) declaredEmptyKeyAttr(attrs map[string]string, item map[string]*types.Item) (attr, kind string) {
+	for _, attr := range []string{ks.HashKey, ks.RangeKey} {
+		if attr == "" {
+			continue
+		}
+
+		if kind := emptyValueKind(item[attr]); kind != "" && wrongTypeName(item[attr], attrs[attr]) == "" {
+			return attr, kind
+		}
+	}
+
+	return "", ""
+}
+
 // wrongTypeName is the type of it when it differs from the declared type want, and "" when it
 // is the declared one, has no recognizable type or the attribute has no declared type.
 func wrongTypeName(it *types.Item, want string) string {

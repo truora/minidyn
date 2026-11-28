@@ -2160,7 +2160,11 @@ type indexKeyViolation struct {
 // the hash key of an index before its range key, checking both problems on an attribute
 // together. Within a kind the order is by name: Local's own order among several local indexes is
 // unverified, and the table does not keep the declaration order.
-func (t *Table) firstIndexKeyViolation(item map[string]*types.Item) indexKeyViolation {
+//
+// An empty value of another type than the index declares is told by the caller's path: an
+// update expression reports it as empty (emptyOfAnyType), as a whole item put does not, since
+// there it is a type mismatch and only a value of the declared type is empty.
+func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyType bool) indexKeyViolation {
 	names := t.sortedIndexNames()
 	slices.SortStableFunc(names, func(a, b string) int {
 		return cmp.Compare(indexKindRank(t.Indexes[a]), indexKindRank(t.Indexes[b]))
@@ -2174,11 +2178,13 @@ func (t *Table) firstIndexKeyViolation(item map[string]*types.Item) indexKeyViol
 				continue
 			}
 
-			if kind := emptyValueKind(item[attr]); kind != "" {
+			actual := wrongTypeName(item[attr], t.AttributesDef[attr])
+
+			if kind := emptyValueKind(item[attr]); kind != "" && (emptyOfAnyType || actual == "") {
 				return indexKeyViolation{index: name, attr: attr, empty: kind}
 			}
 
-			if actual := wrongTypeName(item[attr], t.AttributesDef[attr]); actual != "" {
+			if actual != "" {
 				return indexKeyViolation{index: name, attr: attr, actual: actual}
 			}
 		}
@@ -2198,9 +2204,10 @@ func indexKindRank(idx *index) int {
 
 // validateItemKeyValues rejects an item whose primary key or index key attributes hold an
 // empty value or one of the wrong type. DynamoDB Local reports the empty values of the primary
-// key, then its types, then the index keys.
+// key, then its types, then the index keys. An empty value of another type than the key
+// declares is a type mismatch, not an empty value.
 func (t *Table) validateItemKeyValues(item map[string]*types.Item) error {
-	if attr, kind := t.KeySchema.emptyKeyAttr(item); attr != "" {
+	if attr, kind := t.KeySchema.declaredEmptyKeyAttr(t.AttributesDef, item); attr != "" {
 		return emptyKeyError(kind, PrimaryIndexName, attr)
 	}
 
@@ -2208,7 +2215,7 @@ func (t *Table) validateItemKeyValues(item map[string]*types.Item) error {
 		return err
 	}
 
-	if v := t.firstIndexKeyViolation(item); v.index != "" {
+	if v := t.firstIndexKeyViolation(item, false); v.index != "" {
 		if v.empty != "" {
 			return emptyKeyError(v.empty, v.index, v.attr)
 		}
@@ -2222,7 +2229,7 @@ func (t *Table) validateItemKeyValues(item map[string]*types.Item) error {
 // validateUpdatedIndexKeys rejects an updated item whose index key attributes hold an empty
 // value, with the message DynamoDB gives for an update expression, or one of the wrong type.
 func (t *Table) validateUpdatedIndexKeys(item map[string]*types.Item) error {
-	if v := t.firstIndexKeyViolation(item); v.index != "" {
+	if v := t.firstIndexKeyViolation(item, true); v.index != "" {
 		if v.empty != "" {
 			return errors.New(types.WithDetail(emptyKeyValuePrefix+updateIndexKeyText+fmt.Sprintf(emptyKeyValueText, v.empty),
 				"index", v.index, "attribute", v.attr))
@@ -2234,6 +2241,8 @@ func (t *Table) validateUpdatedIndexKeys(item map[string]*types.Item) error {
 	return nil
 }
 
+// indexKeysOf computes the key item has in every secondary index, by index name ("" when it
+// is not indexed there). It fails when an index rejects the item, before anything is written.
 func (t *Table) indexKeysOf(item map[string]*types.Item) (map[string]string, error) {
 	keys := make(map[string]string, len(t.Indexes))
 

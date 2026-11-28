@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -159,4 +160,96 @@ func TestTable_indexKeyMismatchCancellationCode(t *testing.T) {
 
 	_, err = table.Put(&types.PutItemInput{Item: ikItem(map[string]*types.Item{"type": emptyS()})})
 	require.Empty(t, CancellationCodeOf(err))
+}
+
+// An empty value of another type than the key declares is a type mismatch when an item is put,
+// in the primary key and in an index key, and an empty value error when an update writes it to
+// an index key: DynamoDB Local checks the types of a put first and the empty values of an
+// update first.
+func TestTable_PutEmptyValueOfWrongTypeIsTypeMismatch(t *testing.T) {
+	cases := []struct {
+		attr string
+		want string
+	}{
+		{"id", "Type mismatch for key"},
+		{"name", "Type mismatch for key"},
+		{"type", indexKeyMismatchMsg},
+		{"rank", indexKeyMismatchMsg},
+		{"l", indexKeyMismatchMsg},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.attr, func(t *testing.T) {
+			table := ikTable(t)
+
+			_, err := table.Put(&types.PutItemInput{Item: ikItem(map[string]*types.Item{tt.attr: emptyB()})})
+			require.ErrorContains(t, err, tt.want)
+			require.NotContains(t, err.Error(), "empty")
+			require.Empty(t, table.Data)
+		})
+	}
+}
+
+func TestTable_PutEmptyValueOfDeclaredTypeIsEmptyValueError(t *testing.T) {
+	_, err := ikTable(t).Put(&types.PutItemInput{Item: ikItem(map[string]*types.Item{"type": emptyS()})})
+	require.ErrorContains(t, err, "cannot contain an empty string value")
+
+	table := ikTable(t)
+	table.AttributesDef["type"] = "B"
+
+	_, err = table.Put(&types.PutItemInput{Item: ikItem(map[string]*types.Item{"type": emptyB()})})
+	require.ErrorContains(t, err, "cannot contain an empty binary value")
+}
+
+func TestTable_UpdatedEmptyValueOfWrongTypeIsEmptyValueError(t *testing.T) {
+	for attr, want := range map[string]string{
+		"type": "index: by-type; attribute: type",
+		"rank": "index: by-type; attribute: rank",
+		"l":    "index: zz-local; attribute: l",
+	} {
+		t.Run(attr, func(t *testing.T) {
+			item := ikItem(map[string]*types.Item{attr: emptyB()})
+
+			err := ikTable(t).validateUpdatedIndexKeys(item)
+			require.ErrorContains(t, err, "cannot contain an empty binary value")
+			require.ErrorContains(t, err, want)
+		})
+	}
+}
+
+// A type mismatch of the primary key is a ValidationError of the item in a transaction too.
+func TestTable_primaryKeyMismatchCancellationCode(t *testing.T) {
+	table := ikTable(t)
+
+	for _, wrong := range []*types.Item{{N: new("1")}, emptyB()} {
+		_, err := table.Put(&types.PutItemInput{Item: ikItem(map[string]*types.Item{"name": wrong})})
+		require.ErrorContains(t, err, "Type mismatch for key")
+		require.Equal(t, "ValidationError", CancellationCodeOf(err))
+	}
+}
+
+func TestCancellationReasonMessage(t *testing.T) {
+	require.Equal(t, "plain", CancellationReasonMessage(errors.New("plain | index: x")))
+	require.Equal(t, "typed", CancellationReasonMessage(types.NewError("ValidationException", "typed | a: b", nil)))
+	require.Equal(t, "no detail", CancellationReasonMessage(errors.New("no detail")))
+}
+
+func TestCancellingErrorKeepsTheValidationError(t *testing.T) {
+	_, err := ikTable(t).Put(&types.PutItemInput{Item: ikItem(map[string]*types.Item{"type": {N: new("1")}})})
+
+	verr, ok := errors.AsType[types.Error](err)
+	require.True(t, ok)
+	require.Equal(t, "ValidationException", verr.Code())
+	require.Contains(t, verr.Message(), indexKeyMismatchMsg)
+	require.NoError(t, verr.OrigErr())
+	require.Equal(t, "ValidationException: "+verr.Message(), err.Error())
+}
+
+func TestTable_checkedIndexKeysOfFailsAsValidationException(t *testing.T) {
+	_, err := ikTable(t).checkedIndexKeysOf(ikItem(map[string]*types.Item{"type": {N: new("1")}}))
+	require.Error(t, err)
+
+	verr, ok := errors.AsType[types.Error](err)
+	require.True(t, ok)
+	require.Equal(t, "ValidationException", verr.Code())
 }

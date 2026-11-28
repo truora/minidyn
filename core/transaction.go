@@ -94,12 +94,12 @@ func CancellationCodeOf(err error) string {
 	return ""
 }
 
-// validationFailure is err as a ValidationException. A type mismatch of an index key carries
-// the ValidationError code of a transaction item.
+// validationFailure is err as a ValidationException. A type mismatch of a key or of an index key
+// carries the ValidationError code of a transaction item.
 func validationFailure(err error) error {
 	verr := types.NewError("ValidationException", err.Error(), nil)
 
-	if errors.Is(err, ErrIndexKeyTypeMismatch) {
+	if errors.Is(err, ErrIndexKeyTypeMismatch) || errors.Is(err, ErrKeyTypeMismatch) {
 		return cancellingError{inner: verr, code: CancellationReasonCodeValidationError}
 	}
 

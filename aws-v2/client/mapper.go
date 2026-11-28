@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -300,6 +301,27 @@ func mapDynamoToTypesSliceItem(input []dynamodbtypes.AttributeValue) []*types.It
 	return output
 }
 
+// emptyForNilMembers gives a nil member of a Binary Set as an empty one, as it goes over the wire,
+// not as the JSON null that validation rejects (#281). The caller's slice stays as it was.
+func emptyForNilMembers(bs [][]byte) [][]byte {
+	cloned := false
+
+	for i, m := range bs {
+		if m != nil {
+			continue
+		}
+
+		if !cloned {
+			bs = slices.Clone(bs)
+			cloned = true
+		}
+
+		bs[i] = []byte{}
+	}
+
+	return bs
+}
+
 func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
 	// Keep a nil AttributeValue nil so the validation rejects it (#268). The real SDK never sends
 	// a JSON null for it: an untyped nil inside an L is dropped ([a, nil] is sent as [a]), and a
@@ -328,7 +350,7 @@ func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
 			bs = [][]byte{}
 		}
 
-		return &types.Item{BS: bs}
+		return &types.Item{BS: emptyForNilMembers(bs)}
 	}
 
 	itemS, ok := item.(*dynamodbtypes.AttributeValueMemberS)

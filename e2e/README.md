@@ -213,6 +213,20 @@ engine's behavior separately:
   from the conditions DynamoDB gives them for, so the minidyn-only detail after
   ` | ` says what happened. The one-sided limit on `UpdateTable` is no longer
   one of these: the documentation allows it (see above).
+- **A null member of a Binary Set** (`TestE2E_NullBinarySetMember`). DynamoDB
+  Local rejects a null member of a String Set ("An string set may not have a
+  null string as a member") and of a Number Set ("A value provided cannot be
+  converted into a number") with a `ValidationException`, in a written item
+  and in the value of an expression, nested ones included
+  (`TestE2E_NullSetElements`). For a Binary Set it answers a 500
+  `InternalFailure`, and it does so before any other check of the request: a bad
+  number, an empty set or a duplicate member anywhere in the value, before or
+  after the null, gives the same 500. minidyn rejects it with a
+  `ValidationException` ("One or more parameter values were invalid: A binary
+  set may not have a null binary as a member"), a choice of ours since the
+  documentation names no error for it, and also ahead of every other problem of
+  the value. The test asserts each engine's answer. The SDK cannot send a null
+  member: the cases rewrite the request body on the wire.
 - **Capacity for a new global secondary index of an on-demand table**
   (`TestE2E_GlobalIndexCapacityOnDemandCreate`). DynamoDB Local accepts it:
   `CreateTable` stores the capacity (even `0`) and an `UpdateTable` that

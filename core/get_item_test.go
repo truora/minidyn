@@ -218,6 +218,7 @@ func TestValidateBatchGetKeys(t *testing.T) {
 		return m
 	}
 	nkey := func(v string) map[string]*types.Item { return map[string]*types.Item{"id": n(v)} }
+	ekey := func() map[string]*types.Item { return map[string]*types.Item{"id": {SS: []*string{}}} }
 	keys := func(k ...map[string]*types.Item) []map[string]*types.Item { return k }
 	many := func(count int) []map[string]*types.Item {
 		out := make([]map[string]*types.Item, count)
@@ -235,6 +236,7 @@ func TestValidateBatchGetKeys(t *testing.T) {
 		numMsg       = "A value provided cannot be converted into a number"
 		precisionMsg = "DynamoDB only supports precision up to 38 digits"
 		overflowMsg  = "Number overflow. Attempting to store a number with magnitude larger than supported range"
+		emptySetMsg  = "One or more parameter values were invalid: An string set  may not be empty"
 	)
 
 	type reqs = map[string][]map[string]*types.Item
@@ -266,6 +268,18 @@ func TestValidateBatchGetKeys(t *testing.T) {
 		{"unparsable number before a duplicate", reqs{"t": keys(nkey("abc"), nkey("1"), nkey("1"))}, numMsg},
 		{"number over 38 digits twice", reqs{"t": keys(nkey(strings.Repeat("1", 39)), nkey(strings.Repeat("1", 39)))}, precisionMsg},
 		{"number out of range twice", reqs{"t": keys(nkey("1e126"), nkey("1e126"))}, overflowMsg},
+		// an empty set is read with the numbers of its key, ahead of the duplicate it makes, and
+		// ahead of the tables and the limit, as on Local (#294)
+		{"empty set twice", reqs{"t": keys(ekey(), ekey())}, emptySetMsg},
+		{"empty set before a duplicate", reqs{"t": keys(ekey(), nkey("1"), nkey("1"))}, emptySetMsg},
+		{"empty set after a duplicate", reqs{"t": keys(nkey("1"), nkey("1"), ekey())}, dupMsg},
+		{"empty set before an unparsable number", reqs{"t": keys(ekey(), nkey("abc"))}, emptySetMsg},
+		{"empty set after an unparsable number", reqs{"t": keys(nkey("abc"), ekey())}, numMsg},
+		{"empty set as the 101st key", reqs{"t": append(many(100), ekey())}, emptySetMsg},
+		{"empty set in a key of a later table", reqs{"t": many(100), "u": keys(ekey())}, emptySetMsg},
+		{"empty number set", reqs{"t": keys(map[string]*types.Item{"id": {NS: []*string{}}})}, "An number set  may not be empty"},
+		{"empty binary set", reqs{"t": keys(map[string]*types.Item{"id": {BS: [][]byte{}}})}, "Binary sets should not be empty"},
+		{"empty set nested in a key", reqs{"t": keys(map[string]*types.Item{"id": {L: []*types.Item{{SS: []*string{}}}}})}, emptySetMsg},
 		{"duplicate in the second table", reqs{"t": keys(key("1", "a")), "u": keys(key("2", "a"), key("2", "a"))}, dupMsg},
 		{"duplicate in an unknown table", reqs{"zzz": keys(key("1", "a"), key("1", "a"))}, dupMsg},
 		{"no tables", reqs{}, "BatchGetItem must have some requests set"},

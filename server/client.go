@@ -208,8 +208,10 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	table.IndexActivationDelay = c.indexActivationDelay
 
 	if err := table.CreatePrimaryIndex(&types.CreateTableInput{
-		KeySchema:             mapKeySchema(input.KeySchema),
-		ProvisionedThroughput: mapProvisionedThroughput(input.ProvisionedThroughput),
+		KeySchema:                 mapKeySchema(input.KeySchema),
+		ProvisionedThroughput:     mapProvisionedThroughput(input.ProvisionedThroughput),
+		DeletionProtectionEnabled: input.DeletionProtectionEnabled,
+		OnDemandThroughput:        mapOnDemandThroughput(input.OnDemandThroughput),
 	}); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -235,7 +237,15 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 		return nil, &ddbtypes.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
 	}
 
-	desc, err := table.UpdateTable(tableName, mapAttributeDefinitions(input.AttributeDefinitions), mapGSIUpdate(input.GlobalSecondaryIndexUpdates))
+	desc, err := table.UpdateTable(tableName, &types.UpdateTableInput{
+		AttributeDefinitions:        mapAttributeDefinitions(input.AttributeDefinitions),
+		BillingMode:                 toStringPtr(string(input.BillingMode)),
+		DeletionProtectionEnabled:   input.DeletionProtectionEnabled,
+		GlobalSecondaryIndexUpdates: mapGSIUpdate(input.GlobalSecondaryIndexUpdates),
+		OnDemandThroughput:          mapOnDemandThroughput(input.OnDemandThroughput),
+		ProvisionedThroughput:       mapProvisionedThroughput(input.ProvisionedThroughput),
+		UnsupportedChanges:          types.HasUnsupportedUpdateTableChanges(input),
+	})
 
 	return &UpdateTableOutput{TableDescription: describeTableJSON(desc)}, mapKnownError(err)
 }
@@ -250,6 +260,10 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 	table, err := c.getTable(tableName)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := table.CheckDeletable(); err != nil {
+		return nil, mapKnownError(err)
 	}
 
 	desc := describeTableJSON(table.Description(tableName))
@@ -1581,6 +1595,23 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 }
 
 func newServerTransactionCancelledError(i, n int, opErr error) error {
+	// Some validation errors are the cancellation reason of the item, not an error of the request.
+	if code := core.CancellationCodeOf(opErr); code != "" {
+		codes := core.ItemCancellationCodes(i, n, code)
+
+		reasons := make([]ddbtypes.CancellationReason, n)
+		for j, c := range codes {
+			reasons[j] = ddbtypes.CancellationReason{Code: aws.String(c)}
+		}
+
+		reasons[i].Message = aws.String(core.CancellationReasonMessage(opErr))
+
+		return &ddbtypes.TransactionCanceledException{
+			Message:             aws.String(core.TransactionCanceledMessage(codes)),
+			CancellationReasons: reasons,
+		}
+	}
+
 	var ccf *types.ConditionalCheckFailedException
 	if !errors.As(opErr, &ccf) {
 		return mapKnownError(opErr)

@@ -13,10 +13,13 @@ comment) without the maintainer's yes for that step.
 
 ```bash
 gh pr view <PR> --json reviews --jq '.reviews[] | "\(.author.login) [\(.state)]: \(.body)"'
-gh api repos/truora/minidyn/pulls/<PR>/comments \
-  --jq '.[] | "\(.id)\t\(.user.login)\t\(.path):\(.line // .original_line)\t\(.body)"'
-gh api repos/truora/minidyn/issues/<PR>/comments --jq '.[] | "\(.id)\t\(.user.login)\t\(.body)"'
+gh api --paginate repos/truora/minidyn/pulls/<PR>/comments \
+  --jq '.[] | "\(.id)\t\(.in_reply_to_id // "-")\t\(.user.login)\t\(.path):\(.line // .original_line)\t\(.body)"'
+gh api --paginate repos/truora/minidyn/issues/<PR>/comments --jq '.[] | "\(.id)\t\(.user.login)\t\(.body)"'
 ```
+
+`gh api` returns 30 items per page, so `--paginate` keeps long reviews whole. An inline
+comment whose second column (`in_reply_to_id`) is set is a reply in that thread.
 
 - Count every point: inline comments, points inside a review body (nits listed
   there are separate items), and PR conversation comments.

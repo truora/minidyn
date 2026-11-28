@@ -16,9 +16,8 @@ import (
 // key before the range key, an empty value and a wrong type on an attribute in one pass.
 
 type ikCase struct {
-	name       string
-	knownIssue string
-	fn         func(ctx context.Context, c *dynamodb.Client) error
+	name string
+	fn   func(ctx context.Context, c *dynamodb.Client) error
 }
 
 func indexKeyTypeCases() []ikCase {
@@ -135,7 +134,6 @@ func indexKeyTypeCases() []ikCase {
 	// An empty value of another type than the key declares is a type mismatch when it is
 	// written whole (PutItem, BatchWriteItem, TransactWriteItems Put), in a primary key as
 	// well, and an empty value error when an update expression writes it to an index key.
-	// Sending an empty binary through an update expression is #317.
 	emptyBin := ekB()
 
 	for _, attr := range []string{"pk", "sk", "g", "gs", "l"} {
@@ -150,8 +148,8 @@ func indexKeyTypeCases() []ikCase {
 
 		if attr != "pk" && attr != "sk" {
 			tests = append(tests,
-				ikCase{name: "Update_" + s, knownIssue: "#317", fn: update("SET "+attr+" = :v", emptyBin, nil)},
-				ikCase{name: "TransactUpdate_" + s, knownIssue: "#317", fn: transactUpdate("SET "+attr+" = :v", emptyBin, nil)},
+				ikCase{name: "Update_" + s, fn: update("SET "+attr+" = :v", emptyBin, nil)},
+				ikCase{name: "TransactUpdate_" + s, fn: transactUpdate("SET "+attr+" = :v", emptyBin, nil)},
 			)
 		}
 	}
@@ -179,7 +177,7 @@ func indexKeyTypeCases() []ikCase {
 
 func TestE2E_IndexKeyType(t *testing.T) {
 	for _, tt := range indexKeyTypeCases() {
-		t.Run(tt.name, func(t *testing.T) { RunE2EKnown(t, tt.knownIssue, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
 	}
 }
 

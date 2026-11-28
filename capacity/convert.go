@@ -53,7 +53,7 @@ func attrToAny(it *types.Item) map[string]any {
 	}
 
 	switch {
-	case len(it.B) != 0:
+	case it.B != nil:
 		return map[string]any{"B": base64.StdEncoding.EncodeToString(it.B)}
 	case it.BOOL != nil:
 		return map[string]any{"BOOL": *it.BOOL}

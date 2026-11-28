@@ -5,7 +5,7 @@ package server
 // empty list or map keeps its type (`"L":[]`, `"M":{}`) while a nil one is
 // omitted.
 type AttributeValue struct {
-	B    []byte                     `json:"B,omitempty"`
+	B    []byte                     `json:"B,omitzero"`
 	BOOL *bool                      `json:"BOOL,omitempty"`
 	BS   [][]byte                   `json:"BS,omitempty"`
 	L    []*AttributeValue          `json:"L,omitzero"`

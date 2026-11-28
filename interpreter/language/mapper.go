@@ -42,7 +42,7 @@ func invalidNumberError(text *string) error {
 
 func mapComplexAttributeToObject(val *types.Item) (Object, error) {
 	switch {
-	case len(val.B) != 0:
+	case val.B != nil:
 		b := make([]byte, len(val.B))
 		copy(b, val.B)
 

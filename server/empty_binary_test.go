@@ -1,0 +1,27 @@
+package server
+
+import (
+	"encoding/json"
+	"testing"
+
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/stretchr/testify/require"
+
+	"github.com/truora/minidyn/types"
+)
+
+func TestEmptyBinaryKeepsItsTypeOnTheWire(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, &ddbtypes.AttributeValueMemberB{Value: []byte{}},
+		mapTypesToDDBAttributeValue(&types.Item{B: []byte{}}))
+
+	raw, err := json.Marshal(mapTypesToAttributeValue(&types.Item{B: []byte{}}))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"B":""}`, string(raw))
+
+	var av AttributeValue
+
+	require.NoError(t, json.Unmarshal([]byte(`{"B":""}`), &av))
+	require.Equal(t, &types.Item{B: []byte{}}, mapAttributeValueToTypes(&av))
+}

@@ -1333,11 +1333,17 @@ func (t *Table) startKeyAttrs(idx *index, indexName string) []startKeyAttr {
 //  3. an empty S or B value in any of them, in the same order;
 //  4. the key condition of a Query, which the start key must match.
 //
-// An empty ExclusiveStartKey counts as none: the front ends cannot tell it from an absent one.
+// A nil ExclusiveStartKey is no start key. An empty map is one without attributes, which
+// DynamoDB Local rejects as invalid, whatever it reads (#277), so the front ends must hand over
+// the map as they got it.
 func (t *Table) validateStartKey(input QueryInput) error {
 	start := input.ExclusiveStartKey
-	if len(start) == 0 {
+	if start == nil {
 		return nil
+	}
+
+	if len(start) == 0 {
+		return validationError(msgStartKeyInvalid, startKeyDetail(input.Index, "reason", "empty")...)
 	}
 
 	if err := checkStartKeyNumbers(start); err != nil {

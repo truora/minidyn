@@ -258,6 +258,20 @@ func mapDynamoToTypesPutItemInput(input *dynamodb.PutItemInput) *types.PutItemIn
 	}
 }
 
+// mapDynamoToTypesStartKey maps an ExclusiveStartKey. Unlike the other maps, an empty one stays
+// empty: core rejects it as DynamoDB does, and tells it from an absent (nil) one (#277).
+func mapDynamoToTypesStartKey(input map[string]dynamodbtypes.AttributeValue) map[string]*types.Item {
+	if input == nil {
+		return nil
+	}
+
+	if len(input) == 0 {
+		return map[string]*types.Item{}
+	}
+
+	return mapDynamoToTypesMapItem(input)
+}
+
 func mapDynamoToTypesMapItem(input map[string]dynamodbtypes.AttributeValue) map[string]*types.Item {
 	if len(input) == 0 {
 		return nil
@@ -479,7 +493,7 @@ func mapDynamoToTypesQueryInput(input *dynamodb.QueryInput, indexName string) co
 		Index:                     indexName,
 		ExpressionAttributeValues: mapDynamoToTypesMapItem(input.ExpressionAttributeValues),
 		Aliases:                   input.ExpressionAttributeNames,
-		ExclusiveStartKey:         mapDynamoToTypesMapItem(input.ExclusiveStartKey),
+		ExclusiveStartKey:         mapDynamoToTypesStartKey(input.ExclusiveStartKey),
 	}
 
 	if input.Limit != nil {

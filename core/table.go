@@ -313,9 +313,10 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr strin
 //
 // Keys are compared as the request spells them (rawKeyID), so equal numbers written differently,
 // like 1 and 1.0, are different keys, and a duplicate is reported even when its key is invalid.
-// The exception is a number: Local reads the numbers of each key before it compares the key with
-// the earlier ones, so an invalid number is reported ahead of the duplicate it makes, and after
-// a duplicate that comes before it in the request.
+// The exception is a value: Local reads the numbers and the sets of each key before it compares
+// the key with the earlier ones, so an invalid number or an empty set is reported ahead of the
+// duplicate it makes, ahead of a table that does not exist and ahead of the limit, and after a
+// duplicate that comes before it in the request (#294).
 // The comparison is on the mapped form of the key, so a key map that maps to nothing, like an
 // empty one, equals another one; two such keys are a duplicate. Within a table each key is
 // looked up among the keys before it and then counted, so a duplicate is reported ahead of the
@@ -337,7 +338,7 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 		seen := make(map[string]struct{}, len(keys))
 
 		for i, key := range keys {
-			if err := validateKeyNumbers(key, "table", name, "index", strconv.Itoa(i)); err != nil {
+			if err := validateKeyValues(key, "table", name, "index", strconv.Itoa(i)); err != nil {
 				return err
 			}
 
@@ -358,27 +359,30 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 	return nil
 }
 
-// validateKeyNumbers rejects the first invalid N value of a key of a BatchGetItem, by attribute
-// name, with the error a number gets anywhere else (ErrInvalidNumber, ErrNumberPrecision,
-// ErrNumberOverflow or ErrNumberUnderflow). detail locates the key in the request.
-func validateKeyNumbers(key map[string]*types.Item, detail ...string) error {
-	var (
-		first   string
-		failure error
-	)
-
-	for name, value := range key {
-		if value == nil || value.N == nil {
+// validateKeyValues rejects the first invalid value of a key of a BatchGetItem, by attribute
+// name: a number DynamoDB cannot store, with the error a number gets anywhere else
+// (ErrInvalidNumber, ErrNumberPrecision, ErrNumberOverflow or ErrNumberUnderflow), or any other
+// problem the value walker finds, like an empty set (#294). A nil value is left to the checks
+// that come after. detail locates the key in the request.
+func validateKeyValues(key map[string]*types.Item, detail ...string) error {
+	for _, name := range slices.Sorted(maps.Keys(key)) {
+		value := key[name]
+		if value == nil {
 			continue
 		}
 
-		if err := types.ValidateNumber(*value.N); err != nil && (failure == nil || name < first) {
-			first, failure = name, err
+		err := types.ValidateItemMap(map[string]*types.Item{name: value})
+		if err == nil {
+			continue
 		}
-	}
 
-	if failure != nil {
-		return validationError(failure.Error(), append(detail, "attribute", first, "number", *key[first].N)...)
+		if value.N != nil {
+			if numberErr := types.ValidateNumber(*value.N); numberErr != nil {
+				return validationError(numberErr.Error(), append(detail, "attribute", name, "number", *value.N)...)
+			}
+		}
+
+		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
 	return nil

@@ -87,13 +87,14 @@ const (
 const nullAttributeValueText = "The supplied Item contains a null AttributeValue"
 
 // ValueError is a problem DynamoDB finds in an attribute value: a number it cannot store, a
-// set with a duplicate member, or a null. Its text is DynamoDB's followed by minidyn detail,
-// and a number error unwraps to the number error (ErrInvalidNumber, ErrNumberOverflow, ...).
+// set with a duplicate member, an empty set, or a null. Its text is DynamoDB's followed by
+// minidyn detail, and a number error unwraps to the number error (ErrInvalidNumber, ErrNumberOverflow, ...).
 type ValueError struct {
 	kind valueErrorKind
-	// cause is DynamoDB's text of a number or duplicate error.
+	// cause is DynamoDB's text of a number, duplicate or empty-set error.
 	cause error
-	// path locates a number error, built on the way out of the walk, only when there is one.
+	// path locates a number or empty-set error, built on the way out of the walk, only when
+	// there is one.
 	path   string
 	number string
 	// attribute is the name of a null value of a map; top is set when it is a value of the

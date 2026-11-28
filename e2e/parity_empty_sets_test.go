@@ -78,7 +78,9 @@ func esValues() []struct {
 	add("list/dupBSThenEmptyBS", numValList(esBS([]byte("a"), []byte("a")), esBS()))
 	add("list/emptyNSThenBadNumberSet", numValList(numValNS(), numValNS("abc")))
 	add("list/badNumberSetThenEmptyNS", numValList(numValNS("abc"), numValNS()))
-	add("list/emptySSThenNilElement", numValList(esSS(), nil))
+	// The SDK drops a nil list element, so [emptySS, nil] is not sent as such here: it is covered
+	// by TestValidateItemAttributeValue_emptySetOrder in types, and null elements over the wire
+	// belong to #281.
 	add("list/emptySSThenNULL", numValList(esSS(), nul))
 	add("list/emptySSThenEmptyNS", numValList(esSS(), numValNS()))
 	add("list/emptyNSThenEmptySS", numValList(numValNS(), esSS()))
@@ -312,6 +314,73 @@ func TestE2E_EmptySets(t *testing.T) {
 		t.Helper()
 
 		out := esRun(t, client)
+		if testing.Verbose() {
+			for _, l := range out {
+				t.Log(l)
+			}
+		}
+
+		return out
+	})
+}
+
+// emptySetBatchGetCases pin where an empty set in a key of a BatchGetItem sits among the other
+// checks of the request: the numbers of the keys, a duplicate key, the 100 key limit and a table
+// that does not exist.
+func emptySetBatchGetCases() []struct {
+	name string
+	req  map[string]dynamodbtypes.KeysAndAttributes
+} {
+	empty := func() numAV { return numAV{"pk": fzS("a"), "sk": esSS()} }
+	bad := func() numAV { return numAV{"pk": fzS("a"), "sk": fzN("abc")} }
+	ok := func(n string) numAV { return numAV{"pk": fzS("a"), "sk": fzN(n)} }
+	keys := func(k ...numAV) dynamodbtypes.KeysAndAttributes { return dynamodbtypes.KeysAndAttributes{Keys: k} }
+
+	// many returns a new slice of 100 distinct keys each time, so appending to it is safe.
+	many := func() []numAV {
+		out := make([]numAV, 0, 101)
+		for i := range 100 {
+			out = append(out, ok(fmt.Sprint(i+10)))
+		}
+
+		return out
+	}
+
+	return []struct {
+		name string
+		req  map[string]dynamodbtypes.KeysAndAttributes
+	}{
+		{"duplicateEmptySetKeys", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty(), empty())}},
+		{"emptySetKeyThenDuplicate", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty(), ok("1"), ok("1"))}},
+		{"duplicateThenEmptySetKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(ok("1"), ok("1"), empty())}},
+		{"unknownTable", map[string]dynamodbtypes.KeysAndAttributes{"zz_unknown": keys(empty())}},
+		{"unknownTableThenKnown", map[string]dynamodbtypes.KeysAndAttributes{"zz_unknown": keys(ok("1")), fuzzTable: keys(empty())}},
+		{"knownThenUnknownTable", map[string]dynamodbtypes.KeysAndAttributes{"aa_unknown": keys(ok("1")), fuzzTable: keys(empty())}},
+		{"emptySetKeyInUnknownWithKnown", map[string]dynamodbtypes.KeysAndAttributes{"zz_unknown": keys(empty()), fuzzTable: keys(ok("1"))}},
+		{"emptySetKeyInEarlierUnknown", map[string]dynamodbtypes.KeysAndAttributes{"aa_unknown": keys(empty()), fuzzTable: keys(ok("1"))}},
+		{"101stKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(append(many(), empty())...)}},
+		{"101stKeyDuplicate", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(append(many(), ok("10"))...)}},
+		{"emptySetKeyThenBadNumberKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty(), bad())}},
+		{"badNumberKeyThenEmptySetKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(bad(), empty())}},
+		{"emptySetAndBadNumberInOneKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(numAV{"pk": fzN("abc"), "sk": esSS()})}},
+		{"emptySetInPkBadNumberInSk", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(numAV{"pk": esSS(), "sk": fzN("abc")})}},
+		{"emptySetKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty())}},
+	}
+}
+
+func TestE2E_EmptySetBatchGetOrder(t *testing.T) {
+	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+		t.Helper()
+
+		env := emptySetSetup(t, client)
+
+		var out []string
+
+		for _, c := range emptySetBatchGetCases() {
+			_, err := env.client.BatchGetItem(env.ctx, &dynamodb.BatchGetItemInput{RequestItems: c.req})
+			out = append(out, c.name+" => "+numValResult(err))
+		}
+
 		if testing.Verbose() {
 			for _, l := range out {
 				t.Log(l)

@@ -60,7 +60,7 @@ func TestEmptySetsAreRejectedOnEveryWrite(t *testing.T) {
 					TableName: table, Key: numberPrecisionKey(), UpdateExpression: aws.String("SET x = :v"),
 					ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{":v": attr},
 				})
-				requireNumberValidationError(t, err, numberMsgEAV+tc.msg)
+				requireNumberValidationError(t, err, eav)
 			}
 
 			_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{

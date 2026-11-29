@@ -157,6 +157,8 @@ func TestSearchData_scanSegmentPaging(t *testing.T) {
 					got = append(got, itemLabels(res.Items)...)
 
 					if len(res.LastEvaluatedKey) == 0 {
+						require.Nil(t, res.LastEvaluatedKey, "no next page is an absent key (#277)")
+
 						break
 					}
 

@@ -139,6 +139,10 @@ func startKeyLabels(t *testing.T, table *Table, in QueryInput, limit int64) []st
 		}
 
 		if len(res.LastEvaluatedKey) == 0 {
+			// No next page is an absent key, not an empty one: a client that feeds an empty
+			// key back as ExclusiveStartKey is rejected (#277).
+			require.Nil(t, res.LastEvaluatedKey, "page %d", page)
+
 			return labels
 		}
 

@@ -235,6 +235,21 @@ engine's behavior separately:
   fixed order with a body-rewriting transport: with the hash key first both
   engines agree, with the sort key first Local reports the sort key's problem
   and minidyn still the hash key's. It asserts each engine's answer.
+- **Order of several nested key paths on indexes of one kind**
+  (`TestE2E_ValidationOrder_NestedKeyIndexOrderDivergence`). A map lookup or
+  list index on a key attribute of the table or of any index is rejected naming
+  the first key attribute in an order: the table's hash and range key, the keys
+  of the local indexes, then those of the global ones, a hash key before its
+  range key. Both engines agree on that, and on the order between groups
+  (`TestE2E_ValidationOrder_NestedKeyIndexOrder`). Within a kind, DynamoDB Local
+  follows the iteration order of a Java `HashMap` of the index names (a
+  `GSI` named `ix2` is reported before `ix1`, and `idxB` before `idxA`, whatever
+  the order they were declared in; names with the same hash code keep it), an
+  implementation detail the documentation does not describe. minidyn uses the
+  order of the names. The only difference is which key a request that nests
+  several of them reports first; either way it is rejected with the same text.
+  The test asserts each engine's order for tables that have several indexes of
+  one kind. Verifying the behavior against real DynamoDB is tracked in #224.
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

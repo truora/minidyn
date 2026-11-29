@@ -199,6 +199,36 @@ func FilterRootAttributes(expr string, aliases map[string]string) []string {
 	return language.RootAttributes(aliases, parsed.conditional.Expression)
 }
 
+// NestedRootAttributes returns the top-level attributes the projection goes into with a map
+// lookup or a list index, once each, in order of first appearance.
+func (c *CheckedProjection) NestedRootAttributes() []string {
+	return language.NestedRootAttributes(c.aliases, c.exprs...)
+}
+
+// FilterNestedRootAttributes returns the top-level attributes a filter (or condition)
+// expression goes into with a map lookup or a list index, once each, in order of first
+// appearance. An expression that does not parse reads none.
+func FilterNestedRootAttributes(expr string, aliases map[string]string) []string {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil {
+		return nil
+	}
+
+	return language.NestedRootAttributes(aliases, parsed.conditional.Expression)
+}
+
+// KeyConditionNestedRootAttributes is FilterNestedRootAttributes for a key condition. It
+// reports ok false when the expression does not parse: DynamoDB reports that syntax error
+// before it looks at the paths.
+func KeyConditionNestedRootAttributes(expr string, aliases map[string]string) ([]string, bool) {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil {
+		return nil, false
+	}
+
+	return language.NestedRootAttributes(aliases, parsed.conditional.Expression), true
+}
+
 // Project evaluates a projection expression and returns a new attribute map containing only the requested paths.
 func (li *Language) Project(input ProjectInput) (map[string]*types.Item, error) {
 	checked, err := CheckProjection(input.Expression, input.Aliases)

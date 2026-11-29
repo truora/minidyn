@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -741,6 +743,7 @@ type filterKeyReq struct {
 	filter string
 	names  map[string]string
 	mod    func(*dynamodb.QueryInput)
+	smod   func(*dynamodb.ScanInput)
 	scan   bool
 }
 
@@ -779,6 +782,10 @@ func (r filterKeyReq) run(ctx context.Context, c *dynamodb.Client) string {
 		}
 		if r.index != "" {
 			in.IndexName = aws.String(r.index)
+		}
+
+		if r.smod != nil {
+			r.smod(in)
 		}
 
 		var out *dynamodb.ScanOutput
@@ -978,12 +985,17 @@ func filterKeyOrderCases(tests map[string]filterKeyReq) {
 // key condition and the start key, and before Select, the "does not project" check of #202
 // and the projection of a GSI. A GSI's ConsistentRead error comes before it. They use the
 // select table: pk/sk, GSIs gko and ginc on g, LSIs lko and linc on pk/l; and a second table
-// with the GSI gkr on g/gr.
+// with the GSI gkr on g/gr. It also pins a nested path on a key attribute (#316), which Local
+// rejects first, in a Query and a Scan, in the filter, the projection and the key condition.
 func TestE2E_ValidationOrder_FilterKeyAttributes(t *testing.T) {
 	tests := map[string]filterKeyReq{}
 	filterKeyAttributeCases(tests)
 	filterKeyOrderCases(tests)
 	filterKeyRangeCases(tests)
+	filterKeyNestedCases(tests)
+	filterKeyNestedExprCases(tests)
+	filterKeyNestedOrderCases(tests)
+	filterKeyNestedNonKeyCases(tests)
 
 	names := make([]string, 0, len(tests))
 	for name := range tests {
@@ -1022,6 +1034,33 @@ func TestE2E_ValidationOrder_FilterKeyAttributes(t *testing.T) {
 				}
 
 				return out
+			})
+		})
+	}
+}
+
+// A value placeholder as the first operand of begins_with, with size() as the other, is rejected
+// by DynamoDB Local with "Incorrect operand type for operator or function", ahead of any nested
+// path in the filter or the projection; minidyn says the key attribute must be the first operand
+// (#316 moved that check before the one on the other operands). Its parse error text waits on
+// #188. "sk BETWEEN :p AND size(x)" is pinned with the other key conditions above.
+func TestE2E_ValidationOrder_BeginsWithValueFirstSize(t *testing.T) {
+	for _, idx := range []string{"", "gko"} {
+		t.Run("Index"+idx, func(t *testing.T) {
+			RunE2EKnown(t, "#188", func(t *testing.T, client *dynamodb.Client) any {
+				t.Helper()
+				ctx := context.Background()
+
+				paritySelectTable(ctx, t, client)
+				filterKeyRangeTable(ctx, t, client, false)
+
+				plain := filterKeyReq{index: idx, filter: "a = :v", mod: func(in *dynamodb.QueryInput) {
+					in.KeyConditionExpression = aws.String(strings.Replace(filterKeyConds[idx][0], " = :p", "", 1) + " = :p AND begins_with(:p, size(x))")
+				}}
+				nestedFilter := plain
+				nestedFilter.filter = "g.x = :v"
+
+				return []string{plain.run(ctx, client), nestedFilter.run(ctx, client)}
 			})
 		})
 	}
@@ -1833,6 +1872,573 @@ func TestE2E_ValidationOrder_SearchRequestErrors(t *testing.T) {
 						return got
 					})
 				})
+			}
+		})
+	}
+}
+
+// filterKeyNestedCases pins a nested path (pk.x, pk[0]) on a key attribute in a filter (#316):
+// Local rejects it in a Query and a Scan alike. Each case is run on every target; nested is
+// that target's nested key path, plain its key as a plain attribute and other an attribute that
+// is not a key (not projected, on a GSI that keeps only keys).
+func filterKeyNestedCases(tests map[string]filterKeyReq) {
+	num := &dynamodbtypes.AttributeValueMemberN{Value: "1"}
+	set := func(name string, v dynamodbtypes.AttributeValue) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) { in.ExpressionAttributeValues[name] = v }
+	}
+	sel := func(s dynamodbtypes.Select, projection string) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) {
+			in.Select = s
+			if projection != "" {
+				in.ProjectionExpression = aws.String(projection)
+			}
+		}
+	}
+	startKey := func(m map[string]dynamodbtypes.AttributeValue) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) { in.ExclusiveStartKey = m }
+	}
+	cond := func(c string) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) { in.KeyConditionExpression = aws.String(c) }
+	}
+
+	for _, target := range []struct{ idx, nested, plain, other string }{
+		{"", "pk.x = :v", "pk = :v", "sk = :v"},
+		{"", "sk.x = :v", "sk = :v", "a = :v"},
+		{"gko", "g.x = :v", "g = :v", "l = :v"},
+		{"gko", "pk.x = :v", "pk = :v", "a = :v"},
+		{"lko", "l.x = :v", "l = :v", "g = :v"},
+		{"lko", "pk[0] = :v", "pk = :v", "g = :v"},
+	} {
+		idx, nested := target.idx, target.nested
+		with := func(name, filter string, mod func(*dynamodb.QueryInput)) {
+			tests["Nested/"+idx+"/"+nested+"/"+name] = filterKeyReq{index: idx, filter: filter, mod: mod}
+		}
+
+		with("Plain", nested, nil)
+		with("PlainKeyThenNested", target.plain+" AND "+nested, nil)
+		with("NestedThenPlainKey", nested+" AND "+target.plain, nil)
+		with("NotProjectedThenNested", target.other+" AND "+nested, nil)
+		with("NestedThenNotProjected", nested+" AND "+target.other, nil)
+		with("UndeclaredFilterName", "#q = :v AND "+nested, nil)
+		with("UndefinedFilterValue", nested+" AND "+strings.Replace(target.other, ":v", ":nope", 1), nil)
+		with("UnusedValue", nested, set(":u", filterKeyStr("u")))
+		with("UnusedName", nested, func(in *dynamodb.QueryInput) { in.ExpressionAttributeNames = map[string]string{"#u": "u"} })
+		with("BadKeyCondition", nested, cond("zz = :p"))
+		with("EmptyKeyValue", nested, set(":p", filterKeyStr("")))
+		with("KeyTypeMismatch", nested, set(":p", num))
+		with("ProjectionSyntaxError", nested, sel("", "a,"))
+		with("ProjectionUndeclaredName", nested, sel("", "#x"))
+		with("ProjectionNotProjected", nested, sel("", "b"))
+		with("InvalidSelect", nested, sel("BOGUS", ""))
+		with("SpecificWithoutProjection", nested, sel(dynamodbtypes.SelectSpecificAttributes, ""))
+		with("CountWithProjection", nested, sel(dynamodbtypes.SelectCount, "a"))
+		with("AllProjectedOnTable", nested, sel(dynamodbtypes.SelectAllProjectedAttributes, ""))
+		with("ConsistentRead", nested, func(in *dynamodb.QueryInput) { in.ConsistentRead = aws.Bool(true) })
+		with("StartKeyMissingAttribute", nested, startKey(map[string]dynamodbtypes.AttributeValue{"pk": filterKeyStr("p")}))
+		with("StartKeyWrongType", nested, startKey(map[string]dynamodbtypes.AttributeValue{
+			"pk": num, "sk": filterKeyStr("s"), "g": filterKeyStr("g"), "l": filterKeyStr("l"),
+		}))
+		with("StartKeyOffCondition", nested, startKey(map[string]dynamodbtypes.AttributeValue{
+			"pk": filterKeyStr("zz"), "sk": filterKeyStr("s"), "g": filterKeyStr("zz"), "l": filterKeyStr("l"),
+		}))
+
+		tests["Nested/"+idx+"/"+nested+"/ScanPlain"] = filterKeyReq{index: idx, filter: nested, scan: true}
+		tests["Nested/"+idx+"/"+nested+"/ScanBadSegment"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) { in.Segment = aws.Int32(5); in.TotalSegments = aws.Int32(2) },
+		}
+		tests["Nested/"+idx+"/"+nested+"/ScanSegmentOnly"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) { in.Segment = aws.Int32(1) },
+		}
+		tests["Nested/"+idx+"/"+nested+"/ScanInvalidSelect"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) { in.Select = "BOGUS" },
+		}
+		tests["Nested/"+idx+"/"+nested+"/ScanCountWithProjection"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) {
+				in.Select = dynamodbtypes.SelectCount
+				in.ProjectionExpression = aws.String("a")
+			},
+		}
+		tests["Nested/"+idx+"/"+nested+"/ScanProjectionNotProjected"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String("b") },
+		}
+		tests["Nested/"+idx+"/"+nested+"/ScanProjectionSyntax"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String("a,") },
+		}
+		tests["Nested/"+idx+"/"+nested+"/ScanConsistentRead"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) { in.ConsistentRead = aws.Bool(true) },
+		}
+		tests["Nested/"+idx+"/"+nested+"/ScanStartKey"] = filterKeyReq{
+			index: idx, filter: nested, scan: true,
+			smod: func(in *dynamodb.ScanInput) {
+				in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": filterKeyStr("p")}
+			},
+		}
+	}
+
+	tests["Nested/UnknownIndex"] = filterKeyReq{index: "nope", filter: "pk.x = :v"}
+	tests["Nested/ScanUnknownIndex"] = filterKeyReq{index: "nope", filter: "pk.x = :v", scan: true}
+}
+
+// filterKeyNestedExprCases probes nested key paths in the key condition and the projection.
+func filterKeyNestedExprCases(tests map[string]filterKeyReq) {
+	cond := func(c string, names map[string]string) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String(c)
+			in.ExpressionAttributeNames = names
+		}
+	}
+	proj := func(p string, names map[string]string) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) {
+			in.ProjectionExpression = aws.String(p)
+			in.ExpressionAttributeNames = names
+		}
+	}
+	sproj := func(p string, names map[string]string) func(*dynamodb.ScanInput) {
+		return func(in *dynamodb.ScanInput) {
+			in.ProjectionExpression = aws.String(p)
+			in.ExpressionAttributeNames = names
+		}
+	}
+
+	for _, idx := range []string{"", "gko", "lko"} {
+		for name, c := range map[string]string{
+			"KCHashDot": "pk.x = :p", "KCHashIdx": "pk[0] = :p", "KCGDot": "g.x = :p", "KCLDot": "l.x = :p",
+			"KCRangeDot": "pk = :p AND sk.x = :p", "KCRangeLDot": "pk = :p AND l.x = :p", "KCGRange": "g = :p AND sk.x = :p",
+			"KCBeginsDot":  "pk = :p AND begins_with(sk.x, :p)",
+			"KCBothNested": "pk.x = :p AND sk.x = :p", "KCDotThenPlain": "pk.x = :p AND sk = :p",
+		} {
+			tests["NestedExpr/"+idx+"/"+name] = filterKeyReq{index: idx, filter: "a = :v", mod: cond(c, nil)}
+			tests["NestedExpr/"+idx+"/"+name+"/WithNestedFilter"] = filterKeyReq{index: idx, filter: "g.x = :v", mod: cond(c, nil)}
+		}
+
+		tests["NestedExpr/"+idx+"/KCNamed"] = filterKeyReq{index: idx, filter: "a = :v", mod: cond("#k.x = :p", map[string]string{"#k": "pk"})}
+		tests["NestedExpr/"+idx+"/KCNamedBoth"] = filterKeyReq{index: idx, filter: "a = :v", mod: cond("#k.#m = :p", map[string]string{"#k": "pk", "#m": "x"})}
+
+		for name, p := range map[string]string{
+			"PNone": "a", "PNonKeyDot": "a.x", "PPkDot": "pk.x", "PPkIdx": "pk[0]", "PSkDot": "sk.x", "PGDot": "g.x",
+			"PLDot": "l.x", "PKeyAndDot": "pk, g.x", "PDotAndKey": "g.x, pk", "PNotProjected": "b, g.x",
+		} {
+			tests["NestedExpr/"+idx+"/"+name] = filterKeyReq{index: idx, filter: "a = :v", mod: proj(p, nil)}
+			tests["NestedExpr/"+idx+"/"+name+"/Scan"] = filterKeyReq{index: idx, filter: "a = :v", scan: true, smod: sproj(p, nil)}
+			tests["NestedExpr/"+idx+"/"+name+"/NestedFilter"] = filterKeyReq{index: idx, filter: "g.x = :v", mod: proj(p, nil)}
+		}
+
+		tests["NestedExpr/"+idx+"/PNamed"] = filterKeyReq{index: idx, filter: "a = :v", mod: proj("#k.x", map[string]string{"#k": "pk"})}
+	}
+}
+
+// filterKeyNestedOrderCases pins where the nested key check of the key condition and the
+// projection sits, per target. kcn is a nested key condition, pn a nested projection.
+func filterKeyNestedOrderCases(tests map[string]filterKeyReq) {
+	num := &dynamodbtypes.AttributeValueMemberN{Value: "1"}
+
+	for _, target := range []struct{ idx, nf, kcn, pn, pn2, plain, other string }{
+		{"", "pk.x = :v", "pk.x = :p", "sk.x", "pk.x", "pk = :v", "b = :v"},
+		{"gko", "g.x = :v", "g.x = :p", "g.x", "pk.x", "g = :v", "b = :v"},
+		{"lko", "l.x = :v", "pk.x = :p", "l.x", "g.x", "l = :v", "b = :v"},
+	} {
+		idx := target.idx
+		add := func(name, filter string, mod func(*dynamodb.QueryInput)) {
+			tests["NestedOrder/"+idx+"/"+name] = filterKeyReq{index: idx, filter: filter, mod: mod}
+		}
+		with := func(kc, proj string, extra func(*dynamodb.QueryInput)) func(*dynamodb.QueryInput) {
+			return func(in *dynamodb.QueryInput) {
+				if kc != "" {
+					in.KeyConditionExpression = aws.String(kc)
+				}
+
+				if proj != "" {
+					in.ProjectionExpression = aws.String(proj)
+				}
+
+				if extra != nil {
+					extra(in)
+				}
+			}
+		}
+		cr := func(in *dynamodb.QueryInput) { in.ConsistentRead = aws.Bool(true) }
+		sk := func(in *dynamodb.QueryInput) {
+			in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": filterKeyStr("p")}
+		}
+		badSel := func(in *dynamodb.QueryInput) { in.Select = "BOGUS" }
+		count := func(in *dynamodb.QueryInput) { in.Select = dynamodbtypes.SelectCount }
+		emptyP := func(in *dynamodb.QueryInput) { in.ExpressionAttributeValues[":p"] = filterKeyStr("") }
+		numP := func(in *dynamodb.QueryInput) { in.ExpressionAttributeValues[":p"] = num }
+
+		add("CRProjSyntax", "a = :v", with("", "a,", cr))
+		add("CRProjUndeclared", "a = :v", with("", "#x", cr))
+		add("NestedFilterCRProjSyntax", target.nf, with("", "a,", cr))
+		add("NestedFilterCRProjUndeclared", target.nf, with("", "#x", cr))
+		add("NestedFilterCR", target.nf, with("", "", cr))
+
+		add("KC", "a = :v", with(target.kcn, "", nil))
+		add("KCProjSyntax", "a = :v", with(target.kcn, "a,", nil))
+		add("KCProjUndeclared", "a = :v", with(target.kcn, "#x", nil))
+		add("KCCR", "a = :v", with(target.kcn, "", cr))
+		add("KCStartKey", "a = :v", with(target.kcn, "", sk))
+		add("KCInvalidSelect", "a = :v", with(target.kcn, "", badSel))
+		add("KCPlainKeyFilter", target.plain, with(target.kcn, "", nil))
+		add("KCNotProjectedFilter", target.other, with(target.kcn, "", nil))
+		add("KCNestedProjection", "a = :v", with(target.kcn, target.pn, nil))
+		add("KCNotProjectedProjection", "a = :v", with(target.kcn, "b", nil))
+		add("KCEmptyValue", "a = :v", with(target.kcn, "", emptyP))
+		add("KCTypeMismatch", "a = :v", with(target.kcn, "", numP))
+		add("KCNestedFilter", target.nf, with(target.kcn, "", nil))
+		add("NestedFilterKCUndeclaredName", target.nf, with("#q = :p", "", nil))
+		add("NestedProjectionKCUndefinedValue", "a = :v", with("pk = :nope", target.pn, nil))
+		add("KCNestedFilterAndProjection", target.nf, with(target.kcn, target.pn2, nil))
+
+		// A syntax error of one expression comes before a nested key path in another (#242, #316).
+		add("NestedFilterKCSyntax", target.nf, with("pk = ", "", nil))
+		add("NestedFilterKCSyntaxNestedProjection", target.nf, with("pk = ", target.pn, nil))
+		add("FilterSyntaxNestedProjection", strings.TrimSuffix(target.nf, ":v"), with("", target.pn, nil))
+		add("FilterSyntaxNestedKC", strings.TrimSuffix(target.nf, ":v"), with(target.kcn, "", nil))
+
+		add("P", "a = :v", with("", target.pn, nil))
+		add("PBadKC", "a = :v", with("zz = :p", target.pn, nil))
+		add("PEmptyValue", "a = :v", with("", target.pn, emptyP))
+		add("PTypeMismatch", "a = :v", with("", target.pn, numP))
+		add("PStartKey", "a = :v", with("", target.pn, sk))
+		add("PInvalidSelect", "a = :v", with("", target.pn, badSel))
+		add("PCount", "a = :v", with("", target.pn, count))
+		add("PSpecific", "a = :v", with("", target.pn, func(in *dynamodb.QueryInput) { in.Select = dynamodbtypes.SelectSpecificAttributes }))
+		add("PCR", "a = :v", with("", target.pn, cr))
+		add("PPlainKeyFilter", target.plain, with("", target.pn, nil))
+		add("PNotProjectedFilter", target.other, with("", target.pn, nil))
+		add("PNotProjectedProjection", "a = :v", with("", "b, "+target.pn, nil))
+		add("PNestedFilter", target.nf, with("", target.pn2, nil))
+
+		for name, p := range map[string]string{
+			"PMulti1": "g.x, pk.x", "PMulti2": "pk.x, g.x", "PMulti3": "sk.x, pk.x", "PMulti4": "l.x, g.x",
+			"PMulti5": "g.x, l.x", "PMulti6": "sk.x, g.x", "PMulti7": "l.x, sk.x", "PMulti8": "l.x, pk.x",
+		} {
+			add(name, "a = :v", with("", p, nil))
+		}
+
+		scan := func(name string, filter string, mod func(*dynamodb.ScanInput)) {
+			tests["NestedOrder/"+idx+"/Scan"+name] = filterKeyReq{index: idx, filter: filter, scan: true, smod: mod}
+		}
+		sp := func(extra func(*dynamodb.ScanInput)) func(*dynamodb.ScanInput) {
+			return func(in *dynamodb.ScanInput) {
+				in.ProjectionExpression = aws.String(target.pn)
+				if extra != nil {
+					extra(in)
+				}
+			}
+		}
+
+		scan("P", "a = :v", sp(nil))
+		scan("FilterSyntaxNestedProjection", strings.TrimSuffix(target.nf, ":v"), sp(nil))
+		scan("PBadSegment", "a = :v", sp(func(in *dynamodb.ScanInput) { in.Segment = aws.Int32(5); in.TotalSegments = aws.Int32(2) }))
+		scan("PSegmentOnly", "a = :v", sp(func(in *dynamodb.ScanInput) { in.Segment = aws.Int32(1) }))
+		scan("PInvalidSelect", "a = :v", sp(func(in *dynamodb.ScanInput) { in.Select = "BOGUS" }))
+		scan("PCount", "a = :v", sp(func(in *dynamodb.ScanInput) { in.Select = dynamodbtypes.SelectCount }))
+		scan("PCR", "a = :v", sp(func(in *dynamodb.ScanInput) { in.ConsistentRead = aws.Bool(true) }))
+		scan("PStartKey", "a = :v", sp(func(in *dynamodb.ScanInput) {
+			in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": filterKeyStr("p")}
+		}))
+		scan("PNotProjectedProjection", "a = :v", func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String("b, " + target.pn) })
+		scan("PNestedFilter", target.nf, func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String(target.pn2) })
+		scan("PNotProjectedFilter", target.other, sp(nil))
+	}
+}
+
+// filterKeyNestedNonKeyCases pins a nested path on an attribute that is not a key in a Query's
+// key condition (a.x = :p), which Local rejects with its own text, and where that check sits
+// among the others of the key condition. "{k}" is the target's key condition on its hash key.
+func filterKeyNestedNonKeyCases(tests map[string]filterKeyReq) {
+	cond := func(c string, names map[string]string) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String(c)
+			in.ExpressionAttributeNames = names
+		}
+	}
+
+	for _, idx := range []string{"", "gko", "lko"} {
+		hash := strings.Replace(filterKeyConds[idx][0], " = :p", "", 1)
+
+		for name, c := range map[string]string{
+			"Alone": "a.x = :p", "ListIndex": "a[0] = :p", "Deep": "a.x.y = :p", "DeepList": "a[0].x = :p",
+			"AfterKey": "{k} = :p AND a.x = :p", "BeforeKey": "a.x = :p AND {k} = :p",
+			"WithRange": "{k} = :p AND sk.x = :p", "Less": "{k} = :p AND a.x < :p", "Between": "{k} = :p AND a.x BETWEEN :p AND :p",
+			"BeginsWith": "{k} = :p AND begins_with(a.x, :p)", "BeginsWithValueFirst": "{k} = :p AND begins_with(:p, a.x)",
+			"BetweenSize": "{k} = :p AND sk BETWEEN :p AND size(x)",
+			"ValueSide":   ":p = a.x", "TwoNested": "a.x = :p AND b.y = :p", "NestedBothSides": "a.x = b.y",
+			"AgainstName": "{k} = :p AND a.x = sk", "AgainstSize": "{k} = :p AND a.x = size(b)",
+			"SizeThenNested": "size(b) = :p AND a.x = :p", "NestedThenSize": "a.x = :p AND size(b) = :p",
+			"NoKeyAttributeThenNested": ":p = :p AND a.x = :p", "NestedThenNoKeyAttribute": "a.x = :p AND :p = :p",
+			"InvalidOperatorThenNested": "{k} = :p AND sk <> :p AND a.x = :p", "NestedThenInvalidOperator": "a.x = :p AND {k} = :p AND sk <> :p",
+			"NotEqualNested": "{k} = :p AND a.x <> :p", "Or": "a.x = :p OR {k} = :p", "Not": "NOT a.x = :p",
+			"In": "a.x IN (:p, :p)", "AttributeExists": "{k} = :p AND attribute_exists(a.x)", "Contains": "{k} = :p AND contains(a.x, :p)",
+			"ThreeConditions": "{k} = :p AND sk = :p AND a.x = :p", "TwoOnOneKey": "{k} = :p AND sk > :p AND sk < :p AND a.x = :p",
+			"MissingKeyThenNested": "sk = :p AND a.x = :p", "ManyNamesThenNested": "{k} = sk AND a.x = :p",
+			"NestedThenManyNames":          "a.x = :p AND {k} = sk",
+			"DuplicateThenInvalidOperator": "{k} = :p AND sk > :p AND sk < :p AND sk <> :p",
+			"DuplicateThenNoKeyAttribute":  "{k} = :p AND sk > :p AND sk < :p AND :p = :p",
+			"DuplicateThenManyNames":       "{k} = :p AND sk > :p AND sk < :p AND sk = {k}",
+			"DuplicateThenSize":            "{k} = :p AND sk > :p AND sk < :p AND size(b) = :p",
+			"BeginsWithNestedValue":        "{k} = :p AND begins_with(sk, a.x)",
+		} {
+			c = strings.ReplaceAll(c, "{k}", hash)
+			tests["NestedNonKey/"+idx+"/"+name] = filterKeyReq{index: idx, filter: "a = :v", mod: cond(c, nil)}
+			tests["NestedNonKey/"+idx+"/"+name+"/NestedFilter"] = filterKeyReq{index: idx, filter: "g.x = :v", mod: cond(c, nil)}
+			tests["NestedNonKey/"+idx+"/"+name+"/NestedProjection"] = filterKeyReq{index: idx, filter: "a = :v", mod: func(in *dynamodb.QueryInput) {
+				cond(c, nil)(in)
+				in.ProjectionExpression = aws.String("pk.x")
+			}}
+			tests["NestedNonKey/"+idx+"/"+name+"/ConsistentRead"] = filterKeyReq{index: idx, filter: "a = :v", mod: func(in *dynamodb.QueryInput) {
+				cond(c, nil)(in)
+				in.ConsistentRead = aws.Bool(true)
+			}}
+			tests["NestedNonKey/"+idx+"/"+name+"/StartKey"] = filterKeyReq{index: idx, filter: "a = :v", mod: func(in *dynamodb.QueryInput) {
+				cond(c, nil)(in)
+				in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": filterKeyStr("p")}
+			}}
+		}
+
+		tests["NestedNonKey/"+idx+"/Named"] = filterKeyReq{index: idx, filter: "a = :v", mod: cond("#n.x = :p", map[string]string{"#n": "a"})}
+		tests["NestedNonKey/"+idx+"/NamedBoth"] = filterKeyReq{index: idx, filter: "a = :v", mod: cond("#n.#m = :p", map[string]string{"#n": "a", "#m": "x"})}
+		tests["NestedNonKey/"+idx+"/UndeclaredName"] = filterKeyReq{index: idx, filter: "a = :v", mod: cond("#n.x = :p", nil)}
+		tests["NestedNonKey/"+idx+"/UndefinedValue"] = filterKeyReq{index: idx, filter: "a = :v", mod: cond("a.x = :nope", nil)}
+	}
+}
+
+// nestedKeyIndex is an index of a table of TestE2E_ValidationOrder_NestedKeyIndexOrder.
+type nestedKeyIndex struct {
+	name, hash, rng string
+	local           bool
+}
+
+// nestedKeyTables are tables whose nested key paths DynamoDB Local and minidyn must name in the
+// same order. A filter that goes into every key attribute is rejected naming the first of them,
+// then the next once that one is left out, and so on: the table's keys pk and sk, then the keys
+// of the local indexes, then those of the global ones, the hash key of an index before its range
+// key. Each table has one index of a kind, so the names do not matter: "zzz" is a local index and
+// "aaa" a global one.
+var nestedKeyTables = map[string][]nestedKeyIndex{
+	"nkgsi":      {{name: "ix1", hash: "h1"}},
+	"nkgsirange": {{name: "ix1", hash: "h1", rng: "r1"}},
+	"nklsi":      {{name: "ix1", hash: "pk", rng: "l1", local: true}},
+	"nklsigsi":   {{name: "ix1", hash: "h1"}, {name: "ix2", hash: "pk", rng: "l1", local: true}},
+	"nkkinds":    {{name: "aaa", hash: "h1", rng: "r1"}, {name: "zzz", hash: "pk", rng: "l1", local: true}},
+	"nkkindsrev": {{name: "zzz", hash: "h1", rng: "r1"}, {name: "aaa", hash: "pk", rng: "l1", local: true}},
+}
+
+// nestedKeyDivergentTables have several indexes of one kind, where DynamoDB Local goes through
+// them in the order of a Java HashMap of their names ("ix2" comes before "ix1" before "ix3", and
+// "idxB" before "idxA", whatever the order they were declared in; names that hash alike keep it)
+// and minidyn in the order of their names. See nestedKeyDivergentOrder and "Intentional
+// divergences" in e2e/README.md.
+var nestedKeyDivergentTables = map[string][]nestedKeyIndex{
+	"nkgsiabc":    {{name: "ix1", hash: "h1"}, {name: "ix3", hash: "h3"}, {name: "ix2", hash: "h2"}},
+	"nkgsicba":    {{name: "ix2", hash: "h2"}, {name: "ix3", hash: "h3"}, {name: "ix1", hash: "h1"}},
+	"nkgsiab":     {{name: "idxA", hash: "h1"}, {name: "idxB", hash: "h2"}},
+	"nkgsiba":     {{name: "idxB", hash: "h2"}, {name: "idxA", hash: "h1"}},
+	"nkgsirange2": {{name: "ix1", hash: "h1", rng: "r1"}, {name: "ix2", hash: "h2", rng: "r2"}},
+	"nkmixed": {
+		{name: "ix3", hash: "h3", rng: "r3"},
+		{name: "ix1", hash: "pk", rng: "l1", local: true},
+		{name: "ix2", hash: "pk", rng: "l2", local: true},
+	},
+	"nktie":  {{name: "BBBB", hash: "h1"}, {name: "AaBB", hash: "h2"}, {name: "AaAa", hash: "h3"}},
+	"nktie2": {{name: "AaAa", hash: "h1"}, {name: "BBBB", hash: "h2"}, {name: "AaBB", hash: "h3"}},
+	"nkmany": { // 13 indexes: Java's HashMap doubles its table at the 13th
+		{name: "BABA", hash: "h1"},
+		{name: "aBAaBAa", hash: "h2"},
+		{name: "baBBBB", hash: "h3"},
+		{name: "AbABbAA", hash: "h4"},
+		{name: "abbBbb", hash: "h5"},
+		{name: "abBAaa", hash: "h6"},
+		{name: "aaAa", hash: "h7"},
+		{name: "abAAb", hash: "h8"},
+		{name: "BAba", hash: "h9"},
+		{name: "AbaAbb", hash: "h10"},
+		{name: "aBAABBa", hash: "h11"},
+		{name: "aaBaab", hash: "h12"},
+		{name: "BbAbA", hash: "h13"},
+	},
+	"nklocal": {
+		{name: "aaBB", hash: "pk", rng: "l1", local: true},
+		{name: "aaAab", hash: "pk", rng: "l2", local: true},
+		{name: "ix1", hash: "h1"},
+	},
+}
+
+// nestedKeyNamed picks the attribute out of the error of a nested key path.
+var nestedKeyNamed = regexp.MustCompile(`must be scalars.*: (?:Key|IndexKey): (\w+)`)
+
+func nestedKeyCreateTable(ctx context.Context, t *testing.T, client *dynamodb.Client, name string, indexes []nestedKeyIndex) []string {
+	t.Helper()
+
+	defs := map[string]bool{"pk": true, "sk": true}
+	attrs := []string{"pk", "sk"}
+	add := func(a string) {
+		if !defs[a] {
+			defs[a] = true
+			attrs = append(attrs, a)
+		}
+	}
+	key := func(a string, kt dynamodbtypes.KeyType) dynamodbtypes.KeySchemaElement {
+		return dynamodbtypes.KeySchemaElement{AttributeName: aws.String(a), KeyType: kt}
+	}
+	all := &dynamodbtypes.Projection{ProjectionType: dynamodbtypes.ProjectionTypeAll}
+
+	in := &dynamodb.CreateTableInput{
+		TableName:   aws.String(name),
+		BillingMode: dynamodbtypes.BillingModePayPerRequest,
+		KeySchema:   []dynamodbtypes.KeySchemaElement{key("pk", dynamodbtypes.KeyTypeHash), key("sk", dynamodbtypes.KeyTypeRange)},
+	}
+
+	for _, ix := range indexes {
+		ks := []dynamodbtypes.KeySchemaElement{key(ix.hash, dynamodbtypes.KeyTypeHash)}
+
+		add(ix.hash)
+
+		if ix.rng != "" {
+			ks = append(ks, key(ix.rng, dynamodbtypes.KeyTypeRange))
+			add(ix.rng)
+		}
+
+		if ix.local {
+			in.LocalSecondaryIndexes = append(in.LocalSecondaryIndexes, dynamodbtypes.LocalSecondaryIndex{
+				IndexName: aws.String(ix.name), KeySchema: ks, Projection: all,
+			})
+
+			continue
+		}
+
+		in.GlobalSecondaryIndexes = append(in.GlobalSecondaryIndexes, dynamodbtypes.GlobalSecondaryIndex{
+			IndexName: aws.String(ix.name), KeySchema: ks, Projection: all,
+		})
+	}
+
+	for _, a := range attrs {
+		in.AttributeDefinitions = append(in.AttributeDefinitions, dynamodbtypes.AttributeDefinition{
+			AttributeName: aws.String(a), AttributeType: dynamodbtypes.ScalarAttributeTypeS,
+		})
+	}
+
+	_, err := client.CreateTable(ctx, in)
+	require.NoError(t, err)
+
+	return attrs
+}
+
+// nestedKeyOrder returns the key attributes in the order a filter that goes into all of attrs
+// has them named: the one in the error, then the one of the next error once that one is left out.
+func nestedKeyOrder(ctx context.Context, client *dynamodb.Client, table string, attrs []string, scan bool) []string {
+	remaining := slices.Clone(attrs)
+
+	var order []string
+
+	for len(remaining) > 0 {
+		parts := make([]string, len(remaining))
+		for i, a := range remaining {
+			parts[i] = a + ".x = :v"
+		}
+
+		res := filterKeyReq{table: table, filter: strings.Join(parts, " AND "), scan: scan}.run(ctx, client)
+
+		m := nestedKeyNamed.FindStringSubmatch(res)
+		if m == nil {
+			return append(order, res)
+		}
+
+		order = append(order, m[1])
+		remaining = slices.DeleteFunc(remaining, func(a string) bool { return a == m[1] })
+	}
+
+	return order
+}
+
+// A nested path on a key attribute is rejected naming the first key attribute in the order of
+// nestedKeyTables, which both engines follow. The key attribute is the same in a Query and in a
+// Scan, and whichever index is read.
+func TestE2E_ValidationOrder_NestedKeyIndexOrder(t *testing.T) {
+	names := make([]string, 0, len(nestedKeyTables))
+	for name := range nestedKeyTables {
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+
+	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+		t.Helper()
+		ctx := context.Background()
+
+		var out []string
+
+		for _, name := range names {
+			attrs := nestedKeyCreateTable(ctx, t, client, name, nestedKeyTables[name])
+
+			for _, scan := range []bool{true, false} {
+				order := nestedKeyOrder(ctx, client, name, attrs, scan)
+				out = append(out, fmt.Sprintf("%s scan=%v: %s", name, scan, strings.Join(order, " / ")))
+			}
+		}
+
+		return out
+	})
+}
+
+// nestedKeyDivergentOrder is the order each engine names the key attributes of the tables of
+// nestedKeyDivergentTables in (the same in a Query and in a Scan): the table's keys, the local
+// indexes' and the global ones', the indexes of a kind in Local's Java HashMap order and in
+// minidyn's order of their names. It is an intentional divergence: DynamoDB does not document the
+// order and the walk of a HashMap of index names is Local's implementation detail, so minidyn
+// does not copy it (#316, listed on #224).
+var nestedKeyDivergentOrder = map[string]struct{ minidyn, local string }{
+	"nkgsiab":     {minidyn: "pk / sk / h1 / h2", local: "pk / sk / h2 / h1"},
+	"nkgsiabc":    {minidyn: "pk / sk / h1 / h2 / h3", local: "pk / sk / h2 / h1 / h3"},
+	"nkgsiba":     {minidyn: "pk / sk / h1 / h2", local: "pk / sk / h2 / h1"},
+	"nkgsicba":    {minidyn: "pk / sk / h1 / h2 / h3", local: "pk / sk / h2 / h1 / h3"},
+	"nkgsirange2": {minidyn: "pk / sk / h1 / r1 / h2 / r2", local: "pk / sk / h2 / r2 / h1 / r1"},
+	"nklocal":     {minidyn: "pk / sk / l2 / l1 / h1", local: "pk / sk / l2 / l1 / h1"},
+	"nkmany":      {minidyn: "pk / sk / h4 / h10 / h1 / h9 / h13 / h11 / h2 / h7 / h12 / h8 / h6 / h5 / h3", local: "pk / sk / h1 / h9 / h4 / h8 / h6 / h7 / h11 / h3 / h13 / h5 / h2 / h10 / h12"},
+	"nkmixed":     {minidyn: "pk / sk / l1 / l2 / h3 / r3", local: "pk / sk / l2 / l1 / h3 / r3"},
+	"nktie":       {minidyn: "pk / sk / h3 / h2 / h1", local: "pk / sk / h1 / h2 / h3"},
+	"nktie2":      {minidyn: "pk / sk / h1 / h3 / h2", local: "pk / sk / h1 / h2 / h3"},
+}
+
+// TestE2E_ValidationOrder_NestedKeyIndexOrderDivergence asserts the order of nestedKeyDivergentOrder
+// on each engine. They differ for most tables, as their names do not sort like Local's HashMap
+// does (nklocal is one of the few where they happen to agree). See "Intentional divergences" in
+// e2e/README.md.
+func TestE2E_ValidationOrder_NestedKeyIndexOrderDivergence(t *testing.T) {
+	names := make([]string, 0, len(nestedKeyDivergentTables))
+	for name := range nestedKeyDivergentTables {
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+
+	for engine, endpoint := range map[string]func(*testing.T) string{
+		"minidyn":        setupMinidynEndpoint,
+		"dynamodb-local": setupDynamoDBLocalEndpoint,
+	} {
+		t.Run(engine, func(t *testing.T) {
+			client := newSDKClient(t, endpoint(t))
+			ctx := context.Background()
+
+			for _, name := range names {
+				attrs := nestedKeyCreateTable(ctx, t, client, name, nestedKeyDivergentTables[name])
+				want := nestedKeyDivergentOrder[name].minidyn
+
+				if engine == "dynamodb-local" {
+					want = nestedKeyDivergentOrder[name].local
+				}
+
+				for _, scan := range []bool{true, false} {
+					got := strings.Join(nestedKeyOrder(ctx, client, name, attrs, scan), " / ")
+					require.Equal(t, want, got, "table %s, scan=%v", name, scan)
+				}
 			}
 		})
 	}

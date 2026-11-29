@@ -236,7 +236,24 @@ ADRs for the layers:
     the walk ends at, which Local rejects but minidyn hands out (#153). An empty map
     is not none: Local rejects it as invalid, so both front ends hand it to core (#277);
   - the `ProjectionExpression` of a Query or Scan (its syntax, then undeclared
-    `#names`), before the key condition, then a Query's `FilterExpression`,
+    `#names`), before the key condition, then a map lookup or list index on a
+    key attribute (`pk.x`, `pk[0]`) of the table or of any of its indexes, read
+    or not, in the filter, the projection and a Query's key condition, in that
+    order (#316, `Table.validateNestedKeyPaths`), after the syntax error of any
+    of the expressions (a key condition that does not parse wins over a nested
+    key path in the filter, a filter that does not parse over one in the
+    projection): for a Query ahead of `ConsistentRead` on a GSI and of the key
+    condition's key schema, for a Scan after its
+    `Select`, start key and segment. The key named is the first of the table's
+    hash and range key, the local indexes' keys, then the global ones', each kind
+    by index name ascending, a hash key before its range key. Local walks a Java
+    `HashMap` of the index names within a kind, so with several nested keys on
+    indexes of one kind it can name another first: an intentional divergence
+    (D1 level 3, `e2e/README.md`, #224). A nested path on an attribute that is
+    not a key, in a Query's key condition, is `KeyConditionExpressions cannot
+    have conditions on nested attributes`; the key condition's operators,
+    operands and conditions per key are checked ahead of `ConsistentRead` on a
+    GSI and its key schema after it. Then a Query's `FilterExpression`,
     which cannot name a key attribute of the table or index it reads (#255:
     the first in key schema order, hash then range; on a GSI the table's keys
     are plain attributes; a Scan has no such rule;

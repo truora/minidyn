@@ -57,13 +57,24 @@ func ExtractPath(n Expression, env *Environment) ([]PathElement, error) {
 // through aliases. Value placeholders and function names are not attributes. It only reads the
 // tree, so it works before any item is read.
 func RootAttributes(aliases map[string]string, exprs ...Expression) []string {
+	return collectUniqueRoots(aliases, false, exprs)
+}
+
+// NestedRootAttributes returns the top-level attributes the expressions go into, with a map
+// lookup ("a.b") or a list index ("a[0]"), once each and in order of first appearance. An
+// attribute read both whole and nested counts. Like RootAttributes it only reads the tree.
+func NestedRootAttributes(aliases map[string]string, exprs ...Expression) []string {
+	return collectUniqueRoots(aliases, true, exprs)
+}
+
+func collectUniqueRoots(aliases map[string]string, nestedOnly bool, exprs []Expression) []string {
 	var roots []string
 
 	seen := map[string]bool{}
 
 	for _, e := range exprs {
-		collectRoots(e, aliases, func(name string) {
-			if !seen[name] {
+		collectRoots(e, aliases, false, func(name string, nested bool) {
+			if (nested || !nestedOnly) && !seen[name] {
 				seen[name] = true
 				roots = append(roots, name)
 			}
@@ -73,33 +84,35 @@ func RootAttributes(aliases map[string]string, exprs ...Expression) []string {
 	return roots
 }
 
-func collectRoots(e Expression, aliases map[string]string, visit func(string)) {
+// collectRoots calls visit with every attribute e reads. nested is true when the attribute is
+// read through a map lookup or a list index.
+func collectRoots(e Expression, aliases map[string]string, nested bool, visit func(name string, nested bool)) {
 	switch node := e.(type) {
 	case *Identifier:
 		if !strings.HasPrefix(node.Value, ":") {
-			visit(resolvePathName(node.Value, &Environment{Aliases: aliases}))
+			visit(resolvePathName(node.Value, &Environment{Aliases: aliases}), nested)
 		}
 	case *IndexExpression:
 		// Only the root of a path is an attribute of the item: the index is a segment.
-		collectRoots(node.Left, aliases, visit)
+		collectRoots(node.Left, aliases, true, visit)
 	case *CallExpression:
 		for _, arg := range node.Arguments {
-			collectRoots(arg, aliases, visit)
+			collectRoots(arg, aliases, false, visit)
 		}
 	case *PrefixExpression:
-		collectRoots(node.Right, aliases, visit)
+		collectRoots(node.Right, aliases, false, visit)
 	case *InfixExpression:
-		collectRoots(node.Left, aliases, visit)
-		collectRoots(node.Right, aliases, visit)
+		collectRoots(node.Left, aliases, false, visit)
+		collectRoots(node.Right, aliases, false, visit)
 	case *BetweenExpression:
-		collectRoots(node.Left, aliases, visit)
-		collectRoots(node.Range[0], aliases, visit)
-		collectRoots(node.Range[1], aliases, visit)
+		collectRoots(node.Left, aliases, false, visit)
+		collectRoots(node.Range[0], aliases, false, visit)
+		collectRoots(node.Range[1], aliases, false, visit)
 	case *InExpression:
-		collectRoots(node.Left, aliases, visit)
+		collectRoots(node.Left, aliases, false, visit)
 
 		for _, r := range node.Range {
-			collectRoots(r, aliases, visit)
+			collectRoots(r, aliases, false, visit)
 		}
 	}
 }

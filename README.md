@@ -304,8 +304,9 @@ Behavior:
 * A predicate runs while the client lock is held, so it **must not call the client**
   (or the `*Server`); doing so deadlocks.
 * Failure conditions and predicates are **sticky** until cleared
-  (`FailureConditionNone`, a `nil` predicate, or `ClearUnprocessedItems`). A global
-  failure overrides a table-scoped one.
+  (`FailureConditionNone`, a `nil` predicate, or `ClearUnprocessedItems`). For the item
+  operations, the batches and the transactions a global failure overrides a
+  table-scoped one; the table operations above ignore the global failure.
 
 The HTTP server exposes the same controls as methods on the `*Server` you pass to
 `httptest.NewServer`:

@@ -10,8 +10,9 @@ operations (after `ReturnConsumedCapacity`, before expression validation and the
 table lookup), the batches and the transactions. They say nothing about
 `CreateTable`, `UpdateTable`, `DeleteTable`, `DescribeTable` and `ListTables`,
 and neither front end checked the knobs there (#300). Real DynamoDB can answer
-those calls with a 500 or a throttling error, so code that handles them could
-not be tested with minidyn. Both front ends behaved the same, so D2 was not
+those calls with a 500 or a throttling error. minidyn emulates the 500 only
+(`FailureCondition` has no throttling mode; a throttling condition would be a
+separate change), so code that handles a 500 there could not be tested. Both front ends behaved the same, so D2 was not
 involved.
 
 The table operations have no `ReturnConsumedCapacity`. Their own checks are the
@@ -44,12 +45,13 @@ The alternatives were considered and rejected:
   tests would start failing in `CreateTable`, with no way to build the tables
   first except to reorder the test.
 - **Document that the knobs cover item operations only** (option (a) of #300).
-  It leaves the 500 and throttling paths of the table operations untestable.
+  It leaves the 500 path of the table operations untestable (a throttling error
+  would need a separate change).
 - **Validate first, then check the failure, as the batches do** (D13, "DynamoDB
   validates (400) before any 500"). It would make the order of `CreateTable`
   depend on validation inside `core` and on the preexisting-table check, and the
-  test would have to build an invalid or a conflicting request to reach the
-  failure. The single-item operations already check the failure ahead of their
+  test would have to build a valid, non-conflicting request to reach the
+  emulated failure. The single-item operations already check the failure ahead of their
   validation, and a caller who arms a failure wants to see it.
 - **Apply an index-scoped failure to `UpdateTable`.** `UpdateTable` can create
   or delete an index, but the scope means "reads and writes through that

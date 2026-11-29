@@ -39,9 +39,12 @@ var (
 )
 
 // EmulateFailure forces the fake client to fail. Every item operation (PutItem, GetItem,
-// UpdateItem, DeleteItem, Query, Scan, the batches and the transactions) and ListTables
-// hard-fails the call with the emulated error, including BatchWriteItem and BatchGetItem (the whole batch
-// errors; it does not return partial results). Use FailureConditionNone to clear. To
+// UpdateItem, DeleteItem, Query, Scan), the batches (BatchWriteItem, BatchGetItem), the
+// transactions (TransactWriteItems, TransactGetItems) and ListTables hard-fail the call
+// with the emulated error (a batch errors as a whole; it does not return partial
+// results). It does not affect CreateTable, UpdateTable, DeleteTable or DescribeTable:
+// only a table-scoped failure (EmulateFailureForTable) fails those. Use
+// FailureConditionNone to clear. To
 // leave individual batch sub-requests unprocessed instead of failing the whole call,
 // use EmulateUnprocessedItems.
 func EmulateFailure(client FakeClient, condition FailureCondition) {
@@ -62,8 +65,8 @@ func EmulateFailure(client FakeClient, condition FailureCondition) {
 // only with a table-scoped failure on the whole table, never with the global EmulateFailure
 // (so a global failure can be armed before the tables are created); an index-scoped failure
 // does not apply to them. ListTables names no table, so only the global EmulateFailure applies
-// to it. For the item operations and the batches the global EmulateFailure still overrides
-// everything.
+// to it. For the item operations, the batches and the transactions the global EmulateFailure
+// still overrides everything.
 func EmulateFailureForTable(client FakeClient, tableName string, condition FailureCondition, indexName ...string) {
 	fakeClient, ok := client.(*Client)
 	if !ok {

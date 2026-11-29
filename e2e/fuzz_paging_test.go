@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -48,6 +49,11 @@ type fuzzWalk struct {
 	rangeCond bool
 	// filtered: the walk has a FilterExpression, so a page can be short without being the last.
 	filtered bool
+	// keyAttrs are the attribute names a LastEvaluatedKey of the walk must have: the table's
+	// hash and range keys plus those of the index walked.
+	keyAttrs []string
+	// known is the fuzzer's known mode: error messages are compared too.
+	known bool
 }
 
 // pagedRead returns a "page until empty" operation: a Query of the table, the local index or
@@ -56,7 +62,7 @@ type fuzzWalk struct {
 func (g *fuzzGen) pagedRead() fuzzOp {
 	e := newFuzzExpr()
 	limit := int32(1 + g.rng.IntN(3)) //nolint:gosec // 1..3
-	walk := fuzzWalk{limit: int(limit)}
+	walk := fuzzWalk{limit: int(limit), known: g.known, keyAttrs: []string{"pk", "sk"}}
 
 	var filter *string
 
@@ -84,11 +90,13 @@ func (g *fuzzGen) pagedRead() fuzzOp {
 		cond := g.skCondition(e, g.schema.idxRange, g.schema.idxRangeType)
 		in.KeyConditionExpression = aws.String(e.name("g") + " = " + e.val(fzS(pick(g, "g1", "g2"))) + cond)
 		walk.tieAttr, walk.rangeCond = g.schema.idxRange, cond != ""
+		walk.keyAttrs = indexKeyAttrs(walk.keyAttrs, "g", g.schema.idxRange)
 	case fuzzLSI:
 		in.IndexName = aws.String(fuzzLSI)
 		cond := g.skCondition(e, fuzzLSIRange, dynamodbtypes.ScalarAttributeTypeS)
 		in.KeyConditionExpression = aws.String(e.name("pk") + " = " + e.val(g.pk()) + cond)
 		walk.tieAttr, walk.rangeCond = fuzzLSIRange, cond != ""
+		walk.keyAttrs = indexKeyAttrs(walk.keyAttrs, fuzzLSIRange)
 	default:
 		cond := g.skCondition(e, "sk", g.schema.skType)
 		in.KeyConditionExpression = aws.String(e.name("pk") + " = " + e.val(g.pk()) + cond)
@@ -121,11 +129,29 @@ func (g *fuzzGen) pagedRead() fuzzOp {
 	return fuzzOp{name: "PagedQuery", run: run, compare: walk.compare}
 }
 
+// indexKeyAttrs adds an index's key attributes to the table's, without repeats.
+func indexKeyAttrs(table []string, index ...string) []string {
+	out := slices.Clone(table)
+
+	for _, a := range index {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+
+	return out
+}
+
 func (g *fuzzGen) pagedScan(e *fuzzExpr, walk fuzzWalk, index string, filter *string, limit int32) fuzzOp {
 	in := &dynamodb.ScanInput{TableName: aws.String(fuzzTable), FilterExpression: filter}
 
-	if index != "" {
+	switch index {
+	case fuzzGSI:
 		in.IndexName = aws.String(index)
+		walk.keyAttrs = indexKeyAttrs(walk.keyAttrs, "g", g.schema.idxRange)
+	case fuzzLSI:
+		in.IndexName = aws.String(index)
+		walk.keyAttrs = indexKeyAttrs(walk.keyAttrs, fuzzLSIRange)
 	}
 
 	in.ExpressionAttributeNames = e.namesOrNil()
@@ -160,7 +186,7 @@ func (g *fuzzGen) pagedScan(e *fuzzExpr, walk fuzzWalk, index string, filter *st
 func (w fuzzWalk) compare(minidyn, local []traceEntry) string {
 	// An error ends the walk. Both engines must fail the same way, at the same call.
 	if failed(minidyn) || failed(local) {
-		return diffComparable(minidyn, local)
+		return diffComparable(minidyn, local, w.known)
 	}
 
 	var problems []string
@@ -168,8 +194,12 @@ func (w fuzzWalk) compare(minidyn, local []traceEntry) string {
 	unpaged := map[string][]any{}
 	pages := map[string][][]any{}
 
-	for name, calls := range map[string][]traceEntry{"minidyn": minidyn, "dynamodb-local": local} {
-		un, ps, err := w.split(calls)
+	for _, run := range []struct {
+		name  string
+		calls []traceEntry
+	}{{"minidyn", minidyn}, {"dynamodb-local", local}} {
+		name := run.name
+		un, ps, err := w.split(run.calls)
 		if err != "" {
 			problems = append(problems, name+": "+err)
 
@@ -192,7 +222,7 @@ func (w fuzzWalk) compare(minidyn, local []traceEntry) string {
 			continue
 		}
 
-		if name == "dynamodb-local" && w.localLostTiedItems(unpaged[name], pages[name]) {
+		if name == "dynamodb-local" && w.localLostTiedItems(unpaged[name], pages[name], scannedOf(local[len(local)-1])) {
 			lostTied = true
 
 			continue
@@ -255,6 +285,19 @@ func (w fuzzWalk) comparePageShapes(m, l []traceEntry, lostTied bool) string {
 		}
 	}
 
+	// Where Local's pages stop short of minidyn's, minidyn's keys must still have the attributes
+	// of the walk's table and index keys.
+	if len(w.keyAttrs) > 0 {
+		want := slices.Clone(w.keyAttrs)
+		sort.Strings(want)
+
+		for i := n; i < len(m)-1; i++ {
+			if d := cmp.Diff(keyNames(m[i]), want); d != "" {
+				return fmt.Sprintf("page %d: LastEvaluatedKey attributes are not the walk's keys (-minidyn +expected):\n%s", i, d)
+			}
+		}
+	}
+
 	return ""
 }
 
@@ -269,14 +312,14 @@ func failed(calls []traceEntry) bool {
 	return false
 }
 
-func diffComparable(minidyn, local []traceEntry) string {
+func diffComparable(minidyn, local []traceEntry, known bool) string {
 	if len(minidyn) != len(local) {
 		return fmt.Sprintf("a call failed: minidyn made %d calls, dynamodb-local %d\nminidyn:        %s\ndynamodb-local: %s",
 			len(minidyn), len(local), lastCall(minidyn), lastCall(local))
 	}
 
 	for i := range minidyn {
-		if d := cmp.Diff(fuzzComparable(minidyn[i], false), fuzzComparable(local[i], false)); d != "" {
+		if d := cmp.Diff(fuzzComparable(minidyn[i], known), fuzzComparable(local[i], known)); d != "" {
 			return fmt.Sprintf("call %d of the walk differs:\n%s\nminidyn:        %s\ndynamodb-local: %s",
 				i, d, lastCall(minidyn[i:i+1]), lastCall(local[i:i+1]))
 		}
@@ -306,6 +349,10 @@ func (w fuzzWalk) split(calls []traceEntry) (unpaged []any, pages [][]any, err s
 			return nil, nil, fmt.Sprintf("page %d has %d items, above Limit %d", i, len(items), w.limit)
 		}
 
+		if n := scannedOf(c); n > w.limit {
+			return nil, nil, fmt.Sprintf("page %d scanned %d items, above Limit %d", i, n, w.limit)
+		}
+
 		pages = append(pages, items)
 	}
 
@@ -319,6 +366,22 @@ func (w fuzzWalk) split(calls []traceEntry) (unpaged []any, pages [][]any, err s
 	}
 
 	return unpaged, pages, ""
+}
+
+// scannedOf is the ScannedCount of a page, or -1 when it has none. The trace is decoded with
+// UseNumber.
+func scannedOf(e traceEntry) int {
+	n, ok := respOf(e)["ScannedCount"].(json.Number)
+	if !ok {
+		return -1
+	}
+
+	v, err := n.Int64()
+	if err != nil {
+		return -1
+	}
+
+	return int(v)
 }
 
 func respOf(e traceEntry) map[string]any {
@@ -371,17 +434,13 @@ func (w fuzzWalk) extraEmptyPage(m, l []traceEntry) bool {
 
 	extra, full := m[len(m)-1], m[len(m)-2]
 
-	if len(itemsOf(extra)) != 0 || lastKeyOf(extra) != nil ||
+	if len(itemsOf(extra)) != 0 || scannedOf(extra) != 0 || lastKeyOf(extra) != nil ||
 		lastKeyOf(full) == nil || lastKeyOf(l[len(l)-1]) != nil {
 		return false
 	}
 
 	if w.filtered {
-		// The trace is decoded with UseNumber.
-		n, ok := respOf(full)["ScannedCount"].(json.Number)
-		v, err := n.Int64()
-
-		return ok && err == nil && int(v) == w.limit
+		return scannedOf(full) == w.limit
 	}
 
 	return len(itemsOf(full)) == w.limit
@@ -423,7 +482,7 @@ func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 // describes under #153: a full last page ends on the inclusive end of the sort key range, Local
 // returns no LastEvaluatedKey, and items that share that index key with the last item, and
 // follow it, were never read. What it accepts: the walk has a key sort condition, Local's
-// last page is full, every item Local returned is in the unpaged result, and every missing
+// last page is full (Limit items, or Limit scanned items on a filtered walk), every item Local returned is in the unpaged result, and every missing
 // one shares the index range key of Local's last item. It does not check that this key sits
 // on the condition's bound (the walk does not record the bound, and begins_with and BETWEEN
 // have none to compare), so a loss of tied items elsewhere in the range would also pass.
@@ -434,13 +493,22 @@ func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 //	MINIDYN_E2E_FUZZ_SEED=387 MINIDYN_E2E_FUZZ_OPS=120 go run ./tools/run-e2e TestE2E_Fuzz -count=1
 //
 // #224 tracks checking this behavior against real DynamoDB.
-func (w fuzzWalk) localLostTiedItems(unpaged []any, pages [][]any) bool {
+func (w fuzzWalk) localLostTiedItems(unpaged []any, pages [][]any, lastScanned int) bool {
 	if w.tieAttr == "" || !w.rangeCond || len(pages) == 0 {
 		return false
 	}
 
+	// The last page is full: Limit items, or Limit scanned items on a filtered walk.
 	last := pages[len(pages)-1]
-	if len(last) != w.limit {
+	if len(last) == 0 {
+		return false
+	}
+
+	if w.filtered {
+		if lastScanned != w.limit {
+			return false
+		}
+	} else if len(last) != w.limit {
 		return false
 	}
 

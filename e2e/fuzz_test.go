@@ -187,11 +187,15 @@ func fuzzNormalize(e traceEntry) traceEntry {
 		// A GSI query reads one g partition in sk order, but items with the same sk (and
 		// different pk) have no defined order: sort only within those runs, so the sk order
 		// and ScanIndexForward are still checked. (Scan items are already fully sorted.)
-		// The local index (fuzzLSI) has its own range key, whose ties the paging walk
-		// handles itself (fuzz_paging_test.go).
-		if idx, _ := req["IndexName"].(string); idx == fuzzGSI && e.Op == "Query" {
+		// The local index (fuzzLSI) likewise ties on its own range key.
+		if idx, _ := req["IndexName"].(string); e.Op == "Query" {
 			if items, ok := resp["Items"].([]any); ok {
-				resp["Items"] = sortTies(items, fuzzIndexRange(items))
+				switch idx {
+				case fuzzGSI:
+					resp["Items"] = sortTies(items, fuzzIndexRange(items))
+				case fuzzLSI:
+					resp["Items"] = sortTies(items, fuzzLSIRange)
+				}
 			}
 		}
 	}

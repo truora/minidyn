@@ -60,8 +60,9 @@ type QueryInput struct {
 	// rejects it; without it, 0 means no limit. A negative Limit is an error either way.
 	LimitSet bool
 	// TrackRead makes SearchData report the items it read in SearchResult.ReadItems and
-	// FetchedItems, which the front ends bill. Keeping them costs a copy per item read, so a
-	// request that does not report consumed capacity leaves it off.
+	// FetchedItems, which the front ends bill. A table read keeps the item it already copied
+	// and an index read projects one more copy of it, so a request that does not report
+	// consumed capacity leaves it off.
 	TrackRead bool
 	// projection is ProjectionExpression, checked and parsed once by SearchData.
 	projection *interpreter.CheckedProjection

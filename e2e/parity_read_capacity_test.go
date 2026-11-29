@@ -176,7 +176,7 @@ func (r readCapRequest) run(ctx context.Context, t *testing.T, client *dynamodb.
 	for _, mode := range []dynamodbtypes.ReturnConsumedCapacity{
 		dynamodbtypes.ReturnConsumedCapacityTotal, dynamodbtypes.ReturnConsumedCapacityIndexes,
 	} {
-		res := r.page(ctx, t, client, mode)
+		res := cur.page(ctx, t, client, mode)
 
 		if mode == dynamodbtypes.ReturnConsumedCapacityTotal {
 			out.Total = aws.ToFloat64(res.cc.CapacityUnits)

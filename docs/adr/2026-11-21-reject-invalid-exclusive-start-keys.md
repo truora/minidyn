@@ -59,10 +59,15 @@ The checks run in the order DynamoDB Local reports them:
 The texts are Local's; minidyn's detail (`index`, `attribute`, `reason`, ...)
 follows ` | ` (D4). The start key is matched against the key condition with the
 interpreter, so numbers compare by value and the parse is the cached one (D6).
-An empty `ExclusiveStartKey` map (`{}`) is rejected too, with `The provided
-starting key is invalid` on a table, a GSI and an LSI, for a Query, a Scan and a
-parallel Scan alike (#277). Both front ends hand the map to `core` as they got it
-(a nil map is no start key), and `core` decides.
+An empty `ExclusiveStartKey` map is still taken as none: `core/table.go` collapses
+`len == 0`, and `aws-v2/client/mapper.go` maps an empty map to nil (`server/mapper.go`
+keeps it), so Local's rejection of `{}` is left out (see Consequences, #277).
+
+**Update 2026-11-29 (#277):** An empty `ExclusiveStartKey` map (`{}`) is now
+rejected too, with `The provided starting key is invalid` on a table, a GSI
+and an LSI, for a Query, a Scan and a parallel Scan alike. Both front ends
+hand the map to `core` as they got it (a nil map is no start key), and `core`
+decides.
 
 A start key need not name an existing item (#258): that is unchanged.
 
@@ -100,13 +105,16 @@ key, a start key of the table used on a global index, or a start key of the wron
 type, now fail with a `ValidationException`. It needs a release note listing
 them (see the pull request).
 
-**Negative.** An empty `ExclusiveStartKey` map now fails too, as it does on
-Local (#277). No SDK paginator sends one, but it needs a release note.
-
-**Neutral.** A start key at the inclusive
+**Neutral.** An empty `ExclusiveStartKey` map is accepted, where Local answers
+`The provided starting key is invalid` (#277). A start key at the inclusive
 bound the walk ends at is accepted, where Local rejects it (#153). `Limit` below 1, a syntax error in the
 filter and `ConsistentRead` on a global index are still checked at different
 points than Local checks them, whether or not the request has a start key.
+
+**Update 2026-11-29 (#277):** An empty `ExclusiveStartKey` map is now rejected
+too, as it is on Local, so the first item of this paragraph no longer holds.
+No SDK paginator sends one, but callers that pass `{}` to mean "no start key"
+must pass nil instead. It needs a release note.
 
 ## References
 

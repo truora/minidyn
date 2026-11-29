@@ -237,6 +237,19 @@ func ValidateExpressionPlaceholders(aliases map[string]string, values map[string
 	return ValidateExpressionAttributeValuesDeclared(values, exprs...)
 }
 
+// ExpressionValuePlaceholders lists the value placeholders (:name) of the expressions, the
+// placeholders of each expression in the order it names them, the expressions in the order given.
+func ExpressionValuePlaceholders(exprs ...string) []string {
+	var names []string
+
+	for _, expr := range exprs {
+		_, values := exprPlaceholders(expr)
+		names = append(names, values...)
+	}
+
+	return names
+}
+
 // ValidateExpressionsInOrder checks the expressions of a write one at a time, in the order given,
 // each in full before the next, as DynamoDB Local does for the UpdateExpression and the
 // ConditionExpression of an update (#296): the syntax (a list index that is not a literal, a

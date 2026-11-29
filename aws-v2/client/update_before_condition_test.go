@@ -75,3 +75,33 @@ func TestUpdateExpressionIsValidatedBeforeTheCondition(t *testing.T) {
 		})
 	}
 }
+
+// Two invalid numbers, one in the update expression and one in the condition: the one of the
+// update expression is reported, on UpdateItem and on a TransactWriteItems Update. DynamoDB
+// Local's choice for this pair is unstable; minidyn picks the update first (#296).
+func TestReportsTheUpdateExpressionNumberFirst(t *testing.T) {
+	ctx := context.Background()
+	client := setupClient(tableName)
+
+	require.NoError(t, ensurePokemonTable(client))
+
+	key := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: "update-number-first"}}
+	bad := &dynamodbtypes.AttributeValueMemberN{Value: "not-a-number"}
+	values := map[string]dynamodbtypes.AttributeValue{":zbad": bad, ":abad": bad}
+
+	for range 30 {
+		_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName: aws.String(tableName), Key: key, UpdateExpression: aws.String("SET n = :zbad"),
+			ConditionExpression: aws.String("n = :abad"), ExpressionAttributeValues: values,
+		})
+		require.ErrorContains(t, err, "for key :zbad")
+
+		_, err = client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+			TransactItems: []dynamodbtypes.TransactWriteItem{{Update: &dynamodbtypes.Update{
+				TableName: aws.String(tableName), Key: key, UpdateExpression: aws.String("SET n = :zbad"),
+				ConditionExpression: aws.String("n = :abad"), ExpressionAttributeValues: values,
+			}}},
+		})
+		require.ErrorContains(t, err, "for key :zbad")
+	}
+}

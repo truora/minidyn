@@ -1263,7 +1263,9 @@ func transactWriteValues(items []TransactWriteItem) []core.WriteValues {
 			})
 		case item.Update != nil:
 			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.Update.Key),
+				Expression:  mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues),
+				Expressions: []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)},
+				Item:        mapAttributeValueMapToTypes(item.Update.Key),
 			})
 		case item.Delete != nil:
 			ops = append(ops, core.WriteValues{

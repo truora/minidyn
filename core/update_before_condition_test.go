@@ -89,3 +89,39 @@ func TestUpdateSyntaxErrorComesBeforeTheCondition(t *testing.T) {
 		})
 	}
 }
+
+// Two invalid numbers, one in the update expression and one in the condition: the one of the
+// update expression is reported, whatever the order of the keys. DynamoDB Local's choice for this
+// pair is unstable from run to run; minidyn picks the update first, for consistency (#296).
+func TestUpdateReportsTheUpdateExpressionNumberFirst(t *testing.T) {
+	const want = "ExpressionAttributeValues contains invalid value: A value provided cannot be converted into a number for key :zbad"
+
+	values := map[string]*types.Item{":zbad": nItem("not-a-number"), ":abad": nItem("not-a-number")}
+
+	for range 50 {
+		table, err := createPokemonTable()
+		require.NoError(t, err)
+
+		key := primaryKeyFromPokemonItem(createPokemon(pokemon{ID: "001", Type: "grass", Name: "Bulbasaur"}))
+
+		_, err = table.Update(&types.UpdateItemInput{
+			Key: key, UpdateExpression: "SET n = :zbad", ConditionExpression: new("n = :abad"),
+			ExpressionAttributeValues: values,
+		})
+		require.ErrorContains(t, err, want)
+	}
+}
+
+// The transactional Update reports the invalid number of its update expression first too.
+func TestValidateWriteValuesReportsTheUpdateExpressionNumberFirst(t *testing.T) {
+	const want = "for key :zbad"
+
+	op := WriteValues{
+		Expression:  map[string]*types.Item{":zbad": nItem("not-a-number"), ":abad": nItem("not-a-number")},
+		Expressions: []string{"SET n = :zbad", "n = :abad"},
+	}
+
+	for range 50 {
+		require.ErrorContains(t, ValidateWriteValues([]WriteValues{op}), want)
+	}
+}

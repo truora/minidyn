@@ -2378,6 +2378,9 @@ type WriteRequest struct {
 type WriteValues struct {
 	// Expression is the operation's ExpressionAttributeValues.
 	Expression map[string]*types.Item
+	// Expressions are the texts of the operation's expressions, the UpdateExpression of an Update
+	// first. Their placeholders say which invalid value is reported first.
+	Expressions []string
 	// Item is the Item of a Put and the Key of an Update, a Delete and a ConditionCheck.
 	Item map[string]*types.Item
 }
@@ -2387,7 +2390,7 @@ type WriteValues struct {
 // in request order, and in each the expression values before the item or key.
 func ValidateWriteValues(ops []WriteValues) error {
 	for _, op := range ops {
-		if err := validateExpressionValues(op.Expression); err != nil {
+		if err := validateExpressionValues(op.Expression, op.Expressions...); err != nil {
 			return err
 		}
 
@@ -2563,9 +2566,12 @@ func validateItemValues(m map[string]*types.Item) error {
 	return nil
 }
 
-// validateExpressionValues rejects an expression attribute value DynamoDB does not accept.
-func validateExpressionValues(m map[string]*types.Item) error {
-	if err := types.ValidateExpressionAttributeValues(m); err != nil {
+// validateExpressionValues rejects an expression attribute value DynamoDB does not accept. When
+// several are invalid, it reports the one the expressions name first, those of the first
+// expression before those of the next; with no expression, or for the placeholders they do not
+// name, the one with the lowest name (DynamoDB Local's own choice is not stable).
+func validateExpressionValues(m map[string]*types.Item, exprs ...string) error {
+	if err := types.ValidateExpressionAttributeValues(m, interpreter.ExpressionValuePlaceholders(exprs...)...); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
@@ -2796,7 +2802,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, keyErr
 	}
 
-	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+	if err := validateExpressionValues(input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
 		return nil, err
 	}
 

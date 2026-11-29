@@ -52,3 +52,50 @@ func TestServerEmptyExclusiveStartKeyIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, scan.Items, 1)
 }
+
+// The last page has no LastEvaluatedKey (absent, not {}), so a paginator that feeds it back
+// stops instead of failing on an empty start key (#277).
+func TestServerLastPageHasNoLastEvaluatedKey(t *testing.T) {
+	cli := newSegmentTestClient(t)
+	ctx := context.Background()
+
+	for _, c := range []string{"a", "b", "c"} {
+		_, err := cli.PutItem(ctx, &dynamodb.PutItemInput{
+			TableName: aws.String("orders"),
+			Item:      map[string]ddbtypes.AttributeValue{"customer": &ddbtypes.AttributeValueMemberS{Value: c}},
+		})
+		require.NoError(t, err)
+	}
+
+	scan := dynamodb.NewScanPaginator(cli, &dynamodb.ScanInput{TableName: aws.String("orders"), Limit: aws.Int32(2)})
+	total := 0
+
+	for scan.HasMorePages() {
+		out, err := scan.NextPage(ctx)
+		require.NoError(t, err)
+
+		total += len(out.Items)
+	}
+
+	require.Equal(t, 3, total)
+
+	out, err := cli.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String("orders")})
+	require.NoError(t, err)
+	require.Nil(t, out.LastEvaluatedKey)
+
+	q := dynamodb.NewQueryPaginator(cli, &dynamodb.QueryInput{
+		TableName:                 aws.String("orders"),
+		Limit:                     aws.Int32(1),
+		KeyConditionExpression:    aws.String("customer = :c"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":c": &ddbtypes.AttributeValueMemberS{Value: "a"}},
+	})
+
+	for q.HasMorePages() {
+		out, err := q.NextPage(ctx)
+		require.NoError(t, err)
+
+		if !q.HasMorePages() {
+			require.Nil(t, out.LastEvaluatedKey)
+		}
+	}
+}

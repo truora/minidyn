@@ -2077,7 +2077,9 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 
 func (t *Table) getLastKey(item map[string]*types.Item, limit, count, scanned, keysSize int64, index *index) map[string]*types.Item {
 	if !shouldReturnNextKey(item, count, scanned, limit, keysSize) {
-		return map[string]*types.Item{}
+		// No next page is an absent key: an empty one fed back as ExclusiveStartKey is
+		// rejected (#277), which the SDK paginators would do.
+		return nil
 	}
 
 	key := t.KeySchema.getKeyItem(item)

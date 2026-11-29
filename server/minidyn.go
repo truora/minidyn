@@ -37,7 +37,8 @@ var (
 
 // EmulateFailure configures failure injection on the server's in-memory client.
 // Every item operation (PutItem, GetItem, UpdateItem, DeleteItem, Query, Scan, the
-// batches and the transactions) hard-fails the call with the emulated error, including
+// batches and the transactions) and every table operation (CreateTable, UpdateTable,
+// DeleteTable, DescribeTable, ListTables) hard-fails the call with the emulated error, including
 // BatchWriteItem and BatchGetItem (the whole batch errors; it does not return partial results). Use
 // FailureConditionNone to clear emulation. To leave individual batch sub-requests
 // unprocessed instead of failing the whole call, use EmulateUnprocessedItems.
@@ -54,7 +55,10 @@ func (s *Server) EmulateFailure(condition FailureCondition) {
 // other tables (or, for an index-scoped failure, other access paths on the same
 // table) keep working. A batch (BatchWriteItem/BatchGetItem) that touches the scoped
 // table hard-fails the whole call. Passing FailureConditionNone clears the failure for
-// that exact table/index scope. The global EmulateFailure still overrides everything.
+// that exact table/index scope. The table operations (CreateTable, UpdateTable, DeleteTable,
+// DescribeTable) fail when the whole table is scoped; an index-scoped failure does not apply to
+// them, and ListTables names no table, so only the global EmulateFailure applies to it. The
+// global EmulateFailure still overrides everything.
 func (s *Server) EmulateFailureForTable(tableName string, condition FailureCondition, indexName ...string) {
 	if s == nil || s.client == nil {
 		return

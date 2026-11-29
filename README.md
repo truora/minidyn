@@ -199,8 +199,9 @@ item := map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS
 put := &dynamodb.PutItemInput{TableName: aws.String("pokemons"), Item: item}
 
 // Global failure: every item operation (PutItem, GetItem, UpdateItem,
-// DeleteItem, Query, Scan, the batches and the transactions) returns the
-// emulated error until cleared.
+// DeleteItem, Query, Scan, the batches and the transactions) and every table
+// operation (CreateTable, UpdateTable, DeleteTable, DescribeTable, ListTables)
+// returns the emulated error until cleared.
 client.EmulateFailure(c, client.FailureConditionInternalServerError)
 
 _, err := c.PutItem(ctx, put)
@@ -290,6 +291,12 @@ Behavior:
 * A global `EmulateFailure` **and** a table-scoped `EmulateFailureForTable` **hard-fail
   the whole** `BatchWriteItem`/`BatchGetItem` call (matching DynamoDB returning a 500),
   not just the affected items.
+* The table operations check the failure first, before their own validation and
+  the table lookup, so `CreateTable`, `UpdateTable`, `DeleteTable` and
+  `DescribeTable` return the emulated error even for a table that does not exist
+  (or, for `CreateTable`, one that already exists). A table-scoped failure applies
+  to these four when it scopes the whole table; an index-scoped one does not.
+  `ListTables` names no table, so only the global `EmulateFailure` applies to it.
 * `EmulateUnprocessedItems` is the only way to get partial `UnprocessedItems`/
   `UnprocessedKeys`. It applies to batch operations only — single-item `PutItem`,
   `GetItem`, and `DeleteItem` are unaffected.

@@ -160,8 +160,9 @@ func ExampleEmulateFailure() {
 	put := &dynamodb.PutItemInput{TableName: aws.String("pokemons"), Item: item}
 
 	// Global failure: every item operation (PutItem, GetItem, UpdateItem,
-	// DeleteItem, Query, Scan, the batches and the transactions) returns the
-	// emulated error until cleared.
+	// DeleteItem, Query, Scan, the batches and the transactions) and every table
+	// operation (CreateTable, UpdateTable, DeleteTable, DescribeTable, ListTables)
+	// returns the emulated error until cleared.
 	client.EmulateFailure(c, client.FailureConditionInternalServerError)
 
 	_, err := c.PutItem(ctx, put)

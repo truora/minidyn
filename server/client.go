@@ -192,6 +192,11 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	defer c.mu.Unlock()
 
 	tableName := aws.ToString(input.TableName)
+
+	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	if _, ok := c.tables[tableName]; ok {
 		return nil, &ddbtypes.ResourceInUseException{Message: aws.String("Cannot create preexisting table")}
 	}
@@ -232,6 +237,10 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	table, ok := c.tables[tableName]
 	if !ok {
 		return nil, &ddbtypes.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
@@ -257,6 +266,10 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := c.getTable(tableName)
 	if err != nil {
 		return nil, err
@@ -279,6 +292,10 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := c.getTable(tableName)
 	if err != nil {
 		return nil, err
@@ -291,6 +308,11 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 func (c *Client) ListTables(ctx context.Context, input *ListTablesInput) (*ListTablesOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// ListTables names no table, so only the global failure applies (#300).
+	if ferr := c.forceFailureErr; ferr != nil {
+		return nil, ferr
+	}
 
 	names, last, err := core.ListTableNames(c.tables, aws.ToString(input.ExclusiveStartTableName), input.Limit)
 	if err != nil {

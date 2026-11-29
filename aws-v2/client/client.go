@@ -273,6 +273,11 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	defer fd.mu.Unlock()
 
 	tableName := aws.ToString(input.TableName)
+
+	if ferr := fd.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	if _, ok := fd.tables[tableName]; ok {
 		return nil, &types.ResourceInUseException{Message: aws.String("Cannot create preexisting table")}
 	}
@@ -316,6 +321,10 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := fd.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := fd.getTable(tableName)
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -341,6 +350,10 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := fd.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	table, ok := fd.tables[tableName]
 	if !ok {
 		return nil, &types.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
@@ -360,6 +373,10 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := fd.failureErrFor(tableName, ""); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := fd.getTable(tableName)
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -376,6 +393,11 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error) {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
+
+	// ListTables names no table, so only the global failure applies (#300).
+	if ferr := fd.forceFailureErr; ferr != nil {
+		return nil, ferr
+	}
 
 	names, last, err := core.ListTableNames(fd.tables, aws.ToString(input.ExclusiveStartTableName), input.Limit)
 	if err != nil {

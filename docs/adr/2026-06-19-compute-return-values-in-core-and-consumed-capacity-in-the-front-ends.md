@@ -79,14 +79,6 @@ use: Gap (#243).
 **Neutral.** A `ReturnValues` rule in a front end, or capacity logic in `core`,
 is a review finding.
 
-**Update 2026-11-29 (#211):** a `Query` or `Scan` is billed for the items it read,
-not the items it returned (#307). `SearchData` reports them in
-`SearchResult.ReadItems` (the stored items, or the entries of the index) and
-`FetchedItems` (the stored items an LSI `Query` fetched from the table) when
-`QueryInput.TrackRead` is set, and `capacity.ForSearch` sizes them. The front
-ends set `TrackRead` only when the request reports consumed capacity. The
-decision stands: `core` returns items and the front ends bill them.
-
 ## References
 
 - `core/table.go`, `capacity/`, `server/capacity.go`, `aws-v2/client/capacity.go`

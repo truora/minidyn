@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
 	"strings"
 	"testing"
 
@@ -127,4 +128,66 @@ var _ = In{C: 2}
 
 	require.Equal(t, map[string]bool{"B": true}, reads["p.In"], "only i.B is read")
 	require.Equal(t, map[string]bool{"A": true, "B": true, "C": true}, uses["p.In"], "all three are used")
+}
+
+func TestParseOperationGroups(t *testing.T) {
+	groups, err := parseOperationGroups(strings.NewReader(`
+# header of the file
+#
+# more header
+
+# legacy parameters (#156)
+request A.B
+
+# not emulated: PartiQL
+operation ExecuteStatement   # trailing comment
+operation BatchExecuteStatement
+request C.D
+
+# out of scope: backups,
+# streams
+#
+# second paragraph, not in the title
+operation CreateBackup
+response E.F
+operation DescribeBackup
+`))
+	require.NoError(t, err)
+	require.Equal(t, []operationGroup{
+		{Title: "PartiQL", Operations: []string{"BatchExecuteStatement", "ExecuteStatement"}},
+		{Title: "Backups, streams", Operations: []string{"CreateBackup", "DescribeBackup"}},
+	}, groups)
+}
+
+func TestCheckDocs(t *testing.T) {
+	groups := []operationGroup{{Title: "PartiQL", Operations: []string{"ExecuteStatement"}}}
+	section := renderOperationGroups(groups)
+	require.Contains(t, section, "- PartiQL: `ExecuteStatement`")
+
+	doc := "intro\n" + docsBegin + "\n" + section + docsEnd + "\noutro\n"
+
+	require.NoError(t, checkDocs(doc, groups))
+
+	updated, err := replaceDocs(doc, []operationGroup{{Title: "TTL", Operations: []string{"UpdateTimeToLive"}}})
+	require.NoError(t, err)
+	require.Contains(t, updated, "- TTL: `UpdateTimeToLive`")
+	require.True(t, strings.HasPrefix(updated, "intro\n"))
+	require.True(t, strings.HasSuffix(updated, "\noutro\n"))
+
+	require.ErrorContains(t, checkDocs(updated, groups), "out of date")
+	require.ErrorContains(t, checkDocs("no markers", groups), "markers")
+}
+
+func TestOperationsDocIsCurrent(t *testing.T) {
+	f, err := os.Open(repoRoot + "/tools/parity-surface/allowlist.txt")
+	require.NoError(t, err)
+
+	defer func() { _ = f.Close() }()
+
+	groups, err := parseOperationGroups(f)
+	require.NoError(t, err)
+
+	doc, err := os.ReadFile(repoRoot + "/docs/operations.md")
+	require.NoError(t, err)
+	require.NoError(t, checkDocs(string(doc), groups))
 }

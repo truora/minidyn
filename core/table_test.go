@@ -595,7 +595,7 @@ func TestSearchData(t *testing.T) {
 	result, lastItem, err := searchData(newTable, queryInput)
 	c.NoError(err)
 	c.Equal([]map[string]*types.Item{}, result)
-	c.Equal(map[string]*types.Item{}, lastItem)
+	c.Nil(lastItem)
 
 	item := createPokemon(pokemon{
 		ID:   "001",
@@ -620,7 +620,7 @@ func TestSearchData(t *testing.T) {
 	result, lastItem, err = searchData(newTable, queryInput)
 	c.NoError(err)
 	c.Equal([]map[string]*types.Item{}, result)
-	c.Equal(map[string]*types.Item{}, lastItem)
+	c.Nil(lastItem)
 
 	queryInput.Aliases = input.ExpressionAttributeNames
 	queryInput.Limit = 1
@@ -644,13 +644,13 @@ func TestSearchData(t *testing.T) {
 	result, lastItem, err = searchData(newTable, queryInput)
 	c.NoError(err)
 	c.Equal([]map[string]*types.Item{}, result)
-	c.Equal(map[string]*types.Item{}, lastItem)
+	c.Nil(lastItem)
 
 	queryInput.ExclusiveStartKey = newTable.KeySchema.getKeyItem(item)
 	result, lastItem, err = searchData(newTable, queryInput)
 	c.NoError(err)
 	c.Equal([]map[string]*types.Item{}, result)
-	c.Equal(map[string]*types.Item{}, lastItem)
+	c.Nil(lastItem)
 
 	newIndex.Clear()
 }

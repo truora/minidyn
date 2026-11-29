@@ -9,6 +9,16 @@ reasoning that the code and [`docs/architecture.md`](../architecture.md) do not.
 - An ADR records **why** a decision was taken, at the time it was taken. Once
   accepted, it is history: it is not rewritten to follow `main`.
 
+An accepted ADR may be amended when a later pull request changes something it
+lists as open, deferred or as a consequence. The amendment is a dated note
+appended in Context, Consequences or References, next to the text it amends,
+in the form "**Update YYYY-MM-DD (#PR):** ...". The original text is kept.
+A note never goes in the Decision section.
+
+The Decision itself is never changed in place. To reverse or replace a
+decision, write a new ADR that names the old one in its Context, and mark the
+old one `Superseded by` the new file (see Status).
+
 ## When an ADR is required
 
 Write an ADR, in the same pull request as the code, when a change:
@@ -82,8 +92,9 @@ show the command.
 A merge cannot change a file, so the pull request flips `Proposed` to
 `Accepted` in its last commit, once the review approves it.
 
-Once an ADR is `Accepted`, change only its **Status** line. To change the
-decision, write a new ADR and mark the old one `Superseded by` the new file.
+Once an ADR is `Accepted`, change only its **Status** line and append Update
+notes as described above. To change the decision, write a new ADR and mark the
+old one `Superseded by` the new file.
 
 ## Format
 

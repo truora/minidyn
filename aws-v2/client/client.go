@@ -732,7 +732,7 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		ExpressionAttributeValues: mapDynamoToTypesMapItem(input.ExpressionAttributeValues),
 		Aliases:                   input.ExpressionAttributeNames,
 		Limit:                     int64(aws.ToInt32(input.Limit)),
-		ExclusiveStartKey:         mapDynamoToTypesMapItem(input.ExclusiveStartKey),
+		ExclusiveStartKey:         mapDynamoToTypesStartKey(input.ExclusiveStartKey),
 		FilterExpression:          aws.ToString(input.FilterExpression),
 		ProjectionExpression:      aws.ToString(input.ProjectionExpression),
 		Select:                    string(input.Select),

@@ -1,6 +1,6 @@
 # Check emulated failures first in the table operations
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

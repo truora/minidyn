@@ -68,15 +68,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	ok := runCheck(os.Stdout, findings, allow)
-
-	if err := checkOperationsDoc(*allowPath, *docsPath); err != nil {
-		_, _ = fmt.Fprintf(os.Stdout, "DOCS      %v\n", err)
-
-		ok = false
-	}
-
-	if !ok {
+	if !runCheck(os.Stdout, findings, allow, checkOperationsDoc(*allowPath, *docsPath)) {
 		os.Exit(1)
 	}
 }
@@ -178,8 +170,9 @@ func parseAllowlist(r io.Reader) (map[string]bool, error) {
 	return allow, sc.Err()
 }
 
-// runCheck prints new gaps and stale allowlist entries and reports whether there were none.
-func runCheck(w io.Writer, findings []finding, allow map[string]bool) bool {
+// runCheck prints new gaps and stale allowlist entries and the docs error, and reports whether there were none.
+// It prints OK only when the surface and the docs both pass.
+func runCheck(w io.Writer, findings []finding, allow map[string]bool, docsErr error) bool {
 	found := map[string]bool{}
 
 	var fresh []finding
@@ -211,7 +204,11 @@ func runCheck(w io.Writer, findings []finding, allow map[string]bool) bool {
 		_, _ = fmt.Fprintf(w, "COVERED   %s: no longer a gap, remove it from the allowlist\n", k)
 	}
 
-	if len(fresh) == 0 && len(stale) == 0 {
+	if docsErr != nil {
+		_, _ = fmt.Fprintf(w, "DOCS      %v\n", docsErr)
+	}
+
+	if len(fresh) == 0 && len(stale) == 0 && docsErr == nil {
 		_, _ = fmt.Fprintf(w, "OK (%d known gaps allowlisted)\n", len(findings))
 
 		return true

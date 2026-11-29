@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -43,7 +44,7 @@ func TestRunCheck(t *testing.T) {
 	ok := runCheck(&buf, findings, map[string]bool{
 		"request QueryInput.Select": true,
 		"operation ListTables":      true,
-	})
+	}, nil)
 	require.True(t, ok)
 	require.Contains(t, buf.String(), "OK (2 known gaps allowlisted)")
 
@@ -52,10 +53,21 @@ func TestRunCheck(t *testing.T) {
 	ok = runCheck(&buf, findings, map[string]bool{
 		"request QueryInput.Select":  true,
 		"response QueryOutput.Count": true,
-	})
+	}, nil)
 	require.False(t, ok)
 	require.Contains(t, buf.String(), "NEW GAP   operation ListTables")
 	require.Contains(t, buf.String(), "COVERED   response QueryOutput.Count")
+	require.NotContains(t, buf.String(), "OK (")
+
+	buf.Reset()
+
+	ok = runCheck(&buf, findings, map[string]bool{
+		"request QueryInput.Select": true,
+		"operation ListTables":      true,
+	}, errors.New("out of date"))
+	require.False(t, ok)
+	require.Contains(t, buf.String(), "DOCS      out of date")
+	require.NotContains(t, buf.String(), "OK (", "the surface passes but the docs fail")
 }
 
 func TestAnalyzeServer(t *testing.T) {
@@ -96,7 +108,7 @@ func TestAllowlistUpToDate(t *testing.T) {
 	require.NoError(t, err)
 
 	var buf bytes.Buffer
-	if !runCheck(&buf, findings, allow) {
+	if !runCheck(&buf, findings, allow, nil) {
 		t.Fatalf("tools/parity-surface/allowlist.txt is out of date:\n%s", buf.String())
 	}
 }
@@ -156,13 +168,42 @@ operation DescribeBackup
 #
 # second paragraph
 operation StartBulkPutItems
+
+# not emulated: titleless after a blank line
+operation Commented
+
+operation Uncommented
+
+# étagère
+operation Accented
 `))
 	require.NoError(t, err)
 	require.Equal(t, []operationGroup{
 		{Title: "PartiQL", Operations: []string{"BatchExecuteStatement", "ExecuteStatement"}},
 		{Title: "Backups, streams", Operations: []string{"CreateBackup", "DescribeBackup"}},
 		{Title: "Bulk operations", Operations: []string{"StartBulkPutItems"}},
+		{Title: "Titleless after a blank line", Operations: []string{"Commented"}},
+		{Title: "Other", Operations: []string{"Uncommented"}},
+		{Title: "Étagère", Operations: []string{"Accented"}},
 	}, groups)
+}
+
+func TestDocsMarkerEdgeCases(t *testing.T) {
+	groups := []operationGroup{{Title: "TTL", Operations: []string{"UpdateTimeToLive"}}}
+	want := "- TTL: `UpdateTimeToLive`\n"
+
+	// An END marker quoted before the BEGIN marker is not the section's end.
+	doc := "see " + docsEnd + " below\n" + docsBegin + "\nold\n" + docsEnd + "\nafter\n"
+	updated, err := replaceDocs(doc, groups)
+	require.NoError(t, err)
+	require.Equal(t, "see "+docsEnd+" below\n"+docsBegin+"\n"+want+docsEnd+"\nafter\n", updated)
+	require.NoError(t, checkDocs(updated, groups))
+
+	// Both markers on one line: the section starts on its own line.
+	updated, err = replaceDocs("a "+docsBegin+docsEnd+" b\n", groups)
+	require.NoError(t, err)
+	require.Equal(t, "a "+docsBegin+"\n"+want+docsEnd+" b\n", updated)
+	require.NoError(t, checkDocs(updated, groups))
 }
 
 func TestCheckDocs(t *testing.T) {

@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The section of docs/operations.md that lists the unsupported operations sits between these
@@ -80,6 +82,8 @@ func parseOperationGroups(r io.Reader) ([]operationGroup, error) {
 
 		switch {
 		case len(fields) == 0:
+			// A blank line ends the comment block: what follows has no title.
+			p.comment, p.current = nil, -1
 		case len(fields) != 2:
 			return nil, fmt.Errorf("allowlist line %d: want \"<kind> <name>\", got %q", line, sc.Text())
 		case fields[0] == kindOperation:
@@ -115,7 +119,9 @@ func groupTitle(comment []string) string {
 		return "Other"
 	}
 
-	return strings.ToUpper(title[:1]) + title[1:]
+	first, size := utf8.DecodeRuneInString(title)
+
+	return string(unicode.ToUpper(first)) + title[size:]
 }
 
 // renderOperationGroups renders one bullet per group.
@@ -137,9 +143,15 @@ func renderOperationGroups(groups []operationGroup) string {
 // docsSection returns the text between the markers of doc and the offsets that delimit it.
 func docsSection(doc string) (current string, start, end int, err error) {
 	begin := strings.Index(doc, docsBegin)
-	stop := strings.Index(doc, docsEnd)
+	stop := -1
 
-	if begin < 0 || stop < begin {
+	if begin >= 0 {
+		if i := strings.Index(doc[begin+len(docsBegin):], docsEnd); i >= 0 {
+			stop = begin + len(docsBegin) + i
+		}
+	}
+
+	if stop < 0 {
 		return "", 0, 0, fmt.Errorf("the generated section markers are missing: want %q and %q", docsBegin, docsEnd)
 	}
 
@@ -182,6 +194,11 @@ func replaceDocs(doc string, groups []operationGroup) (string, error) {
 	}
 
 	section := renderOperationGroups(groups)
+	if start > 0 && doc[start-1] != '\n' {
+		// The BEGIN marker is not followed by a newline: the section needs its own line.
+		section = "\n" + section
+	}
+
 	if strings.Contains(doc[:start], "\r\n") {
 		section = strings.ReplaceAll(section, "\n", "\r\n")
 	}

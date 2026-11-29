@@ -308,7 +308,9 @@ func TestE2E_ReadCapacityBillsItemsRead(t *testing.T) {
 
 	const (
 		keep1 = "#a = :a"
-		proj  = "#p"
+		// drops every item
+		keepNone = "#a = :a AND #a <> :a"
+		proj     = "#p"
 	)
 
 	cases := map[string]readCapRequest{
@@ -326,7 +328,7 @@ func TestE2E_ReadCapacityBillsItemsRead(t *testing.T) {
 		"QueryStartKeyFilter":     {Key: "p", Filter: keep1, Start: startAfterS1},
 		"QueryRangeFilter":        {Key: "p", KeyRange: "s2", Filter: keep1},
 		"QueryNoMatch":            {Key: "zz"},
-		"QueryFilterDropsAll":     {Key: "p", Filter: keep1, Start: startAfterS1},
+		"QueryFilterDropsAll":     {Key: "p", Filter: keepNone, Start: startAfterS1},
 		"QueryLimitStartKey":      {Key: "p", Limit: 1, Start: startAfterS1, Filter: keep1},
 		"QueryProjectionOnly":     {Key: "p", Limit: 1, Projection: proj},
 		// Base table, Scan.

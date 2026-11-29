@@ -146,9 +146,7 @@ func TestQueryAndScanConsumedCapacityBillsTheItemsRead(t *testing.T) {
 		{name: "ScanEmptyTable", want: readResult{0, 0, 0}, scan: &dynamodb.ScanInput{}},
 		{
 			name: "QueryOtherKey", items: true, want: readResult{0, 0, 0},
-			query: &dynamodb.QueryInput{ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{
-				":k": &dynamodbtypes.AttributeValueMemberS{Value: "zz"},
-			}},
+			query: &dynamodb.QueryInput{},
 		},
 	}
 

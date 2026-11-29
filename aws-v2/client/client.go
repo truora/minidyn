@@ -1123,16 +1123,41 @@ func transactWriteItemTarget(item types.TransactWriteItem) (table string, key ma
 	return "", nil, capacity.WritePut, false
 }
 
-// transactWriteTableNames lists the table of every item of a transaction, skipping items
-// without one.
+// transactWriteOperationTables lists the table of every operation an item sets, not only the
+// first: an item with several is invalid, but a failure armed for the table of any of them
+// still comes first (D13).
+func transactWriteOperationTables(item types.TransactWriteItem) []string {
+	var names []string
+
+	if item.Put != nil {
+		names = append(names, aws.ToString(item.Put.TableName))
+	}
+
+	if item.Update != nil {
+		names = append(names, aws.ToString(item.Update.TableName))
+	}
+
+	if item.Delete != nil {
+		names = append(names, aws.ToString(item.Delete.TableName))
+	}
+
+	if item.ConditionCheck != nil {
+		names = append(names, aws.ToString(item.ConditionCheck.TableName))
+	}
+
+	return names
+}
+
+// transactWriteTableNames lists the table of every operation of every item of a transaction,
+// skipping the ones without a name.
 func transactWriteTableNames(items []types.TransactWriteItem) []string {
 	names := make([]string, 0, len(items))
 
 	for _, item := range items {
-		name, _, _, _ := transactWriteItemTarget(item)
-
-		if name != "" {
-			names = append(names, name)
+		for _, name := range transactWriteOperationTables(item) {
+			if name != "" {
+				names = append(names, name)
+			}
 		}
 	}
 
@@ -1475,8 +1500,14 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 	for _, item := range items {
 		op := core.WriteValues{Operations: transactOperationCount(item)}
 
-		// With several operations the item is invalid whatever they hold, so the first one's
-		// values are enough.
+		// An item that sets several operations (or none) is invalid whatever they hold: no values
+		// are mapped for it.
+		if op.Operations != 1 {
+			ops = append(ops, op)
+
+			continue
+		}
+
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Put.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Put.Item)

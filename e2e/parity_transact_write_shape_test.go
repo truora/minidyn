@@ -64,6 +64,8 @@ func TestE2E_TransactWriteItemsShape(t *testing.T) {
 	}}
 	putAndCheck := put("1")
 	putAndCheck.ConditionCheck = check.ConditionCheck
+	badNumberAndDelete := badNumber
+	badNumberAndDelete.Delete = del("n")
 	longToken := aws.String(strings.Repeat("x", 40))
 	empty := dynamodbtypes.TransactWriteItem{}
 
@@ -96,6 +98,7 @@ func TestE2E_TransactWriteItemsShape(t *testing.T) {
 		{"NumberThenNoOperation", &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{badNumber, empty}}, nil},
 		{"NoOperationThenNumber", &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{empty, badNumber}}, nil},
 		{"NumberThenTwoOperations", &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{badNumber, both("1")}}, nil},
+		{"TwoOperationsBeatsOwnNumber", &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{badNumberAndDelete}}, nil},
 		{"TwoOperationsThenNumber", &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{both("1"), badNumber}}, nil},
 	}
 

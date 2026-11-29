@@ -63,12 +63,6 @@ An empty `ExclusiveStartKey` map is still taken as none: `core/table.go` collaps
 `len == 0`, and `aws-v2/client/mapper.go` maps an empty map to nil (`server/mapper.go`
 keeps it), so Local's rejection of `{}` is left out (see Consequences, #277).
 
-**Update 2026-11-29 (#277):** An empty `ExclusiveStartKey` map (`{}`) is now
-rejected too, with `The provided starting key is invalid` on a table, a GSI
-and an LSI, for a Query, a Scan and a parallel Scan alike. Both front ends
-hand the map to `core` as they got it (a nil map is no start key), and `core`
-decides.
-
 A start key need not name an existing item (#258): that is unchanged.
 
 The alternatives were considered and rejected:
@@ -111,10 +105,13 @@ bound the walk ends at is accepted, where Local rejects it (#153). `Limit` below
 filter and `ConsistentRead` on a global index are still checked at different
 points than Local checks them, whether or not the request has a start key.
 
-**Update 2026-11-29 (#277):** An empty `ExclusiveStartKey` map is now rejected
-too, as it is on Local, so the first item of this paragraph no longer holds.
-No SDK paginator sends one, but callers that pass `{}` to mean "no start key"
-must pass nil instead. It needs a release note.
+**Update 2026-11-29 (#277):** An empty `ExclusiveStartKey` map (`{}`) is now
+rejected too, with `The provided starting key is invalid` on a table, a GSI
+and an LSI, for a Query, a Scan and a parallel Scan alike, so the first item
+of this paragraph no longer holds. Both front ends hand the map to `core` as
+they got it (a nil map is no start key), and `core` decides. No SDK paginator
+sends one, but callers that pass `{}` to mean "no start key" must pass nil
+instead. It needs a release note.
 
 ## References
 

@@ -1527,7 +1527,7 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 
 	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), "", nil)
 	if kErr != nil {
-		return mapKnownError(kErr)
+		return newTransactionCancelledError(i, n, kErr)
 	}
 
 	stored := read.Stored

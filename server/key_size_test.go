@@ -199,6 +199,14 @@ func TestServerKeySizeLimits(t *testing.T) {
 			ExpressionAttributeValues: map[string]*AttributeValue{":v": {S: aws.String("1")}},
 		}}), "ValidationError", primaryKeySizeText)
 
+		requireCancelled(t, tx(TransactWriteItem{ConditionCheck: &ConditionCheck{
+			TableName: table, Key: overKey, ConditionExpression: aws.String("attribute_exists(pk)"),
+		}}), "ValidationError", primaryKeySizeText)
+		requireCancelled(t, tx(TransactWriteItem{ConditionCheck: &ConditionCheck{
+			TableName: table, Key: map[string]*AttributeValue{"pk": {N: aws.String("1")}, "sk": {S: aws.String("s")}},
+			ConditionExpression: aws.String("attribute_exists(pk)"),
+		}}), "ValidationError", "One or more parameter values were invalid: Type mismatch for key")
+
 		// an oversized index key fails the request
 		err := tx(TransactWriteItem{Put: &Put{TableName: table, Item: keySizeItem(map[string]*AttributeValue{"gs": keySizeS(1025), "g": keySizeS(1)})}})
 		requireErrorMessagePrefix(t, err, "ValidationException", indexKeySizeText)

@@ -204,6 +204,14 @@ func TestKeySizeLimits(t *testing.T) {
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "1"}},
 		}}), "ValidationError", primaryKeySizeText)
 
+		requireCancelled(t, tx(ddbtypes.TransactWriteItem{ConditionCheck: &ddbtypes.ConditionCheck{
+			TableName: table, Key: overKey, ConditionExpression: aws.String("attribute_exists(pk)"),
+		}}), "ValidationError", primaryKeySizeText)
+		requireCancelled(t, tx(ddbtypes.TransactWriteItem{ConditionCheck: &ddbtypes.ConditionCheck{
+			TableName: table, Key: map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberN{Value: "1"}, "sk": &ddbtypes.AttributeValueMemberS{Value: "s"}},
+			ConditionExpression: aws.String("attribute_exists(pk)"),
+		}}), "ValidationError", "One or more parameter values were invalid: Type mismatch for key")
+
 		// an oversized index key fails the request
 		err := tx(ddbtypes.TransactWriteItem{Put: &ddbtypes.Put{TableName: table, Item: keySizeItem(map[string]ddbtypes.AttributeValue{"gs": keySizeS(1025), "g": keySizeS(1)})}})
 		requireErrorMessagePrefix(t, err, "ValidationException", indexKeySizeText)

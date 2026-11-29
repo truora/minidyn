@@ -223,9 +223,15 @@ func (t *Table) WriteIndexDeltas(before, after map[string]*types.Item) []IndexWr
 	return out
 }
 
-// indexKeyOf returns the key the item has in the index, or "" when it is not indexed there.
+// indexKeyOf returns the key the item has in the index, or "" when it is not indexed there: it has no
+// complete key, or an empty or oversized one.
 func (t *Table) indexKeyOf(idx *index, item map[string]*types.Item) string {
 	if len(item) == 0 {
+		return ""
+	}
+
+	// An item the backfill left out of the index for an empty or oversized key is still not in it.
+	if idx.keySchema.hasEmptyOrOversizedKey(t.AttributesDef, item) {
 		return ""
 	}
 
@@ -1577,6 +1583,8 @@ func rangeKeyOperandSize(values map[string]*types.Item, phs []string, indexName,
 			detail = append(detail, "index", indexName)
 		}
 
+		detail = append(detail, "size", strconv.Itoa(keyBytes(values[ph])))
+
 		return errors.New(types.WithDetail(rangeKeyConditionSizeText, detail...))
 	}
 
@@ -2560,7 +2568,8 @@ func validateExpressionValues(m map[string]*types.Item, exprs ...string) error {
 	return nil
 }
 
-// checkItemKeyValues rejects empty values in the primary key and index key attributes of item.
+// checkItemKeyValues rejects an item whose primary key or index key attributes hold an empty value,
+// a value of another type than declared, or one over the size limit.
 func (t *Table) checkItemKeyValues(item map[string]*types.Item) error {
 	if err := t.validateItemKeyValues(item); err != nil {
 		return validationFailure(err)

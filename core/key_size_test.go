@@ -497,10 +497,10 @@ func TestQueryRangeKeyConditionSizeDetail(t *testing.T) {
 	vals := map[string]*types.Item{":p": a, ":s": sizedS(1025)}
 
 	_, err := ikTable(t).SearchData(QueryInput{KeyConditionExpression: "id = :p AND name = :s", ExpressionAttributeValues: vals, ScanIndexForward: true})
-	require.ErrorContains(t, err, rangeKeyConditionSizeMsg+" | attribute: name")
+	require.ErrorContains(t, err, rangeKeyConditionSizeMsg+" | attribute: name; size: 1025")
 
 	_, err = ikTable(t).SearchData(QueryInput{Index: "by-type", KeyConditionExpression: "type = :p AND rank = :s", ExpressionAttributeValues: vals, ScanIndexForward: true})
-	require.ErrorContains(t, err, rangeKeyConditionSizeMsg+" | attribute: rank; index: by-type")
+	require.ErrorContains(t, err, rangeKeyConditionSizeMsg+" | attribute: rank; index: by-type; size: 1025")
 }
 
 // DynamoDB Local does not measure an ExclusiveStartKey: one over the limit is read like any other.
@@ -706,4 +706,26 @@ func TestWritesToAnItemTheBackfillLeftOut(t *testing.T) {
 
 	_, err = table.Delete(&types.DeleteItemInput{Key: key})
 	require.NoError(t, err)
+}
+
+// An item the backfill left out of a new index, for an empty or an oversized key, is not in it: a
+// delete of the item, or an update that keeps the key, has no entry of the index to write, so
+// ReturnConsumedCapacity INDEXES bills no unit for it (#274).
+func TestWriteIndexDeltasSkipItemsTheBackfillLeftOut(t *testing.T) {
+	table := newBackfillTable(t, &types.Item{S: new("a")}, &types.Item{S: new("")}, sizedS(2049))
+	require.NoError(t, createBackfillIndex(table, gsiAllProjection()))
+	require.Equal(t, []string{"i0"}, scanBackfillIndex(t, table))
+
+	indexed := table.Data[table.SortedKeys[0]]
+	require.Len(t, table.WriteIndexDeltas(indexed, nil), 1, "an indexed item is billed")
+
+	for _, pk := range []string{"i1", "i2"} {
+		stored := table.StoredItem(map[string]*types.Item{"pk": {S: new(pk)}})
+		require.NotNil(t, stored)
+		require.Empty(t, table.WriteIndexDeltas(stored, nil), pk)
+
+		old, err := table.Delete(&types.DeleteItemInput{Key: map[string]*types.Item{"pk": {S: new(pk)}}})
+		require.NoError(t, err)
+		require.Empty(t, table.WriteIndexDeltas(old, nil), pk)
+	}
 }

@@ -571,7 +571,16 @@ func TestE2E_KeySize_Transactions(t *testing.T) {
 
 	existing := ekItem{"pk": ekS("a"), "sk": ekS("1")}
 
+	check := func(key ekItem) dynamodbtypes.TransactWriteItem {
+		return dynamodbtypes.TransactWriteItem{ConditionCheck: &dynamodbtypes.ConditionCheck{
+			TableName: tbl, Key: key, ConditionExpression: aws.String("attribute_exists(pk)"),
+		}}
+	}
+
 	tests := []ikCase{
+		{"CheckHashOver", ksTransact(check(over))},
+		{"CheckRangeOver", ksTransact(check(overRange))},
+		{"CheckWrongType", ksTransact(check(ekItem{"pk": num, "sk": ekS("1")}))},
 		{"PutAtLimits", ksTransact(put(ksItemOf(ekItem{"pk": ksS(2048), "sk": ksS(1024)})))},
 		{"PutHashOver", ksTransact(put(over))},
 		{"PutRangeOver", ksTransact(put(ksItemOf(ekItem{"sk": ksS(1025)})))},

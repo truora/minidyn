@@ -278,7 +278,7 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	}
 
 	newTable := core.NewTable(tableName)
-	if err := newTable.SetAttributeDefinition(mapDynamoToTypesAttributeDefinitionSlice(input.AttributeDefinitions)); err != nil {
+	if err := newTable.SetCreateAttributeDefinitions(mapDynamoToTypesAttributeDefinitionSlice(input.AttributeDefinitions)); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -291,7 +291,9 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	newTable.LangInterpreter = fd.langInterpreter
 	newTable.IndexActivationDelay = fd.indexActivationDelay
 
-	if err := newTable.CreatePrimaryIndex(mapDynamoToTypesCreateTableInput(input)); err != nil {
+	primary := mapDynamoToTypesCreateTableInput(input)
+
+	if err := newTable.CreatePrimaryIndex(primary); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -299,6 +301,10 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 		mapDynamoToTypesGlobalSecondaryIndexes(input.GlobalSecondaryIndexes),
 		mapDynamoToTypesLocalSecondaryIndexes(input.LocalSecondaryIndexes),
 	); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	if err := newTable.ValidateCreate(primary); err != nil {
 		return nil, mapKnownError(err)
 	}
 

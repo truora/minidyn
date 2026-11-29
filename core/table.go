@@ -423,8 +423,22 @@ func checkProjection(expr string, aliases map[string]string) (*interpreter.Check
 }
 
 // SetAttributeDefinition sets the attribute definitions of a table. It checks all of them first,
-// so a malformed entry leaves the table's definitions unchanged.
+// so a malformed entry leaves the table's definitions unchanged. UpdateTable uses it: DynamoDB
+// Local takes a name that repeats there.
 func (t *Table) SetAttributeDefinition(attrs []*types.AttributeDefinition) error {
+	return t.setAttributeDefinitions(attrs, false)
+}
+
+// SetCreateAttributeDefinitions sets the attribute definitions of a table in a CreateTable
+// request, which rejects a name that repeats. DynamoDB Local reads the entries in order, and each
+// one in this order: its name, whether the name came before, then its type.
+func (t *Table) SetCreateAttributeDefinitions(attrs []*types.AttributeDefinition) error {
+	return t.setAttributeDefinitions(attrs, true)
+}
+
+func (t *Table) setAttributeDefinitions(attrs []*types.AttributeDefinition, unique bool) error {
+	seen := make(map[string]struct{}, len(attrs))
+
 	for _, attr := range attrs {
 		if attr == nil || attr.AttributeName == nil {
 			return validationError(msgNoKeyAttribute, "table", t.Name)
@@ -433,6 +447,12 @@ func (t *Table) SetAttributeDefinition(attrs []*types.AttributeDefinition) error
 		if *attr.AttributeName == "" {
 			return validationError(msgEmptyAttributeName, "table", t.Name)
 		}
+
+		if _, ok := seen[*attr.AttributeName]; ok && unique {
+			return validationError(msgDuplicateAttribute, "attribute", *attr.AttributeName, "table", t.Name)
+		}
+
+		seen[*attr.AttributeName] = struct{}{}
 
 		if types.StringValue(attr.AttributeType) == "" {
 			return validationError(msgNoAttributeType, "attribute", *attr.AttributeName, "table", t.Name)
@@ -907,7 +927,9 @@ func parseKeySchema(schema []*types.KeySchemaElement) (keySchema, error) {
 	return ks, nil
 }
 
-// CreatePrimaryIndex creates the primary index of a table
+// CreatePrimaryIndex creates the primary index of a table: the billing mode and the key schema
+// are checked here, the capacity of the table is stored and checked by ValidateCreate, once the
+// indexes are known.
 func (t *Table) CreatePrimaryIndex(input *types.CreateTableInput) error {
 	// DynamoDB Local answers a BillingMode outside the enum with a 500; the check is the one of
 	// UpdateTable
@@ -925,29 +947,82 @@ func (t *Table) CreatePrimaryIndex(input *types.CreateTableInput) error {
 		return err
 	}
 
-	// types-local check this after validate the key schema
-	if t.isOnDemand() {
-		if input.OnDemandThroughput != nil {
-			if err := validateLimits(input.OnDemandThroughput); err != nil {
-				return err
-			}
-		}
-	} else {
-		if input.ProvisionedThroughput == nil {
-			// https://github.com/aws/aws-sdk-go/issues/3140
-			return validationError(msgNoTableThroughput)
-		}
-
-		if input.ProvisionedThroughput.ReadCapacityUnits < 1 || input.ProvisionedThroughput.WriteCapacityUnits < 1 {
-			return validationError(msgTableThroughput)
-		}
-	}
-
 	t.KeySchema = ks
 	t.deletionProtected = input.DeletionProtectionEnabled != nil && *input.DeletionProtectionEnabled
 	t.applyCreateSettings(input)
 
 	return nil
+}
+
+// ValidateCreate finishes the checks of a CreateTable request that need the indexes: that every
+// attribute definition is a key of the table or of an index, then the capacity of the table and
+// its on-demand limits. DynamoDB Local reports them in this order, after every problem with
+// the key schema and the indexes. Call it after CreatePrimaryIndex and AddIndexes.
+func (t *Table) ValidateCreate(input *types.CreateTableInput) error {
+	if err := t.validateAttributeDefinitionsUsed(); err != nil {
+		return err
+	}
+
+	if t.isOnDemand() {
+		if input.OnDemandThroughput != nil {
+			return validateLimits(input.OnDemandThroughput)
+		}
+
+		return nil
+	}
+
+	if input.ProvisionedThroughput == nil {
+		// https://github.com/aws/aws-sdk-go/issues/3140
+		return validationError(msgNoTableThroughput)
+	}
+
+	if input.ProvisionedThroughput.ReadCapacityUnits < 1 || input.ProvisionedThroughput.WriteCapacityUnits < 1 {
+		return validationError(msgTableThroughput)
+	}
+
+	return nil
+}
+
+// validateAttributeDefinitionsUsed rejects a definition that no key schema of the table or of an
+// index uses. DynamoDB Local words it as a mismatch of counts and names nothing: the detail names
+// the attributes, sorted by name.
+func (t *Table) validateAttributeDefinitionsUsed() error {
+	used := t.usedAttributes()
+	unused := []string{}
+
+	for name := range t.AttributesDef {
+		if _, ok := used[name]; !ok {
+			unused = append(unused, name)
+		}
+	}
+
+	if len(unused) == 0 {
+		return nil
+	}
+
+	sort.Strings(unused)
+
+	return validationError(msgUnusedAttributes, "table", t.Name, "unused", strings.Join(unused, ", "))
+}
+
+// usedAttributes lists the attributes the key schemas of the table and its indexes name.
+func (t *Table) usedAttributes() map[string]struct{} {
+	used := map[string]struct{}{}
+
+	schemas := []keySchema{t.KeySchema}
+	for _, idx := range t.Indexes {
+		schemas = append(schemas, idx.keySchema)
+	}
+
+	for _, ks := range schemas {
+		used[ks.HashKey] = struct{}{}
+
+		if ks.RangeKey != "" {
+			used[ks.RangeKey] = struct{}{}
+		}
+	}
+
+	return used
 }
 
 // applyCreateSettings stores the capacity of a CreateTable request, or the limits when the table

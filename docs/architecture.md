@@ -284,8 +284,19 @@ ADRs for the layers:
     provisioned), then the on-demand limits (`OnDemandThroughput`), then the
     attribute definitions, then builds the created index. A problem with an index change is reported ahead of one with the
     table settings, as Local does;
-  - `CreateTable` (`Table.AddIndexes`) checks each LSI completely (name, shape,
-    key attributes) before any GSI.
+  - `CreateTable` (#272) reads the `AttributeDefinitions` in order (each
+    entry's name, whether a name repeats, then its type:
+    `Table.SetCreateAttributeDefinitions`), then the key schema and its
+    attributes (`Table.CreatePrimaryIndex`), then the indexes
+    (`Table.AddIndexes`, which checks each LSI completely (name, shape, key
+    attributes) before any GSI), then, in `Table.ValidateCreate`, that every
+    definition is a key of the table or of an index, then the capacity and the
+    on-demand limits of the table. Local words an unused definition as a
+    mismatch of counts that names no attribute; minidyn adds the unused names,
+    sorted, as detail. `UpdateTable` takes a definition no index uses, and a
+    name that repeats, as Local does (`Table.SetAttributeDefinition`). Local
+    reports the shape of the key schema (no hash key, an empty schema) before
+    the definitions; minidyn reports it after them.
 - **Gap (#243):** the front ends of the write operations run their own
   pre-check of unused names and values before `core`, where Local reports a
   missing table and the checks of `core` first. #243 moves that pre-check into

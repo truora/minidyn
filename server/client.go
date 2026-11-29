@@ -197,7 +197,7 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	}
 
 	table := core.NewTable(tableName)
-	if err := table.SetAttributeDefinition(mapAttributeDefinitions(input.AttributeDefinitions)); err != nil {
+	if err := table.SetCreateAttributeDefinitions(mapAttributeDefinitions(input.AttributeDefinitions)); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -207,16 +207,22 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	table.LangInterpreter = c.langInterpreter
 	table.IndexActivationDelay = c.indexActivationDelay
 
-	if err := table.CreatePrimaryIndex(&types.CreateTableInput{
+	primary := &types.CreateTableInput{
 		KeySchema:                 mapKeySchema(input.KeySchema),
 		ProvisionedThroughput:     mapProvisionedThroughput(input.ProvisionedThroughput),
 		DeletionProtectionEnabled: input.DeletionProtectionEnabled,
 		OnDemandThroughput:        mapOnDemandThroughput(input.OnDemandThroughput),
-	}); err != nil {
+	}
+
+	if err := table.CreatePrimaryIndex(primary); err != nil {
 		return nil, mapKnownError(err)
 	}
 
 	if err := table.AddIndexes(mapGSI(input.GlobalSecondaryIndexes), mapLSI(input.LocalSecondaryIndexes)); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	if err := table.ValidateCreate(primary); err != nil {
 		return nil, mapKnownError(err)
 	}
 

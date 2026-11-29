@@ -19,6 +19,8 @@ const (
 	msgNoKeySchema        = "No defined key schema.  A key schema containing at least a hash key must be defined for all tables"
 	msgEmptyAttributeName = "Names of key attributes and attributes projected into an index must be between 1 and 255 characters, inclusive"
 	msgNoKeyAttribute     = "Attribute name must be specified."
+	msgDuplicateAttribute = "Cannot have two attributes with the same name"
+	msgUnusedAttributes   = "The number of attributes in key schema must match the number of attributes defined in attribute definitions."
 	msgNoAttributeType    = "Invalid Attribute value. Must contain exactly one of the supported datatypes."
 	msgNullGSIAction      = "Update global secondary index action is null"
 	msgOneUpdatePerName   = "Only one global secondary index update per index is allowed simultaneously."

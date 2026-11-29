@@ -648,7 +648,10 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 		input.ScanIndexForward = aws.Bool(true)
 	}
 
-	res, err := table.SearchData(mapDynamoToTypesQueryInput(input, indexName))
+	query := mapDynamoToTypesQueryInput(input, indexName)
+	query.TrackRead = mode != capacity.ModeNone
+
+	res, err := table.SearchData(query)
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -670,10 +673,10 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 	}
 
 	if mode != capacity.ModeNone {
-		output.ConsumedCapacity = toSDKConsumed(capacity.ForRead(
+		output.ConsumedCapacity = toSDKConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), indexName, table.IndexKind(indexName),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -717,6 +720,7 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		Scan:                      true,
 		Segment:                   input.Segment,
 		TotalSegments:             input.TotalSegments,
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -739,10 +743,10 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 	}
 
 	if mode != capacity.ModeNone {
-		output.ConsumedCapacity = toSDKConsumed(capacity.ForRead(
+		output.ConsumedCapacity = toSDKConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), indexName, table.IndexKind(indexName),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 

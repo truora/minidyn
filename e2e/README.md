@@ -115,6 +115,16 @@ engine's behavior separately:
   item in the transaction" and does not say which a `ConditionCheck` is, so
   minidyn keeps its approximation: 2 x the write units of the key (2). The
   test asserts both numbers.
+- **`Scan` of a `KEYS_ONLY` or `INCLUDE` index**
+  (`TestE2E_ScanOnProjectingIndexBillsIndexEntry`). DynamoDB Local bills the
+  consumed capacity of a `Scan` of such an index (global or local) by the whole
+  table items: four items of about 5 KB give 2.5 units, where a `Query` of the
+  same index bills 0.5, the size of the entries. minidyn bills the entries in
+  both, as the
+  [GSI guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html#GSI.ThroughputConsiderations)
+  sizes an index read by "the sum of all projected attributes". The test
+  asserts each engine's number. Verifying the behavior against real DynamoDB is
+  tracked in #224.
 - **`UpdateItem` of a local index key to an N or B value under an S key**
   (`TestE2E_IndexKeyType_LSIUpdateDivergence`). DynamoDB Local stores the item
   (`SET l = :v` with an N or B value, on a local index whose range key `l` is

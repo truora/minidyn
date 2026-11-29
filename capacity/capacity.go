@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/truora/minidyn/core"
 	"github.com/truora/minidyn/types"
 )
 
@@ -360,4 +361,41 @@ func WriteBilling(key, before, after map[string]*types.Item) int {
 	}
 
 	return Size(key)
+}
+
+// ForSearch builds the consumed capacity of a Query or Scan from the items SearchData read, which
+// is what DynamoDB bills: every item evaluated, before the FilterExpression and the projection,
+// summed and then rounded up to 4 KB. An index read is billed by the index entries. An LSI Query
+// that fetched from the table is also billed to the table, each fetched item on its own. A search
+// that read nothing costs nothing, unlike a GetItem of a missing item, which is a read of its key.
+func ForSearch(mode Mode, table, index, indexKind string, res core.SearchResult, consistent bool) *Consumed {
+	if mode == ModeNone {
+		return nil
+	}
+
+	var units float64
+	if len(res.ReadItems) > 0 {
+		units = ReadUnits(SumSize(res.ReadItems), consistent)
+	}
+
+	var fetched float64
+	for _, item := range res.FetchedItems {
+		fetched += ReadUnits(Size(item), consistent)
+	}
+
+	c := newConsumed(mode, table, units+fetched)
+	if !c.Breakdown {
+		return c
+	}
+
+	if index == "" {
+		c.TableUnits = units
+
+		return c
+	}
+
+	c.TableUnits = fetched
+	c.Indexes = []IndexUnits{{Name: index, Kind: indexKind, Units: units}}
+
+	return c
 }

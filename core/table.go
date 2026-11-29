@@ -2812,7 +2812,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 
 	// It reports the update expression before the condition.
 	if err := validateWriteExpressions(input.ExpressionAttributeNames, input.ExpressionAttributeValues,
-		interpreter.LabeledExpression{Label: "UpdateExpression", Expression: input.UpdateExpression},
+		interpreter.LabeledExpression{
+			Label: "UpdateExpression", Expression: input.UpdateExpression,
+			// The text of a native updater is not DynamoDB syntax.
+			SkipSyntax: t.UseNativeInterpreter && t.NativeInterpreter.HasUpdater(t.Name, input.UpdateExpression),
+		},
 		interpreter.LabeledExpression{Label: "ConditionExpression", Expression: derefString(input.ConditionExpression)},
 	); err != nil {
 		return nil, err

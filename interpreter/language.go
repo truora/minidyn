@@ -44,6 +44,11 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 			return false, fmt.Errorf("Invalid KeyConditionExpression: %w; empty expression", ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
 		}
 
+		// Only a whitespace-only condition is present: Local reports it as a syntax error.
+		if input.ExpressionType == ExpressionTypeConditional && input.Expression != "" {
+			return false, fmt.Errorf("Invalid %s: %w", matchExpressionLabel(input.ExpressionType), ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+		}
+
 		return false, fmt.Errorf("%w: empty expression", ErrSyntaxError)
 	}
 
@@ -169,7 +174,7 @@ func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection
 		return nil, &listIndexRangeError{expressionType: "ProjectionExpression", message: pp.indexRange}
 	}
 
-	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{"ProjectionExpression", expr}); err != nil {
+	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "ProjectionExpression", Expression: expr}); err != nil {
 		return nil, err
 	}
 
@@ -284,7 +289,7 @@ func (li *Language) Update(input UpdateInput) error {
 		return &listIndexRangeError{expressionType: "UpdateExpression", message: pu.indexRange}
 	}
 
-	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{"UpdateExpression", input.Expression}); err != nil {
+	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "UpdateExpression", Expression: input.Expression}); err != nil {
 		return err
 	}
 

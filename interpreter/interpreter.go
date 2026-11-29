@@ -187,6 +187,9 @@ func ValidateFunctionOperandCounts(expressionType, expression string) error {
 type LabeledExpression struct {
 	Label      string
 	Expression string
+	// SkipSyntax leaves the syntax of the expression unchecked: its text is that of a native
+	// updater, a Go function, so only its placeholders are validated.
+	SkipSyntax bool
 }
 
 // ValidateExpressionAttributeNamesDeclared returns an error when an expression references an
@@ -285,8 +288,18 @@ func validateExpressionSyntax(e LabeledExpression) error {
 		return listIndexError([]LabeledExpression{e})
 	}
 
-	if strings.TrimSpace(e.Expression) == "" {
+	if e.SkipSyntax {
 		return nil
+	}
+
+	if e.Expression == "" {
+		return nil
+	}
+
+	// Only an empty expression is absent: DynamoDB Local reads a whitespace-only one as text
+	// and reports a syntax error.
+	if strings.TrimSpace(e.Expression) == "" {
+		return fmt.Errorf("Invalid %s: %w", e.Label, ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
 	}
 
 	pu := parseUpdate(e.Expression)

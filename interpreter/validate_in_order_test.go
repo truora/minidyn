@@ -14,8 +14,10 @@ func TestValidateExpressionsInOrder(t *testing.T) {
 	t.Parallel()
 
 	values := map[string]*types.Item{":v": {S: new("x")}}
-	update := func(e string) LabeledExpression { return LabeledExpression{"UpdateExpression", e} }
-	condition := func(e string) LabeledExpression { return LabeledExpression{"ConditionExpression", e} }
+	update := func(e string) LabeledExpression { return LabeledExpression{Label: "UpdateExpression", Expression: e} }
+	condition := func(e string) LabeledExpression {
+		return LabeledExpression{Label: "ConditionExpression", Expression: e}
+	}
 
 	const (
 		rangeErr = "Invalid UpdateExpression: List index is not within the allowable range; index: [2147483648]"
@@ -76,4 +78,26 @@ func TestHasUndeclaredExpressionAttributeNames(t *testing.T) {
 func TestExpressionValuePlaceholders(t *testing.T) {
 	require.Empty(t, ExpressionValuePlaceholders())
 	require.Equal(t, []string{":z", ":a", ":m"}, ExpressionValuePlaceholders("SET n = :z, o = :a", "n = :m"))
+}
+
+// Only an empty expression is absent; a whitespace-only one is present and is a syntax error,
+// as DynamoDB Local reports it (#296).
+func TestValidateExpressionsInOrder_blankUpdate(t *testing.T) {
+	t.Parallel()
+
+	require.NoError(t, ValidateExpressionsInOrder(nil, nil, LabeledExpression{Label: "UpdateExpression"}))
+
+	err := ValidateExpressionsInOrder(nil, nil, LabeledExpression{Label: "UpdateExpression", Expression: "   "})
+	require.ErrorIs(t, err, ErrSyntaxError)
+}
+
+// A native updater's text is free-form: its syntax is not checked, its placeholders still are.
+func TestValidateExpressionsInOrder_skipSyntax(t *testing.T) {
+	t.Parallel()
+
+	update := LabeledExpression{Label: "UpdateExpression", Expression: "bump #n", SkipSyntax: true}
+
+	require.EqualError(t, ValidateExpressionsInOrder(nil, nil, update),
+		"Invalid UpdateExpression: An expression attribute name used in the document path is not defined; attribute name: #n")
+	require.NoError(t, ValidateExpressionsInOrder(map[string]string{"#n": "n"}, nil, update))
 }

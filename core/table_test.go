@@ -863,6 +863,40 @@ func TestUpdate(t *testing.T) {
 	newTable.Clear()
 }
 
+// A native updater is registered under free-form text, so the update expression must not be
+// parsed as DynamoDB syntax before it runs (#296); its placeholders are still checked.
+func TestUpdate_nativeUpdaterWithFreeFormText(t *testing.T) {
+	t.Parallel()
+
+	newTable, err := createPokemonTable()
+	require.NoError(t, err)
+
+	newTable.UseNativeInterpreter = true
+	newTable.NativeInterpreter.AddUpdater(newTable.Name, "bump", func(item, _ map[string]*types.Item) {
+		item["name"] = &types.Item{S: new("Bumped")}
+	})
+
+	_, err = newTable.Put(&types.PutItemInput{
+		Item:      createPokemon(pokemon{ID: "001", Type: "grass", Name: "Bulbasaur"}),
+		TableName: &newTable.Name,
+	})
+	require.NoError(t, err)
+
+	input := &types.UpdateItemInput{
+		TableName:        &newTable.Name,
+		Key:              map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}},
+		UpdateExpression: "bump",
+	}
+
+	_, err = newTable.Update(input)
+	require.NoError(t, err)
+
+	input.UpdateExpression = "bump #n"
+	_, err = newTable.Update(input)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "Invalid UpdateExpression: Syntax error")
+}
+
 func TestUpdateMultiClauseExpression(t *testing.T) {
 	c := require.New(t)
 

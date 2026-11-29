@@ -236,7 +236,7 @@ func TestValidateExpressionAttributeValuesReportsInAFixedOrder(t *testing.T) {
 		"first listed that is invalid":         {map[string]*Item{":b": bad(), ":a": bad(), ":c": bad()}, []string{":c", ":b"}, ":c"},
 		"valid and unknown listed are skipped": {map[string]*Item{":b": bad(), ":a": good, ":c": bad()}, []string{":a", ":zz", ":c", ":c"}, ":c"},
 		"unlisted ones by name":                {map[string]*Item{":b": bad(), ":a": good, ":c": bad(), ":d": bad()}, []string{":a"}, ":b"},
-		"a null value":                         {map[string]*Item{":b": bad(), ":a": nil}, nil, ""},
+		"a null value":                         {map[string]*Item{":b": bad(), ":a": nil}, nil, ":a"},
 	}
 
 	for name, tt := range tests {

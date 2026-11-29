@@ -246,3 +246,14 @@ func TestNativeCallbackCanRegister(t *testing.T) {
 		}
 	})
 }
+
+func TestNativeHasUpdater(t *testing.T) {
+	t.Parallel()
+
+	ni := NewNativeInterpreter()
+	ni.AddUpdater("t", "bump", func(_, _ map[string]*types.Item) {})
+
+	if !ni.HasUpdater("t", "bump") || ni.HasUpdater("t", "other") || ni.HasUpdater("u", "bump") {
+		t.Fatal("HasUpdater does not match the registered updaters")
+	}
+}

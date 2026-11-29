@@ -241,8 +241,11 @@ ADRs for the layers:
 
   The code is at `core/table.go`, in `validateSearch*`, `validateWriteExpressions`,
   `validateKeyCondition*` and `ValidateNoneOrAllOldReturnValues`, and in
-  `core/select.go` and `core/segment.go`. Placeholders are checked through
-  `interpreter.ValidateExpressionPlaceholders`.
+  `core/select.go` and `core/segment.go`. A write's expressions are checked through
+  `interpreter.ValidateExpressionsInOrder` (#296), and the front ends' pre-check of
+  unused names and values lets an undeclared name win through
+  `interpreter.HasUndeclaredExpressionAttributeNames`. A Query or Scan checks its
+  placeholders through `interpreter.ValidateExpressionPlaceholders`.
 
   For a request with several problems, the order is pinned by
   `e2e/parity_validation_order_test.go` against DynamoDB Local. For example,

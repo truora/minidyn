@@ -1059,6 +1059,7 @@ func ubcRequests() []ubcRequest {
 		{"InvalidNumber", "SET n = :bad", nil, ekItem{":bad": badNum}},
 		{"RangeAndSyntax", "SET l[2147483648] = :v, =", nil, ekItem{":v": vOK}},
 		{"UndeclaredNameAndUndefinedValue", "SET #un = :uv", nil, nil},
+		{"Blank", "   ", nil, nil},
 	}
 	conditions := []ubcProblem{
 		{"Valid", "n = :c", nil, ekItem{":c": vOK}},
@@ -1071,6 +1072,7 @@ func ubcRequests() []ubcRequest {
 		{"InvalidNumber", "n = :cbad", nil, ekItem{":cbad": badNum}},
 		{"RangeAndSyntax", "l[2147483648] = :c AND =", nil, ekItem{":c": vOK}},
 		{"UndeclaredNameAndUndefinedValue", "attribute_exists(#cn) AND n = :cu", nil, nil},
+		{"Blank", "   ", nil, nil},
 	}
 	extras := []ubcProblem{
 		{"UnusedValue", "", nil, ekItem{":unused": vOK}},
@@ -1242,6 +1244,41 @@ func TestE2E_ValidationOrder_UndeclaredBeforeUnusedAllOperations(t *testing.T) {
 				ConditionExpression: aws.String(p.expr), ExpressionAttributeNames: p.names, ExpressionAttributeValues: p.values,
 			})
 			line("DeleteItem", p.name, err)
+		}
+
+		return out.String()
+	}
+
+	RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+		t.Helper()
+
+		answers := voRun(run)(t, client)
+		if os.Getenv("MINIDYN_E2E_DUMP") != "" {
+			t.Logf("answers:\n%s", answers)
+		}
+
+		return answers
+	})
+}
+
+// A whitespace-only expression is present, not absent, so DynamoDB Local reports a syntax error
+// for it even where the condition fails or the item does not exist (#296).
+func TestE2E_ValidationOrder_BlankExpressions(t *testing.T) {
+	key := ekItem{"pk": ekS("a"), "sk": ekS("1")}
+
+	run := func(ctx context.Context, cl *dynamodb.Client) string {
+		var out strings.Builder
+
+		for _, cond := range []string{"   ", "\t", "attribute_exists(pk)"} {
+			_, err := cl.PutItem(ctx, &dynamodb.PutItemInput{
+				TableName: aws.String(emptyKeyTable), Item: key, ConditionExpression: aws.String(cond),
+			})
+			fmt.Fprintf(&out, "PutItem %q: %s\n", cond, fuzzErrString(err))
+
+			_, err = cl.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+				TableName: aws.String(emptyKeyTable), Key: key, ConditionExpression: aws.String(cond),
+			})
+			fmt.Fprintf(&out, "DeleteItem %q: %s\n", cond, fuzzErrString(err))
 		}
 
 		return out.String()

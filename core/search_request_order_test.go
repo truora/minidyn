@@ -44,6 +44,26 @@ func TestSearchData_requestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 		{"QueryLimitBeforeUnknownIndex", QueryInput{Index: "nope", Limit: -1}, limit},
 		{"ScanUnknownIndexBeforeLimit", QueryInput{Scan: true, Index: "nope", Limit: -1}, "The table does not have the specified index: nope"},
 		{"QueryNoKeyCondition", QueryInput{}, noKeyCond},
+		{"ScanBlankFilter", QueryInput{Scan: true, FilterExpression: "   "}, filterSyn},
+		{"ScanBlankProjection", QueryInput{Scan: true, ProjectionExpression: "   "}, projSyn},
+		{"QueryBlankFilter", QueryInput{KeyConditionExpression: "id = :id", FilterExpression: "   ", ExpressionAttributeValues: id}, filterSyn},
+		{"QueryBlankProjection", QueryInput{KeyConditionExpression: "id = :id", ProjectionExpression: "   ", ExpressionAttributeValues: id}, projSyn},
+		{"QueryBlankKeyCondition", QueryInput{KeyConditionExpression: "   "}, kcSyn},
+		{"QuerySingleNameKeyCondition", QueryInput{KeyConditionExpression: "id"}, kcSyn},
+		{"ScanSingleNameFilter", QueryInput{Scan: true, FilterExpression: "a"}, filterSyn},
+		{
+			"ScanIgnoresKeyConditionForNames",
+			QueryInput{Scan: true, KeyConditionExpression: "id = :id", ExpressionAttributeValues: id},
+			valuesOnly,
+		},
+		{
+			"ScanIgnoresKeyConditionForUnusedValue",
+			QueryInput{
+				Scan: true, KeyConditionExpression: "id = :id", FilterExpression: "a = :v",
+				ExpressionAttributeValues: map[string]*types.Item{":v": s("x"), ":id": s("1")},
+			},
+			"unused in expressions: keys: {:id}",
+		},
 		{"QueryNoKeyConditionBeforeStartKey", QueryInput{ExclusiveStartKey: badStart}, noKeyCond},
 		{"QueryKeyConditionSyntax", QueryInput{KeyConditionExpression: "id = = :id", ExpressionAttributeValues: id}, kcSyn},
 		{
@@ -165,6 +185,19 @@ func TestSearchData_requestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A Scan has no key condition: whatever a caller leaves in KeyConditionExpression is not parsed,
+// does not count as an expression and does not use a placeholder.
+func TestSearchData_scanIgnoresKeyConditionExpression(t *testing.T) {
+	table, err := createPokemonTable()
+	require.NoError(t, err)
+
+	_, err = table.SearchData(QueryInput{Scan: true, KeyConditionExpression: "= =", ScanIndexForward: true})
+	require.NoError(t, err)
+
+	_, err = table.SearchData(QueryInput{Scan: true, KeyConditionExpression: "#u = :u", ScanIndexForward: true})
+	require.NoError(t, err)
 }
 
 // onlyUsedPlaceholders drops the names and values that no expression of in uses: DynamoDB rejects

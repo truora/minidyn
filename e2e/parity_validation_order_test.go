@@ -1729,6 +1729,16 @@ func searchErrCases() []searchErrCase {
 			in.ProjectionExpression = aws.String("#n")
 		}, "Invalid FilterExpression: " + undefValue},
 		{"ScanProjectionSyntax", nil, func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String("(") }, projSyn},
+		// A blank expression is not an absent one: only "" is. Local fails each as a syntax error
+		// (and a single name too), on an empty table as on a full one.
+		{"ScanBlankFilter", nil, func(in *dynamodb.ScanInput) { in.FilterExpression = aws.String("   ") }, filterSyn},
+		{"ScanBlankProjection", nil, func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String("   ") }, projSyn},
+		{"ScanSingleNameFilter", nil, func(in *dynamodb.ScanInput) { in.FilterExpression = aws.String("x") }, filterSyn},
+		{"QueryBlankFilter", q(func(in *dynamodb.QueryInput) { filter(in, "   ") }), nil, filterSyn},
+		{"QueryBlankProjection", q(func(in *dynamodb.QueryInput) { in.ProjectionExpression = aws.String("   ") }), nil, projSyn},
+		{"QuerySingleNameFilter", q(func(in *dynamodb.QueryInput) { filter(in, "x") }), nil, filterSyn},
+		{"QueryBlankKeyCondition", qNoKey(func(in *dynamodb.QueryInput) { in.KeyConditionExpression = aws.String("   ") }), nil, kcSyn},
+		{"QuerySingleNameKeyCondition", qNoKey(func(in *dynamodb.QueryInput) { in.KeyConditionExpression = aws.String("pk") }), nil, kcSyn},
 		{"ScanProjectionSyntaxBeforeUnusedName", nil, func(in *dynamodb.ScanInput) {
 			in.ProjectionExpression = aws.String("(")
 			in.ExpressionAttributeNames = map[string]string{"#u": "x"}

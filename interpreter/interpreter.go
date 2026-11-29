@@ -291,7 +291,7 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 // checks the expressions of a search one at a time, each in full, so a caller passes them in
 // request order.
 func ValidateSearchExpression(label, expression string, aliases map[string]string, values map[string]*types.Item) error {
-	if strings.TrimSpace(expression) == "" {
+	if expression == "" {
 		return nil
 	}
 
@@ -302,7 +302,17 @@ func ValidateSearchExpression(label, expression string, aliases map[string]strin
 			return &syntaxErrorAtToken{expressionType: label, detail: parsed.indexSyntax}
 		}
 
-		return fmt.Errorf("Invalid %s: %w; %s", label, ErrSyntaxError, strings.Join(parsed.errs, "; ")) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+		detail := strings.Join(parsed.errs, "; ")
+
+		// The parser words some errors as "Syntax error; ...": the prefix is not said twice.
+		detail = strings.TrimPrefix(detail, ErrSyntaxError.Error()+"; ")
+
+		return fmt.Errorf("Invalid %s: %w; %s", label, ErrSyntaxError, detail) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+	}
+
+	// Only "" is no expression: a blank one parses to nothing and is a syntax error.
+	if parsed.conditional == nil || parsed.conditional.Expression == nil {
+		return fmt.Errorf("Invalid %s: %w; empty expression", label, ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
 	}
 
 	if parsed.indexRange != "" {

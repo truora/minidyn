@@ -1866,6 +1866,13 @@ type SearchResult struct {
 
 // checkProjection validates the ProjectionExpression and keeps its parse for the items.
 func (in *QueryInput) checkProjection() error {
+	// Only "" is no projection: a blank one names nothing, which DynamoDB rejects as a syntax error.
+	if in.ProjectionExpression != "" && strings.TrimSpace(in.ProjectionExpression) == "" {
+		in.projection = nil
+
+		return types.NewError("ValidationException", "Invalid ProjectionExpression: Syntax error; empty expression", nil)
+	}
+
 	projection, err := checkProjection(in.ProjectionExpression, in.Aliases)
 	in.projection = projection
 

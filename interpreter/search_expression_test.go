@@ -20,7 +20,8 @@ func TestValidateSearchExpression(t *testing.T) {
 	}{
 		{"Valid", "#n = :v", ""},
 		{"Empty", "", ""},
-		{"Blank", "  ", ""},
+		{"Blank", "  ", "Invalid FilterExpression: Syntax error"},
+		{"SingleName", "a", "Invalid FilterExpression: Syntax error; token:"},
 		{"Syntax", "a = = :v", "Invalid FilterExpression: Syntax error; "},
 		{"ListIndexSyntax", "l[:v] = :v", "Invalid FilterExpression: Syntax error; "},
 		{"ListIndexRange", "l[99999999999] = :v", "Invalid FilterExpression: List index is not within the allowable range; index: [99999999999]"},
@@ -43,6 +44,7 @@ func TestValidateSearchExpression(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrSyntaxError)
 			require.Contains(t, err.Error(), tt.want)
+			require.NotContains(t, err.Error(), "Syntax error; Syntax error")
 		})
 	}
 }

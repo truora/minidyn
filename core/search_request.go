@@ -29,6 +29,16 @@ var (
 	valueKeyPattern = regexp.MustCompile(`^:[A-Za-z0-9_]+$`)
 )
 
+// searchKeyCondition is the KeyConditionExpression a request has: a Scan has none, whatever a
+// caller left in the field.
+func (in QueryInput) searchKeyCondition() string {
+	if in.Scan {
+		return ""
+	}
+
+	return in.KeyConditionExpression
+}
+
 // validateSearchLimit rejects a Limit below 1. A Limit of 0 is the same as none for a caller that
 // does not set LimitSet, which is how a request that sent Limit: 0 differs from one without it.
 func validateSearchLimit(input QueryInput) error {
@@ -45,11 +55,13 @@ func validateSearchLimit(input QueryInput) error {
 // projection cannot use a value). Local words the values error by the expressions the operation
 // has.
 func validateSearchPlaceholdersPresent(input QueryInput) error {
-	if len(input.Aliases) > 0 && input.FilterExpression == "" && input.KeyConditionExpression == "" && input.ProjectionExpression == "" {
+	keyCondition := input.searchKeyCondition()
+
+	if len(input.Aliases) > 0 && input.FilterExpression == "" && keyCondition == "" && input.ProjectionExpression == "" {
 		return validationError(msgNamesWithoutExpression, "keys", strings.Join(slices.Sorted(maps.Keys(input.Aliases)), ", "))
 	}
 
-	if len(input.ExpressionAttributeValues) > 0 && input.FilterExpression == "" && input.KeyConditionExpression == "" {
+	if len(input.ExpressionAttributeValues) > 0 && input.FilterExpression == "" && keyCondition == "" {
 		msg := msgValuesWithoutExpr
 		if !input.Scan {
 			msg = msgValuesWithoutExpr + ": FilterExpression and KeyConditionExpression are null"
@@ -65,19 +77,29 @@ func validateSearchPlaceholdersPresent(input QueryInput) error {
 // name, then one of ExpressionAttributeValues that is not : and a name. Local reports the lowest
 // key; minidyn goes by the sorted keys (D1 level 3: Local's order is its hash order).
 func validateSearchPlaceholderKeys(input QueryInput) error {
-	for _, name := range slices.Sorted(maps.Keys(input.Aliases)) {
-		if !nameKeyPattern.MatchString(name) {
-			return validationError(msgInvalidNameKey+strconv.Quote(name), "key", name)
-		}
+	if name, ok := lowestBadKey(input.Aliases, nameKeyPattern); ok {
+		return validationError(msgInvalidNameKey+strconv.Quote(name), "key", name)
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(input.ExpressionAttributeValues)) {
-		if !valueKeyPattern.MatchString(name) {
-			return validationError(msgInvalidValueKey+strconv.Quote(name), "key", name)
-		}
+	if name, ok := lowestBadKey(input.ExpressionAttributeValues, valueKeyPattern); ok {
+		return validationError(msgInvalidValueKey+strconv.Quote(name), "key", name)
 	}
 
 	return nil
+}
+
+// lowestBadKey is the lowest key of m that pattern does not match. It does not sort the keys: a
+// valid request, the usual one, allocates nothing.
+func lowestBadKey[V any](m map[string]V, pattern *regexp.Regexp) (string, bool) {
+	lowest, found := "", false
+
+	for name := range m {
+		if !pattern.MatchString(name) && (!found || name < lowest) {
+			lowest, found = name, true
+		}
+	}
+
+	return lowest, found
 }
 
 // validateSearchExpressions checks the expressions of a Query or Scan one at a time, each in full,
@@ -124,9 +146,13 @@ func (t *Table) validateSearchExpression(kind interpreter.ExpressionType, label 
 // validateSearchUnusedPlaceholders rejects the names, then the values, that no expression of a
 // valid request uses.
 func validateSearchUnusedPlaceholders(input QueryInput) error {
-	exprs := []string{input.FilterExpression, input.KeyConditionExpression}
-	names, values := interpreter.UnusedPlaceholders(input.Aliases, input.ExpressionAttributeValues,
-		append(exprs, input.ProjectionExpression), exprs)
+	if len(input.Aliases) == 0 && len(input.ExpressionAttributeValues) == 0 {
+		return nil
+	}
+
+	// The projection can use a name but not a value, so it comes last, outside the first two.
+	exprs := [3]string{input.FilterExpression, input.searchKeyCondition(), input.ProjectionExpression}
+	names, values := interpreter.UnusedPlaceholders(input.Aliases, input.ExpressionAttributeValues, exprs[:], exprs[:2])
 
 	if len(names) > 0 {
 		return validationError(msgUnusedNames+"{"+strings.Join(names, ", ")+"}", "keys", strings.Join(names, ", "))
@@ -160,49 +186,80 @@ func validateSearchKeyConditionPresent(input QueryInput) error {
 //
 // A request fails the same way on an empty table as on a full one.
 func (t *Table) validateSearchRequest(input *QueryInput) error {
-	steps := []func() error{
-		func() error {
-			if input.Scan {
-				return nil
-			}
-
-			return validateSearchLimit(*input)
-		},
-		func() error { return t.ValidateSearchIndex(input.Index) },
-		func() error {
-			if !input.Scan {
-				return nil
-			}
-
-			return t.ValidateConsistentRead(input.Index, input.ConsistentRead)
-		},
-		func() error { return validateSearchPlaceholdersPresent(*input) },
-		func() error {
-			if !input.Scan {
-				return nil
-			}
-
-			return validateSearchLimit(*input)
-		},
-		func() error { return validateSearchPlaceholderKeys(*input) },
-		func() error { return validateExpressionValues(input.ExpressionAttributeValues) },
-		func() error { return t.validateSearchExpressions(input) },
-		func() error { return validateSearchUnusedPlaceholders(*input) },
-		func() error { return validateSearchKeyConditionPresent(*input) },
-		func() error {
-			if input.Scan {
-				return nil
-			}
-
-			return t.ValidateConsistentRead(input.Index, input.ConsistentRead)
-		},
+	if input.Scan {
+		return t.validateScanRequest(input)
 	}
 
-	for _, step := range steps {
-		if err := step(); err != nil {
-			return err
-		}
+	return t.validateQueryRequest(input)
+}
+
+// validateQueryRequest is validateSearchRequest for a Query.
+func (t *Table) validateQueryRequest(input *QueryInput) error {
+	if err := validateSearchLimit(*input); err != nil {
+		return err
 	}
 
-	return nil
+	if err := t.ValidateSearchIndex(input.Index); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholdersPresent(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholderKeys(*input); err != nil {
+		return err
+	}
+
+	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+		return err
+	}
+
+	if err := t.validateSearchExpressions(input); err != nil {
+		return err
+	}
+
+	if err := validateSearchUnusedPlaceholders(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchKeyConditionPresent(*input); err != nil {
+		return err
+	}
+
+	return t.ValidateConsistentRead(input.Index, input.ConsistentRead)
+}
+
+// validateScanRequest is validateSearchRequest for a Scan. A Scan has no key condition: its
+// KeyConditionExpression is ignored in every check.
+func (t *Table) validateScanRequest(input *QueryInput) error {
+	if err := t.ValidateSearchIndex(input.Index); err != nil {
+		return err
+	}
+
+	if err := t.ValidateConsistentRead(input.Index, input.ConsistentRead); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholdersPresent(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchLimit(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholderKeys(*input); err != nil {
+		return err
+	}
+
+	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+		return err
+	}
+
+	if err := t.validateSearchExpressions(input); err != nil {
+		return err
+	}
+
+	return validateSearchUnusedPlaceholders(*input)
 }

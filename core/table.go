@@ -929,7 +929,8 @@ func parseKeySchema(schema []*types.KeySchemaElement) (keySchema, error) {
 
 // CreatePrimaryIndex creates the primary index of a table: the billing mode and the key schema
 // are checked here, the capacity of the table is stored and checked by ValidateCreate, once the
-// indexes are known.
+// indexes are known. The table is only valid once ValidateCreate succeeds: it stores the key
+// schema and settings before the capacity is checked, so the caller must discard it on failure.
 func (t *Table) CreatePrimaryIndex(input *types.CreateTableInput) error {
 	// DynamoDB Local answers a BillingMode outside the enum with a 500; the check is the one of
 	// UpdateTable

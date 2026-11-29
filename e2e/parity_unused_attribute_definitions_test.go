@@ -203,7 +203,7 @@ func TestE2E_CreateTableUnusedAttributeDefinitions(t *testing.T) {
 				{IndexName: aws.String("by-id"), KeySchema: []dynamodbtypes.KeySchemaElement{unusedHash("id")}, Projection: gsiAll(), ProvisionedThroughput: settingsThroughput(0, 5)},
 			},
 		}},
-		// before the capacity, the limits and the deletion protection of the table
+		// before the capacity and the limits of the table
 		{name: "UnusedBeforeMissingCapacity", in: dynamodb.CreateTableInput{
 			BillingMode: dynamodbtypes.BillingModeProvisioned, AttributeDefinitions: unusedAttrs3("id", "extra"),
 		}},
@@ -214,12 +214,28 @@ func TestE2E_CreateTableUnusedAttributeDefinitions(t *testing.T) {
 		{name: "UnusedBeforeBadLimits", in: dynamodb.CreateTableInput{
 			OnDemandThroughput: settingsLimits(0, -5), AttributeDefinitions: unusedAttrs3("id", "extra"),
 		}},
-		{name: "UnusedBeforeDeletionProtection", in: dynamodb.CreateTableInput{
+		{name: "UnusedWithDeletionProtection", in: dynamodb.CreateTableInput{
 			DeletionProtectionEnabled: aws.Bool(true), AttributeDefinitions: unusedAttrs3("id", "extra"),
 		}},
 		// and the table settings still apply once every definition is used
 		{name: "UsedWithMissingCapacity", in: dynamodb.CreateTableInput{
 			BillingMode: dynamodbtypes.BillingModeProvisioned, AttributeDefinitions: unusedAttrs3("id"),
+		}},
+		// the table capacity is reported before the one of an index
+		{name: "NoTableCapacityGSIWithoutCapacity", in: dynamodb.CreateTableInput{
+			BillingMode: dynamodbtypes.BillingModeProvisioned, AttributeDefinitions: unusedAttrs3("id"),
+			GlobalSecondaryIndexes: []dynamodbtypes.GlobalSecondaryIndex{unusedGSI("by-id", unusedHash("id"))},
+		}},
+		{name: "NoTableCapacityGSIWithZeroCapacity", in: dynamodb.CreateTableInput{
+			BillingMode: dynamodbtypes.BillingModeProvisioned, AttributeDefinitions: unusedAttrs3("id"),
+			GlobalSecondaryIndexes: []dynamodbtypes.GlobalSecondaryIndex{
+				{IndexName: aws.String("by-id"), KeySchema: []dynamodbtypes.KeySchemaElement{unusedHash("id")}, Projection: gsiAll(), ProvisionedThroughput: settingsThroughput(0, 0)},
+			},
+		}},
+		{name: "ZeroTableCapacityGSIWithoutCapacity", in: dynamodb.CreateTableInput{
+			BillingMode: dynamodbtypes.BillingModeProvisioned, ProvisionedThroughput: settingsThroughput(0, 5),
+			AttributeDefinitions:   unusedAttrs3("id"),
+			GlobalSecondaryIndexes: []dynamodbtypes.GlobalSecondaryIndex{unusedGSI("by-id", unusedHash("id"))},
 		}},
 		{name: "UsedWithBadLimits", in: dynamodb.CreateTableInput{
 			OnDemandThroughput: settingsLimits(0, -5), AttributeDefinitions: unusedAttrs3("id"),

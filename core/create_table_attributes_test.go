@@ -161,11 +161,11 @@ func TestCreateTableAttributeDefinitionEntriesAreReadInOrder(t *testing.T) {
 }
 
 // DynamoDB Local reports the unused attribute after every problem with an index and before the
-// settings of the table: the capacity, the on-demand limits and the deletion protection.
+// capacity and the on-demand limits of the table.
 func TestCreateTableUnusedAttributeOrder(t *testing.T) {
 	unused := types.WithDetail(testMsgUnusedAttributes, "table", "described", "unused", "extra")
 
-	// before the settings of the table
+	// before the capacity and the limits of the table
 	r := createRequest{
 		attrs:   []*types.AttributeDefinition{attrDef("pk", "S"), attrDef("extra", "S")},
 		billing: "PROVISIONED",

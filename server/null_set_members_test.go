@@ -160,3 +160,13 @@ func TestEmptyBinarySetMemberIsAccepted(t *testing.T) {
 	status, body = postRawJSON(t, url, "PutItem", `{`+nullSetTable+`,"Item":{`+nullSetKey+`,"x":{"BS":[""]}}}`)
 	require.Equal(t, http.StatusOK, status, body)
 }
+
+// A key of a BatchGetItem is checked as a whole first: its null BS member comes before the
+// number of another attribute, as it does in every other operation.
+func TestBatchGetItemKeyNullBinarySetBeforeNumber(t *testing.T) {
+	url := nullSetServer(t)
+
+	requireRawValidationError(t, url, "BatchGetItem",
+		`{"RequestItems":{"numbers":{"Keys":[{"pk":{"N":"abc"},"sk":{"BS":[null]}}]}}}`,
+		"One or more parameter values were invalid: A binary set may not have a null binary as a member")
+}

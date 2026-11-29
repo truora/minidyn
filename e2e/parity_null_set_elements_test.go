@@ -279,6 +279,33 @@ func TestE2E_NullBinarySetMember(t *testing.T) {
 	})
 }
 
+// TestE2E_NullBinarySetMemberInBatchGetKey pins that the null Binary Set member of a key of a
+// BatchGetItem is found before the invalid number of another attribute of the same key, as it
+// is in every other request (#281). Each engine answers as in TestE2E_NullBinarySetMember.
+func TestE2E_NullBinarySetMemberInBatchGetKey(t *testing.T) {
+	run := func(t *testing.T, client *dynamodb.Client) string {
+		t.Helper()
+
+		env := emptySetSetup(t, nullSetClient(t, client))
+
+		_, err := env.client.BatchGetItem(env.ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]dynamodbtypes.KeysAndAttributes{
+			fuzzTable: {Keys: []numAV{{"pk": fzN("abc"), "sk": nullSetKinds[2].mk(nullMember)}}},
+		}})
+
+		return errorCodeAndMessage(err)
+	}
+
+	t.Run("minidyn", func(t *testing.T) {
+		require.Equal(t, "ValidationException: One or more parameter values were invalid: A binary set may not have a null binary as a member",
+			run(t, newSDKClient(t, setupMinidynEndpoint(t))))
+	})
+
+	t.Run("dynamodb-local", func(t *testing.T) {
+		require.Equal(t, "InternalFailure: The request processing has failed because of an unknown error, exception or failure.",
+			run(t, newSDKClient(t, setupDynamoDBLocalEndpoint(t))))
+	})
+}
+
 // errorCodeAndMessage is the code and message of an API error, without minidyn's detail.
 func errorCodeAndMessage(err error) string {
 	var apiErr smithy.APIError

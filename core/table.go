@@ -364,9 +364,15 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 // validateKeyValues rejects the first invalid value of a key of a BatchGetItem, by attribute
 // name: a number DynamoDB cannot store, with the error a number gets anywhere else
 // (ErrInvalidNumber, ErrNumberPrecision, ErrNumberOverflow or ErrNumberUnderflow), or any other
-// problem the value walker finds, like an empty set (#294). A nil value is left to the checks
+// problem the value walker finds, like an empty set (#294); a null Binary Set member of any
+// attribute comes before all of them (#281). A nil value is left to the checks
 // that come after. detail locates the key in the request.
 func validateKeyValues(key map[string]*types.Item, detail ...string) error {
+	// a null Binary Set member comes first in the whole key, as it does in every other request
+	if err := types.ValidateNullBinarySetMembers(key); err != nil {
+		return types.NewError("ValidationException", err.Error(), nil)
+	}
+
 	for _, name := range slices.Sorted(maps.Keys(key)) {
 		value := key[name]
 		if value == nil {

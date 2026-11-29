@@ -17,21 +17,51 @@ func TestNilBinarySetMemberIsAnEmptyMember(t *testing.T) {
 	ctx := context.Background()
 	client := numberPrecisionClient(t)
 
-	for name, set := range map[string][][]byte{
+	sets := map[string][][]byte{
 		"nil member":   {nil},
 		"empty member": {{}},
 		"with another": {[]byte("a"), nil},
-	} {
+	}
+	nilAt := map[string][]bool{"nil member": {true}, "empty member": {false}, "with another": {false, true}}
+
+	for name, set := range sets {
 		_, err := client.PutItem(ctx, &dynamodb.PutItemInput{
 			TableName: aws.String("numbers"),
 			Item:      numberItemWith(&dynamodbtypes.AttributeValueMemberBS{Value: set}),
 		})
 		require.NoError(t, err, name)
 
+		// the caller's slice is not rewritten by the call
+		for i, isNil := range nilAt[name] {
+			require.Equal(t, isNil, set[i] == nil, name)
+		}
+
 		_, err = client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 			TableName: aws.String("numbers"), Key: numberPrecisionKey(), UpdateExpression: aws.String("SET y = :v"),
 			ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberBS{Value: set}},
 		})
 		require.NoError(t, err, name)
+	}
+}
+
+// Two members that are nil, or one nil and one empty, are the same empty member once sent, so
+// the set has a duplicate.
+func TestNilBinarySetMembersAreDuplicates(t *testing.T) {
+	ctx := context.Background()
+	client := numberPrecisionClient(t)
+
+	for name, set := range map[string][][]byte{
+		"two nil":         {nil, nil},
+		"nil and empty":   {nil, {}},
+		"empty and nil":   {{}, nil},
+		"two empty":       {{}, {}},
+		"nil after valid": {[]byte("a"), nil, nil},
+	} {
+		_, err := client.PutItem(ctx, &dynamodb.PutItemInput{
+			TableName: aws.String("numbers"),
+			Item:      numberItemWith(&dynamodbtypes.AttributeValueMemberBS{Value: set}),
+		})
+		require.Error(t, err, name)
+		require.Contains(t, err.Error(), "contains duplicates", name)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,9 +22,12 @@ import (
 // Callers typically wrap the result with NewError("ValidationException", msg, nil).
 //
 // A set is empty when its slice is non-nil and has no members: a nil slice is an attribute that
-// is not a set. A nil av is valid at the top level. NS duplicates are detected by exact wire string equality
-// of each element (e.g. "1" and "1.0" are not duplicates). SS uses the same string comparison
-// as StringValue. BS duplicates use bytes.Equal (nil and empty slices compare equal).
+// is not a set. A nil av is valid at the top level. NS duplicates are detected by exact wire
+// string equality of each element (e.g. "1" and "1.0" are not duplicates). SS uses the same
+// string comparison as StringValue, and a null SS member is distinct from "" (two nulls are
+// duplicates, a null and "" are not). A null BS member is rejected first, before any duplicate
+// check, so a nil member never reaches it; BS duplicates use bytes.Equal, under which an empty
+// member equals another empty one.
 func ValidateItemAttributeValue(av *Item) error {
 	if ve := nilBinaryMember(av); ve != nil {
 		return ve
@@ -31,6 +36,21 @@ func ValidateItemAttributeValue(av *Item) error {
 	// Not "return validateValue(av)": a nil *ValueError would become a non-nil error.
 	if ve := validateValue(av); ve != nil { //nolint:revive // if-return: typed nil
 		return ve
+	}
+
+	return nil
+}
+
+// ValidateNullBinarySetMembers returns the error of the first null member of a Binary Set in
+// any value of m, nested ones included, or nil. It is the pre-pass of ValidateItemMap, for a
+// caller that walks the attributes one by one.
+func ValidateNullBinarySetMembers(m map[string]*Item) error {
+	for _, name := range slices.Sorted(maps.Keys(m)) {
+		if ve := nilBinaryMember(m[name]); ve != nil {
+			ve.prependKey(name)
+
+			return ve
+		}
 	}
 
 	return nil
@@ -185,7 +205,7 @@ type ValueError struct {
 	attribute string
 	top       bool
 	// index is the position of a null element of a list, or of a null member of a set, which
-	// setType (SS or BS) names.
+	// setType (SS, NS or BS) names.
 	index   int
 	setType string
 	// numberSet and binarySet mark the duplicate of a Number or Binary Set, which Local words
@@ -430,7 +450,7 @@ func validateStringSet(ss []*string) *ValueError {
 	return nullStringSetMember(ss)
 }
 
-// nullSetMemberError is the error of the null member at index of a set of type setType (SS or BS).
+// nullSetMemberError is the error of the null member at index of a set of type setType (SS, NS or BS).
 func nullSetMemberError(text, setType string, index int) *ValueError {
 	return &ValueError{kind: kindNullSetMember, cause: errors.New(text), setType: setType, index: index}
 }

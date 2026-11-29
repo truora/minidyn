@@ -173,3 +173,16 @@ func TestValidateItemAttributeValue_nullSetMemberLookalikes(t *testing.T) {
 		require.NoError(t, ValidateItemAttributeValue(item), name)
 	}
 }
+
+func TestValidateNullBinarySetMembers(t *testing.T) {
+	t.Parallel()
+
+	abc := "abc"
+
+	require.NoError(t, ValidateNullBinarySetMembers(nil))
+	require.NoError(t, ValidateNullBinarySetMembers(map[string]*Item{"a": nil, "b": {N: &abc}, "c": {BS: [][]byte{{}}}}))
+
+	err := ValidateNullBinarySetMembers(map[string]*Item{"a": {N: &abc}, "b": {L: []*Item{{BS: [][]byte{nil}}}}})
+	require.ErrorContains(t, err, "A binary set may not have a null binary as a member")
+	require.ErrorContains(t, err, "b")
+}

@@ -348,6 +348,13 @@ func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 // follow it, were never read. Only that exact loss is accepted: every item Local returned must
 // be in the unpaged result, and every missing one must share the index range key of Local's
 // last item. minidyn is held to the strict check, as its key makes the walk continue.
+//
+// It tolerates only the DynamoDB Local loss documented in e2e/README.md under #153. minidyn is
+// held to the strict check. Seed 387 at 120 ops reproduces the loss:
+//
+//	MINIDYN_E2E_FUZZ_SEED=387 MINIDYN_E2E_FUZZ_OPS=120 go run ./tools/run-e2e TestE2E_Fuzz -count=1
+//
+// #224 tracks checking this behavior against real DynamoDB.
 func (w fuzzWalk) localLostTiedItems(unpaged []any, pages [][]any) bool {
 	if w.tieAttr == "" || !w.rangeCond || len(pages) == 0 {
 		return false

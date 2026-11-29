@@ -1,0 +1,72 @@
+package interpreter
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/types"
+)
+
+// ValidateExpressionsInOrder checks each expression in full before the next one: syntax, list
+// index range, undeclared names, then undefined values, as DynamoDB Local does for the update
+// and the condition of a write (#296).
+func TestValidateExpressionsInOrder(t *testing.T) {
+	t.Parallel()
+
+	values := map[string]*types.Item{":v": {S: new("x")}}
+	update := func(e string) LabeledExpression { return LabeledExpression{"UpdateExpression", e} }
+	condition := func(e string) LabeledExpression { return LabeledExpression{"ConditionExpression", e} }
+
+	const (
+		rangeErr = "Invalid UpdateExpression: List index is not within the allowable range; index: [2147483648]"
+		value    = "Invalid UpdateExpression: An expression attribute value used in expression is not defined; attribute value: :uv"
+		name     = "Invalid UpdateExpression: An expression attribute name used in the document path is not defined; attribute name: #un"
+		indexErr = `Invalid UpdateExpression: Syntax error; token: ":i", near: "[:i]"`
+		condErr  = `Invalid ConditionExpression: Syntax error; token: ":i", near: "[:i]"`
+	)
+
+	tests := map[string]struct {
+		exprs []LabeledExpression
+		want  string
+	}{
+		"update range before condition syntax":   {[]LabeledExpression{update("SET l[2147483648] = :v"), condition("l[:i] = :v")}, rangeErr},
+		"update value before condition syntax":   {[]LabeledExpression{update("SET a = :uv"), condition("l[:i] = :v")}, value},
+		"update name before update value":        {[]LabeledExpression{update("SET #un = :uv")}, name},
+		"update name before condition syntax":    {[]LabeledExpression{update("SET #un = :v"), condition("l[:i] = :v")}, name},
+		"update value before condition name":     {[]LabeledExpression{update("SET a = :uv"), condition("attribute_exists(#cn)")}, value},
+		"update placeholder index first":         {[]LabeledExpression{update("SET l[:i] = :v"), condition("l[2147483648] = :v")}, indexErr},
+		"update syntax before its own name":      {[]LabeledExpression{update("SET #un = :v, ="), condition("a = :v")}, ""},
+		"condition syntax after a valid update":  {[]LabeledExpression{update("SET a = :v"), condition("l[:i] = :v")}, condErr},
+		"condition range after a valid update":   {[]LabeledExpression{update("SET a = :v"), condition("l[2147483648] = :v")}, "Invalid ConditionExpression: List index is not within the allowable range; index: [2147483648]"},
+		"nothing wrong":                          {[]LabeledExpression{update("SET a = :v"), condition("a = :v")}, "-"},
+		"generic update syntax before condition": {[]LabeledExpression{update("SET"), condition("a = :uv")}, "SET expression must have at least one action"},
+	}
+
+	for tn, tt := range tests {
+		t.Run(tn, func(t *testing.T) {
+			t.Parallel()
+
+			err := ValidateExpressionsInOrder(nil, values, tt.exprs...)
+
+			switch tt.want {
+			case "-":
+				require.NoError(t, err)
+			case "":
+				require.ErrorIs(t, err, ErrSyntaxError)
+				require.NotContains(t, err.Error(), "attribute")
+			default:
+				require.EqualError(t, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestHasUndeclaredExpressionAttributeNames(t *testing.T) {
+	t.Parallel()
+
+	declared := func(name string) bool { return name == "#a" }
+
+	require.False(t, HasUndeclaredExpressionAttributeNames("SET #a = :v", declared))
+	require.True(t, HasUndeclaredExpressionAttributeNames("SET #a = :v, #b = :v", declared))
+	require.False(t, HasUndeclaredExpressionAttributeNames("SET a = :v", declared))
+}

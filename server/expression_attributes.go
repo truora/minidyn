@@ -46,7 +46,11 @@ func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []s
 	// value. The core reports it, with the label of the expression it is in (#164).
 	invalidListIndex := interpreter.HasInvalidListIndex(genericExpression)
 
-	if len(missingNames) > 0 && !invalidListIndex {
+	// An undeclared name or an undefined value is reported by the core, ahead of an unused one,
+	// as DynamoDB does (#296).
+	undeclared := hasUndeclaredName(genericExpression, flattenNames) || hasUndefinedValue(genericExpression, exprValueKeys)
+
+	if len(missingNames) > 0 && !invalidListIndex && !undeclared {
 		sort.Strings(missingNames)
 
 		msg := unusedExpressionAttributeNamesMsg
@@ -64,7 +68,7 @@ func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []s
 
 	// An undefined placeholder is reported by the core, with its expression label, ahead of
 	// an unused value, as DynamoDB does.
-	if len(missingValues) > 0 && !invalidListIndex && !hasUndefinedValue(genericExpression, exprValueKeys) {
+	if len(missingValues) > 0 && !invalidListIndex && !undeclared {
 		if genericExpression == "" {
 			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeValuesOnlyWithExpressionsMsg}
 		}
@@ -132,6 +136,14 @@ func getMissingSubstrs(s string, substrs []string) []string {
 // the declared ExpressionAttributeValues keys.
 func hasUndefinedValue(expression string, declared []string) bool {
 	return interpreter.HasUndeclaredExpressionAttributeValues(expression, func(name string) bool {
+		return slices.Contains(declared, name)
+	})
+}
+
+// hasUndeclaredName reports whether the expressions use a name placeholder that is not among the
+// declared ExpressionAttributeNames keys.
+func hasUndeclaredName(expression string, declared []string) bool {
+	return interpreter.HasUndeclaredExpressionAttributeNames(expression, func(name string) bool {
 		return slices.Contains(declared, name)
 	})
 }

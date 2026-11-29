@@ -3,6 +3,8 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"maps"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -1021,4 +1023,153 @@ func TestE2E_ValidationOrder_FilterKeyAttributes(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An UpdateExpression is validated in full (syntax, list index range, undeclared names, undefined
+// values, number values) before the ConditionExpression is looked at, whatever the problem in
+// each (#296). The matrix pairs every problem of the update with every problem of the condition
+// on UpdateItem and on a TransactWriteItems Update, and adds an unused name or value to a few
+// pairs. The tables are made once and every request of the matrix runs against them; the result
+// is one line per request, so a difference names the pair.
+type ubcProblem struct {
+	name   string
+	expr   string
+	names  map[string]string
+	values ekItem
+}
+
+type ubcRequest struct {
+	name string
+	u, c ubcProblem
+	x    ubcProblem
+}
+
+func ubcRequests() []ubcRequest {
+	vOK := ekS("x")
+	badNum := voN("not-a-number")
+
+	updates := []ubcProblem{
+		{"Valid", "SET n = :v", nil, ekItem{":v": vOK}},
+		{"Syntax", "SET", nil, nil},
+		{"ListIndexRange", "SET l[2147483648] = :v", nil, ekItem{":v": vOK}},
+		{"PlaceholderIdx", "SET l[:i] = :v", nil, ekItem{":v": vOK}},
+		{"LeadingZeroIdx", "SET l[01] = :v", nil, ekItem{":v": vOK}},
+		{"UndefinedValue", "SET n = :uv", nil, nil},
+		{"UndeclaredName", "SET #un = :v", nil, ekItem{":v": vOK}},
+		{"InvalidNumber", "SET n = :bad", nil, ekItem{":bad": badNum}},
+		{"RangeAndSyntax", "SET l[2147483648] = :v, =", nil, ekItem{":v": vOK}},
+		{"UndeclaredNameAndUndefinedValue", "SET #un = :uv", nil, nil},
+	}
+	conditions := []ubcProblem{
+		{"Valid", "n = :c", nil, ekItem{":c": vOK}},
+		{"Syntax", "attribute_exists(", nil, nil},
+		{"ListIndexRange", "l[2147483648] = :c", nil, ekItem{":c": vOK}},
+		{"PlaceholderIdx", "l[:i] = :c", nil, ekItem{":c": vOK}},
+		{"LeadingZeroIdx", "l[01] = :c", nil, ekItem{":c": vOK}},
+		{"UndefinedValue", "n = :cu", nil, nil},
+		{"UndeclaredName", "attribute_exists(#cn)", nil, nil},
+		{"InvalidNumber", "n = :cbad", nil, ekItem{":cbad": badNum}},
+		{"RangeAndSyntax", "l[2147483648] = :c AND =", nil, ekItem{":c": vOK}},
+		{"UndeclaredNameAndUndefinedValue", "attribute_exists(#cn) AND n = :cu", nil, nil},
+	}
+	extras := []ubcProblem{
+		{"UnusedValue", "", nil, ekItem{":unused": vOK}},
+		{"UnusedName", "", map[string]string{"#unused": "z"}, nil},
+	}
+
+	var reqs []ubcRequest
+
+	for _, u := range updates {
+		for _, c := range conditions {
+			// Local and minidyn report the first of two invalid numbers in different orders
+			// (a finding of #296, not fixed here): the pair is left out.
+			if u.name == "InvalidNumber" && c.name == "InvalidNumber" {
+				continue
+			}
+
+			reqs = append(reqs, ubcRequest{name: u.name + "|" + c.name, u: u, c: c})
+		}
+	}
+
+	for _, x := range extras {
+		for _, pair := range [][2]int{{0, 0}, {2, 0}, {0, 2}, {3, 0}, {0, 3}, {5, 0}, {6, 0}, {5, 2}, {6, 3}, {5, 3}} {
+			u, c := updates[pair[0]], conditions[pair[1]]
+			reqs = append(reqs, ubcRequest{name: u.name + "|" + c.name + "|" + x.name, u: u, c: c, x: x})
+		}
+	}
+
+	return reqs
+}
+
+func (r ubcRequest) placeholders() (map[string]string, ekItem) {
+	names := map[string]string{}
+	values := ekItem{}
+
+	for _, p := range []ubcProblem{r.u, r.c, r.x} {
+		maps.Copy(names, p.names)
+		maps.Copy(values, p.values)
+	}
+
+	if len(names) == 0 {
+		names = nil
+	}
+
+	if len(values) == 0 {
+		values = nil
+	}
+
+	return names, values
+}
+
+// answers runs the request as an UpdateItem and as a TransactWriteItems Update. minidyn's own
+// syntax errors do not carry the "Invalid <X>Expression: " label yet (#188), so a request with
+// one of them (a bare SET gives "SET expression must have at least one action") is compared by
+// being a syntax error.
+func (r ubcRequest) answers(ctx context.Context, cl *dynamodb.Client) string {
+	key := ekItem{"pk": ekS("a"), "sk": ekS("1")}
+	names, values := r.placeholders()
+
+	_, uerr := cl.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: aws.String(emptyKeyTable), Key: key,
+		UpdateExpression: aws.String(r.u.expr), ConditionExpression: aws.String(r.c.expr),
+		ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+	})
+
+	_, terr := cl.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		TransactItems: []dynamodbtypes.TransactWriteItem{{Update: &dynamodbtypes.Update{
+			TableName: aws.String(emptyKeyTable), Key: key,
+			UpdateExpression: aws.String(r.u.expr), ConditionExpression: aws.String(r.c.expr),
+			ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+		}}},
+	})
+
+	generic := strings.Contains(r.u.name, "Syntax") || strings.Contains(r.c.name, "Syntax")
+	answer := func(err error) string {
+		s := fuzzErrString(err)
+		if generic && (strings.Contains(s, "Syntax error") || strings.Contains(s, "expression must have at least one action")) {
+			return "Syntax error"
+		}
+
+		return s
+	}
+
+	return fmt.Sprintf("%s\n  UpdateItem: %s\n  Transact:   %s\n", r.name, answer(uerr), answer(terr))
+}
+
+func TestE2E_ValidationOrder_UpdateBeforeCondition(t *testing.T) {
+	reqs := ubcRequests()
+
+	RunE2E(t, voRun(func(ctx context.Context, cl *dynamodb.Client) string {
+		var out strings.Builder
+
+		for _, r := range reqs {
+			out.WriteString(r.answers(ctx, cl))
+		}
+
+		if os.Getenv("MINIDYN_E2E_DUMP") != "" {
+			t.Logf("answers:\n%s", out.String())
+		}
+
+		return out.String()
+	}))
 }

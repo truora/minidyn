@@ -41,10 +41,11 @@ func Eval(n Node, env *Environment) Object {
 func EvalUpdate(n Node, env *Environment) Object {
 	switch node := n.(type) {
 	case *UpdateStatement:
-		ue, ok := node.Expression.(*UpdateExpression)
-		if !ok {
-			return newError("invalid update expression: %s", n.String())
+		if msg := UpdateShapeError(node); msg != "" {
+			return newError("%s", msg)
 		}
+
+		ue, _ := node.Expression.(*UpdateExpression)
 
 		return evalUpdateExpression(ue, env)
 	case *InfixExpression:
@@ -1127,6 +1128,22 @@ func evalFunctionCallIdentifer(node *CallExpression, env *Environment) Object {
 	}
 
 	return fn
+}
+
+// UpdateShapeError returns the message of the error EvalUpdate gives a statement that is not an
+// update expression with at least one action, or "". It depends on the text alone, never on an
+// item, so a request can report it before it evaluates a condition (#296).
+func UpdateShapeError(stmt *UpdateStatement) string {
+	ue, ok := stmt.Expression.(*UpdateExpression)
+	if !ok {
+		return "invalid update expression: " + stmt.String()
+	}
+
+	if len(ue.Expressions) == 0 {
+		return ue.TokenLiteral() + " expression must have at least one action"
+	}
+
+	return ""
 }
 
 func evalUpdateExpression(node *UpdateExpression, env *Environment) Object {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/truora/minidyn/interpreter/language"
 	"github.com/truora/minidyn/types"
@@ -234,6 +235,78 @@ func ValidateExpressionPlaceholders(aliases map[string]string, values map[string
 	}
 
 	return ValidateExpressionAttributeValuesDeclared(values, exprs...)
+}
+
+// ValidateExpressionsInOrder checks the expressions of a write one at a time, in the order given,
+// each in full before the next, as DynamoDB Local does for the UpdateExpression and the
+// ConditionExpression of an update (#296): the syntax (a list index that is not a literal, a
+// generic syntax error of an update), a literal index above the range, an undeclared #name, then
+// an undefined :value. Across expressions it is not the order of ValidateExpressionPlaceholders,
+// which reports every name before any value (#190, a Query).
+func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*types.Item, exprs ...LabeledExpression) error {
+	for _, e := range exprs {
+		if err := validateExpressionSyntax(e); err != nil {
+			return err
+		}
+
+		names, valueNames := exprPlaceholders(e.Expression)
+
+		if err := validateDeclaredNames(e.Label, names, aliases); err != nil {
+			return err
+		}
+
+		if err := validateDeclaredValues(e.Label, valueNames, values); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateExpressionSyntax is the part of ValidateExpressionsInOrder that needs no placeholders.
+// An update expression is parsed in full, so its syntax errors come before the condition is
+// looked at; the other kinds report their list index errors, and leave the rest of their syntax
+// to the evaluation.
+func validateExpressionSyntax(e LabeledExpression) error {
+	if e.Label != "UpdateExpression" {
+		return listIndexError([]LabeledExpression{e})
+	}
+
+	if strings.TrimSpace(e.Expression) == "" {
+		return nil
+	}
+
+	pu := parseUpdate(e.Expression)
+
+	// An unsupported feature is reported by Update, as before.
+	if len(pu.errs) != 0 && !pu.unsupported {
+		return updateParseError(pu)
+	}
+
+	if len(pu.errs) != 0 {
+		return nil
+	}
+
+	if pu.indexRange != "" {
+		return &listIndexRangeError{expressionType: e.Label, message: pu.indexRange}
+	}
+
+	// A statement that is not an update with an action, such as a bare SET: Update reports the
+	// same text once it evaluates.
+	if msg := language.UpdateShapeError(pu.stmt); msg != "" {
+		return errors.New(msg)
+	}
+
+	return nil
+}
+
+// HasUndeclaredExpressionAttributeNames reports whether expression references a name placeholder
+// that declared rejects. Front ends use it to let the undeclared-name error win over the
+// unused-name and unused-value ones, as DynamoDB does.
+func HasUndeclaredExpressionAttributeNames(expression string, declared func(string) bool) bool {
+	names, _ := exprPlaceholders(expression)
+
+	return slices.ContainsFunc(names, func(name string) bool { return !declared(name) })
 }
 
 // HasUndeclaredExpressionAttributeValues reports whether expression references a value

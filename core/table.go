@@ -1221,10 +1221,10 @@ func derefString(s *string) string {
 
 // validateWriteExpressions rejects up front any write expression that references a name or
 // value placeholder missing from aliases or values, even when the table is empty or the
-// condition would never be evaluated. DynamoDB reports an undeclared name before an undefined
-// value, across all the expressions of the request.
+// condition would never be evaluated. DynamoDB checks the expressions of a write one at a time,
+// the update expression in full before the condition (#296).
 func validateWriteExpressions(aliases map[string]string, values map[string]*types.Item, exprs ...interpreter.LabeledExpression) error {
-	return validationException(interpreter.ValidateExpressionPlaceholders(aliases, values, exprs...))
+	return validationException(interpreter.ValidateExpressionsInOrder(aliases, values, exprs...))
 }
 
 // validateConditionExpression applies validateWriteExpressions to an optional condition.

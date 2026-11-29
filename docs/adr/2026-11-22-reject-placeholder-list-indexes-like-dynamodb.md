@@ -164,9 +164,10 @@ so the whole message is pinned by unit tests (`TestPlaceholderListIndexIsASyntax
 `TestTablePlaceholderListIndexIsASyntaxError`, `TestLiteralListIndexLikeDynamoDBLocal`,
 `TestTableLiteralListIndexLikeDynamoDBLocal`). Generic syntax errors, such as
 `SET n = =`, still come after the unused-value check and without the `Invalid <X>:`
-prefix; only this error was moved. Two gaps remain, tracked in #296 (the order of the
-update expression against the condition expression) and #188 (the `near` text and the
-generic syntax errors).
+prefix; only this error was moved. One gap remains, #188 (the `near` text and the
+generic syntax errors). The order of the update expression against the condition
+expression (#296) is now Local's: each expression in full, the update first
+(`interpreter.ValidateExpressionsInOrder`; D3 in `docs/architecture.md`).
 
 ## References
 

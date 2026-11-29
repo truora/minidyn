@@ -218,3 +218,39 @@ func TestValidateItemMap(t *testing.T) {
 		"One or more parameter values were invalid: Input collection [red, red] contains duplicates.",
 		err.Error())
 }
+
+// Of several invalid expression values, the one reported does not depend on the order of the map:
+// the first named placeholder that is invalid, else the invalid one with the lowest name (#296).
+func TestValidateExpressionAttributeValuesReportsInAFixedOrder(t *testing.T) {
+	t.Parallel()
+
+	bad := func() *Item { return &Item{N: new("not-a-number")} }
+	good := &Item{S: new("x")}
+
+	tests := map[string]struct {
+		values map[string]*Item
+		first  []string
+		want   string
+	}{
+		"lowest name without a list":           {map[string]*Item{":b": bad(), ":a": bad(), ":c": bad()}, nil, ":a"},
+		"first listed that is invalid":         {map[string]*Item{":b": bad(), ":a": bad(), ":c": bad()}, []string{":c", ":b"}, ":c"},
+		"valid and unknown listed are skipped": {map[string]*Item{":b": bad(), ":a": good, ":c": bad()}, []string{":a", ":zz", ":c", ":c"}, ":c"},
+		"unlisted ones by name":                {map[string]*Item{":b": bad(), ":a": good, ":c": bad(), ":d": bad()}, []string{":a"}, ":b"},
+		"a null value":                         {map[string]*Item{":b": bad(), ":a": nil}, nil, ":a"},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for range 20 {
+				err := ValidateExpressionAttributeValues(tt.values, func() []string { return tt.first })
+				require.Error(t, err)
+
+				if tt.want != "" {
+					require.ErrorContains(t, err, "for key "+tt.want)
+				}
+			}
+		})
+	}
+}

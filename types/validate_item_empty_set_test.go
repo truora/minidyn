@@ -116,11 +116,11 @@ func TestValidateExpressionAttributeValues_emptySets(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 
-			err := ValidateExpressionAttributeValues(map[string]*Item{":v": es.item})
+			err := ValidateExpressionAttributeValues(map[string]*Item{":v": es.item}, nil)
 			require.Error(t, err)
 			require.True(t, strings.HasPrefix(err.Error(), prefix+es.text+" for key :v"), err.Error())
 
-			err = ValidateExpressionAttributeValues(map[string]*Item{":w": {L: []*Item{es.item}}})
+			err = ValidateExpressionAttributeValues(map[string]*Item{":w": {L: []*Item{es.item}}}, nil)
 			require.Error(t, err)
 			require.True(t, strings.HasPrefix(err.Error(), prefix+es.text+" for key :w"), err.Error())
 		})

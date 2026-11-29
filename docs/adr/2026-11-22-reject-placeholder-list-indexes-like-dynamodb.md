@@ -168,6 +168,8 @@ prefix; only this error was moved. Two gaps remain, tracked in #296 (the order o
 update expression against the condition expression) and #188 (the `near` text and the
 generic syntax errors).
 
+**Update 2026-11-29 (#296):** the order of the update expression against the condition expression is now DynamoDB Local's: each expression in full, the update first (`interpreter.ValidateExpressionsInOrder`; D3 in `docs/architecture.md`). #188 remains.
+
 ## References
 
 - `interpreter/language/parser.go` — `parseIndexExpression`, `checkListIndex`,

@@ -162,10 +162,20 @@ ADRs for the layers:
     unused names and values (`interpreter.HasInvalidListIndex`). A syntax error
     elsewhere in the same text comes before the range error. See
     [`docs/adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md`](adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md);
-  - undeclared `#names`, then undefined `:values` (#190). Across all of a
-    request's expressions an undeclared name comes before an undefined value;
-    an UpdateExpression comes before a ConditionExpression; and, for undefined
-    values, a FilterExpression comes before a KeyConditionExpression;
+  - undeclared `#names`, then undefined `:values` (#190). For a Query or Scan,
+    across all of its expressions an undeclared name comes before an undefined
+    value, and a FilterExpression comes before a KeyConditionExpression for
+    undefined values. A write is different (#296): DynamoDB validates its
+    UpdateExpression in full before it looks at the ConditionExpression
+    (`interpreter.ValidateExpressionsInOrder`, used by `Table.Update`, `Put` and
+    `Delete`, and so by a `TransactWriteItems` item): its syntax (the list index
+    rules above, a bare `SET`), its list index range, its undeclared names, its
+    undefined values, then the same four for the condition. So an undefined
+    value in the update beats a syntax error, a range error or an undeclared
+    name in the condition, and the update's syntax error is reported before the
+    condition is evaluated against the item. An undeclared name or an undefined
+    value comes before an unused name or value, which the front ends report last
+    (`validateExpressionAttributes`);
   - function operand counts;
   - the `ProjectionExpression` of a `GetItem` (its syntax, then undeclared
     `#names`), before the key (`Table.GetItem`); a `BatchGetItem` is the
@@ -231,8 +241,11 @@ ADRs for the layers:
 
   The code is at `core/table.go`, in `validateSearch*`, `validateWriteExpressions`,
   `validateKeyCondition*` and `ValidateNoneOrAllOldReturnValues`, and in
-  `core/select.go` and `core/segment.go`. Placeholders are checked through
-  `interpreter.ValidateExpressionPlaceholders`.
+  `core/select.go` and `core/segment.go`. A write's expressions are checked through
+  `interpreter.ValidateExpressionsInOrder` (#296), and the front ends' pre-check of
+  unused names and values lets an undeclared name win through
+  `interpreter.HasUndeclaredExpressionAttributeNames`. A Query or Scan checks its
+  placeholders through `interpreter.ValidateExpressionPlaceholders`.
 
   For a request with several problems, the order is pinned by
   `e2e/parity_validation_order_test.go` against DynamoDB Local. For example,

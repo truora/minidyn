@@ -105,7 +105,7 @@ func TestE2E_CreateTableUnusedAttributeDefinitions(t *testing.T) {
 		{name: "TwoUnused", in: dynamodb.CreateTableInput{AttributeDefinitions: unusedAttrs3("id", "x", "y")}},
 		{name: "TwoUnusedReversed", in: dynamodb.CreateTableInput{AttributeDefinitions: unusedAttrs3("id", "y", "x")}},
 		{name: "ThreeUnused", in: dynamodb.CreateTableInput{AttributeDefinitions: unusedAttrs3("z", "id", "y", "x")}},
-		{name: "UnusedSortKey", in: dynamodb.CreateTableInput{KeySchema: idRange, AttributeDefinitions: unusedAttrs3("id", "extra")}},
+		{name: "UnusedSortKey", in: dynamodb.CreateTableInput{KeySchema: idRange, AttributeDefinitions: unusedAttrs3("id", "sk", "extra")}},
 		// the attributes an index names are used, wherever the index is
 		{name: "UsedByGSI", in: dynamodb.CreateTableInput{
 			AttributeDefinitions:   unusedAttrs3("id", "gk"),
@@ -221,7 +221,7 @@ func TestE2E_CreateTableUnusedAttributeDefinitions(t *testing.T) {
 		{name: "UsedWithMissingCapacity", in: dynamodb.CreateTableInput{
 			BillingMode: dynamodbtypes.BillingModeProvisioned, AttributeDefinitions: unusedAttrs3("id"),
 		}},
-		// the table capacity is reported before the one of an index
+		// the capacity error of an index is reported before the one of the table
 		{name: "NoTableCapacityGSIWithoutCapacity", in: dynamodb.CreateTableInput{
 			BillingMode: dynamodbtypes.BillingModeProvisioned, AttributeDefinitions: unusedAttrs3("id"),
 			GlobalSecondaryIndexes: []dynamodbtypes.GlobalSecondaryIndex{unusedGSI("by-id", unusedHash("id"))},
@@ -322,7 +322,8 @@ func unusedCreateIndex(name, attr string) dynamodbtypes.GlobalSecondaryIndexUpda
 }
 
 // DynamoDB Local takes AttributeDefinitions that no index of an UpdateTable uses, and a name that
-// repeats, and DescribeTable does not report them.
+// repeats. DescribeTable does not report them when the UpdateTable changes no index; with a GSI
+// create or delete Local keeps them.
 func TestE2E_UpdateTableUnusedAttributeDefinitions(t *testing.T) {
 	protect := aws.Bool(true)
 

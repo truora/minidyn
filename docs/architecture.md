@@ -494,7 +494,8 @@ ADRs for the layers:
     any created index before it changes anything, and restores the attribute
     definitions and the settings if the build fails.
   - `CreateTable` registers the table only after `Table.AddIndexes` has built
-    every index, so a rejected request leaves no table behind.
+    every index and `Table.ValidateCreate` has succeeded, so a rejected request
+    leaves no table behind.
 - **On `main`, transactions:**
   - `prepareTransact` (in both front ends) snapshots every table a
     `TransactWriteItems` touches with `Table.Snapshot`.

@@ -437,7 +437,10 @@ func (t *Table) SetCreateAttributeDefinitions(attrs []*types.AttributeDefinition
 }
 
 func (t *Table) setAttributeDefinitions(attrs []*types.AttributeDefinition, unique bool) error {
-	seen := make(map[string]struct{}, len(attrs))
+	var seen map[string]struct{}
+	if unique {
+		seen = make(map[string]struct{}, len(attrs))
+	}
 
 	for _, attr := range attrs {
 		if attr == nil || attr.AttributeName == nil {
@@ -448,11 +451,13 @@ func (t *Table) setAttributeDefinitions(attrs []*types.AttributeDefinition, uniq
 			return validationError(msgEmptyAttributeName, "table", t.Name)
 		}
 
-		if _, ok := seen[*attr.AttributeName]; ok && unique {
-			return validationError(msgDuplicateAttribute, "attribute", *attr.AttributeName, "table", t.Name)
-		}
+		if unique {
+			if _, ok := seen[*attr.AttributeName]; ok {
+				return validationError(msgDuplicateAttribute, "attribute", *attr.AttributeName, "table", t.Name)
+			}
 
-		seen[*attr.AttributeName] = struct{}{}
+			seen[*attr.AttributeName] = struct{}{}
+		}
 
 		if types.StringValue(attr.AttributeType) == "" {
 			return validationError(msgNoAttributeType, "attribute", *attr.AttributeName, "table", t.Name)
@@ -3033,20 +3038,7 @@ func (t *Table) isOnDemand() bool {
 // attributeDefinitionsDescription lists the attributes used by the key schemas of the table
 // and its indexes, as DynamoDB does, ordered by name.
 func (t *Table) attributeDefinitionsDescription() []types.AttributeDefinition {
-	used := map[string]struct{}{}
-
-	schemas := []keySchema{t.KeySchema}
-	for _, index := range t.Indexes {
-		schemas = append(schemas, index.keySchema)
-	}
-
-	for _, ks := range schemas {
-		used[ks.HashKey] = struct{}{}
-
-		if ks.RangeKey != "" {
-			used[ks.RangeKey] = struct{}{}
-		}
-	}
+	used := t.usedAttributes()
 
 	names := make([]string, 0, len(used))
 

@@ -4,12 +4,13 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 )
 
 // The section of docs/operations.md that lists the unsupported operations sits between these
-// markers and is generated from the "operation" lines of the allowlist (-docs, -write-docs).
+// markers and is generated from the "operation" lines of the allowlist (-check, -write-docs).
 const (
 	docsBegin = "<!-- BEGIN GENERATED: unsupported operations (go run ./tools/parity-surface -write-docs) -->"
 	docsEnd   = "<!-- END GENERATED -->"
@@ -97,6 +98,9 @@ func parseOperationGroups(r io.Reader) ([]operationGroup, error) {
 	return p.groups, nil
 }
 
+// issueRef is an issue reference such as "(#253)" at the end of a title.
+var issueRef = regexp.MustCompile(`\s*\(#\d+\)$`)
+
 // groupTitle turns a comment block ("not emulated: tags") into a sentence fragment ("Tags").
 func groupTitle(comment []string) string {
 	title := strings.Join(comment, " ")
@@ -104,6 +108,8 @@ func groupTitle(comment []string) string {
 	for _, prefix := range []string{"not emulated:", "out of scope:"} {
 		title = strings.TrimSpace(strings.TrimPrefix(title, prefix))
 	}
+
+	title = issueRef.ReplaceAllString(title, "")
 
 	if title == "" {
 		return "Other"
@@ -137,7 +143,15 @@ func docsSection(doc string) (current string, start, end int, err error) {
 		return "", 0, 0, fmt.Errorf("the generated section markers are missing: want %q and %q", docsBegin, docsEnd)
 	}
 
-	start = begin + len(docsBegin) + 1
+	start = begin + len(docsBegin)
+
+	switch rest := doc[start:]; {
+	case strings.HasPrefix(rest, "\r\n"):
+		start += 2
+	case strings.HasPrefix(rest, "\n"):
+		start++
+	}
+
 	if start > stop {
 		start = stop
 	}
@@ -152,7 +166,7 @@ func checkDocs(doc string, groups []operationGroup) error {
 		return err
 	}
 
-	if current != renderOperationGroups(groups) {
+	if strings.ReplaceAll(current, "\r\n", "\n") != renderOperationGroups(groups) {
 		return fmt.Errorf("the unsupported operations in the docs are out of date: " +
 			"run go run ./tools/parity-surface -write-docs")
 	}
@@ -167,5 +181,10 @@ func replaceDocs(doc string, groups []operationGroup) (string, error) {
 		return "", err
 	}
 
-	return doc[:start] + renderOperationGroups(groups) + doc[end:], nil
+	section := renderOperationGroups(groups)
+	if strings.Contains(doc[:start], "\r\n") {
+		section = strings.ReplaceAll(section, "\n", "\r\n")
+	}
+
+	return doc[:start] + section + doc[end:], nil
 }

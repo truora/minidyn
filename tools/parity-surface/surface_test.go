@@ -151,11 +151,17 @@ request C.D
 operation CreateBackup
 response E.F
 operation DescribeBackup
+
+# not emulated: bulk operations (#253)
+#
+# second paragraph
+operation StartBulkPutItems
 `))
 	require.NoError(t, err)
 	require.Equal(t, []operationGroup{
 		{Title: "PartiQL", Operations: []string{"BatchExecuteStatement", "ExecuteStatement"}},
 		{Title: "Backups, streams", Operations: []string{"CreateBackup", "DescribeBackup"}},
+		{Title: "Bulk operations", Operations: []string{"StartBulkPutItems"}},
 	}, groups)
 }
 
@@ -176,6 +182,21 @@ func TestCheckDocs(t *testing.T) {
 
 	require.ErrorContains(t, checkDocs(updated, groups), "out of date")
 	require.ErrorContains(t, checkDocs("no markers", groups), "markers")
+}
+
+func TestCheckDocsCRLF(t *testing.T) {
+	groups := []operationGroup{{Title: "PartiQL", Operations: []string{"ExecuteStatement"}}}
+	section := strings.ReplaceAll(renderOperationGroups(groups), "\n", "\r\n")
+	doc := "intro\r\n" + docsBegin + "\r\n" + section + docsEnd + "\r\noutro\r\n"
+
+	require.NoError(t, checkDocs(doc, groups))
+
+	updated, err := replaceDocs(doc, []operationGroup{{Title: "TTL", Operations: []string{"UpdateTimeToLive"}}})
+	require.NoError(t, err)
+	require.Contains(t, updated, docsBegin+"\r\n- TTL: `UpdateTimeToLive`\r\n"+docsEnd)
+	require.NotContains(t, strings.ReplaceAll(updated, "\r\n", ""), "\n", "no bare LF is introduced")
+	require.ErrorContains(t, checkDocs(updated, groups), "out of date")
+	require.NoError(t, checkDocs(updated, []operationGroup{{Title: "TTL", Operations: []string{"UpdateTimeToLive"}}}))
 }
 
 func TestOperationsDocIsCurrent(t *testing.T) {

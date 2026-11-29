@@ -107,7 +107,7 @@ func mapTypesToDDBAttributeValue(it *types.Item) ddbtypes.AttributeValue {
 	}
 
 	switch {
-	case len(it.B) != 0:
+	case it.B != nil:
 		return &ddbtypes.AttributeValueMemberB{Value: it.B}
 	case it.BOOL != nil:
 		return &ddbtypes.AttributeValueMemberBOOL{Value: *it.BOOL}

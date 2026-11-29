@@ -28,6 +28,8 @@ const (
 	msgBatchGetTooMany      = "Too many items requested for the BatchGetItem call"
 	msgBatchWriteNoRequests = "BatchWriteItem cannot have a null or no requests set"
 	msgBatchWriteEmptyList  = "The batch write request list for a table cannot be null or empty: %s"
+	msgBatchWriteNullValue  = "The supplied Item contains a null AttributeValue"
+	msgBatchWriteNullItem   = "Item to put in PutItem cannot be null"
 
 	// batchGetKeyLimit is the most keys a BatchGetItem may name, over all its tables.
 	batchGetKeyLimit = 100
@@ -313,9 +315,10 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr strin
 //
 // Keys are compared as the request spells them (rawKeyID), so equal numbers written differently,
 // like 1 and 1.0, are different keys, and a duplicate is reported even when its key is invalid.
-// The exception is a number: Local reads the numbers of each key before it compares the key with
-// the earlier ones, so an invalid number is reported ahead of the duplicate it makes, and after
-// a duplicate that comes before it in the request.
+// The exception is a value: Local reads the numbers and the sets of each key before it compares
+// the key with the earlier ones, so an invalid number or an empty set is reported ahead of the
+// duplicate it makes, ahead of a table that does not exist and ahead of the limit, and after a
+// duplicate that comes before it in the request (#294).
 // The comparison is on the mapped form of the key, so a key map that maps to nothing, like an
 // empty one, equals another one; two such keys are a duplicate. Within a table each key is
 // looked up among the keys before it and then counted, so a duplicate is reported ahead of the
@@ -337,7 +340,7 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 		seen := make(map[string]struct{}, len(keys))
 
 		for i, key := range keys {
-			if err := validateKeyNumbers(key, "table", name, "index", strconv.Itoa(i)); err != nil {
+			if err := validateKeyValues(key, "table", name, "index", strconv.Itoa(i)); err != nil {
 				return err
 			}
 
@@ -358,27 +361,30 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 	return nil
 }
 
-// validateKeyNumbers rejects the first invalid N value of a key of a BatchGetItem, by attribute
-// name, with the error a number gets anywhere else (ErrInvalidNumber, ErrNumberPrecision,
-// ErrNumberOverflow or ErrNumberUnderflow). detail locates the key in the request.
-func validateKeyNumbers(key map[string]*types.Item, detail ...string) error {
-	var (
-		first   string
-		failure error
-	)
-
-	for name, value := range key {
-		if value == nil || value.N == nil {
+// validateKeyValues rejects the first invalid value of a key of a BatchGetItem, by attribute
+// name: a number DynamoDB cannot store, with the error a number gets anywhere else
+// (ErrInvalidNumber, ErrNumberPrecision, ErrNumberOverflow or ErrNumberUnderflow), or any other
+// problem the value walker finds, like an empty set (#294). A nil value is left to the checks
+// that come after. detail locates the key in the request.
+func validateKeyValues(key map[string]*types.Item, detail ...string) error {
+	for _, name := range slices.Sorted(maps.Keys(key)) {
+		value := key[name]
+		if value == nil {
 			continue
 		}
 
-		if err := types.ValidateNumber(*value.N); err != nil && (failure == nil || name < first) {
-			first, failure = name, err
+		err := types.ValidateItemMap(map[string]*types.Item{name: value})
+		if err == nil {
+			continue
 		}
-	}
 
-	if failure != nil {
-		return validationError(failure.Error(), append(detail, "attribute", first, "number", *key[first].N)...)
+		if value.N != nil {
+			if numberErr := types.ValidateNumber(*value.N); numberErr != nil {
+				return validationError(numberErr.Error(), append(detail, "attribute", name, "number", *value.N)...)
+			}
+		}
+
+		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
 	return nil
@@ -1449,6 +1455,40 @@ func (t *Table) checkStartKeyCondition(input QueryInput) error {
 	return nil
 }
 
+// msgFilterKeyAttribute is DynamoDB's rejection of a Query FilterExpression naming a key attribute.
+const msgFilterKeyAttribute = "Filter Expression can only contain non-primary key attributes: Primary key attribute: "
+
+// validateFilterKeyAttributes rejects a Query whose FilterExpression names a key attribute of the
+// table, or of the index when it queries one (#255): only the schema being read counts, so on a
+// GSI the table's keys are plain attributes. DynamoDB names the first key attribute in key schema
+// order (hash, then range), wherever it sits in the filter. A Scan has no such rule. It comes
+// after the key condition and the start key, and before the projection checks of #202.
+func (t *Table) validateFilterKeyAttributes(input QueryInput) error {
+	if input.Scan || input.FilterExpression == "" {
+		return nil
+	}
+
+	schema := t.KeySchema
+	if idx, ok := t.Indexes[input.Index]; ok {
+		schema = idx.keySchema
+	}
+
+	used := interpreter.FilterRootAttributes(input.FilterExpression, input.Aliases)
+
+	for _, key := range []string{schema.HashKey, schema.RangeKey} {
+		if key != "" && slices.Contains(used, key) {
+			detail := []string{"attribute", key}
+			if input.Index != "" {
+				detail = []string{"index", input.Index, "attribute", key}
+			}
+
+			return validationError(msgFilterKeyAttribute+key, detail...)
+		}
+	}
+
+	return nil
+}
+
 // validateFilterProjected rejects a Query on an index whose FilterExpression names attributes the
 // index does not project, as DynamoDB does, with the attributes sorted. A Scan has no such rule: its
 // filter reads the stored item.
@@ -1928,6 +1968,11 @@ func (t *Table) validateSearch(input *QueryInput) (*segmentRange, error) {
 		return nil, err
 	}
 
+	// DynamoDB rejects a filter on a key attribute before it looks at what the index projects.
+	if err := t.validateFilterKeyAttributes(*input); err != nil {
+		return nil, err
+	}
+
 	if err := t.validateFilterProjected(*input); err != nil {
 		return nil, err
 	}
@@ -2148,23 +2193,49 @@ func (t *Table) setItem(key string, item map[string]*types.Item) {
 	}
 }
 
-// emptyIndexKey reports the first index with a key attribute that is an empty value in item.
-// name is "" when there is none. DynamoDB Local reports the local secondary indexes before
-// the global ones. Within a kind the order is by name: Local's own order among several
-// local indexes is unverified, and the table does not keep the declaration order.
-func (t *Table) emptyIndexKey(item map[string]*types.Item) (name, attr, kind string) {
+// indexKeyViolation is the first index key attribute of an item that DynamoDB rejects: an empty S
+// or B value (empty is the kind) or a value of another type than the index declares (actual is
+// that type). index is "" when there is none.
+type indexKeyViolation struct {
+	index, attr, empty, actual string
+}
+
+// firstIndexKeyViolation reports the first index key attribute of item that is empty or of the
+// wrong type. DynamoDB Local reports the local secondary indexes before the global ones, and
+// the hash key of an index before its range key, checking both problems on an attribute
+// together. Within a kind the order is by name: Local's own order among several local indexes is
+// unverified, and the table does not keep the declaration order.
+//
+// An empty value of another type than the index declares is told by the caller's path: an
+// update expression reports it as empty (emptyOfAnyType), as a whole item put does not, since
+// there it is a type mismatch and only a value of the declared type is empty.
+func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyType bool) indexKeyViolation {
 	names := t.sortedIndexNames()
 	slices.SortStableFunc(names, func(a, b string) int {
 		return cmp.Compare(indexKindRank(t.Indexes[a]), indexKindRank(t.Indexes[b]))
 	})
 
 	for _, name := range names {
-		if attr, kind := t.Indexes[name].keySchema.emptyKeyAttr(item); attr != "" {
-			return name, attr, kind
+		ks := t.Indexes[name].keySchema
+
+		for _, attr := range []string{ks.HashKey, ks.RangeKey} {
+			if attr == "" {
+				continue
+			}
+
+			actual := wrongTypeName(item[attr], t.AttributesDef[attr])
+
+			if kind := emptyValueKind(item[attr]); kind != "" && (emptyOfAnyType || actual == "") {
+				return indexKeyViolation{index: name, attr: attr, empty: kind}
+			}
+
+			if actual != "" {
+				return indexKeyViolation{index: name, attr: attr, actual: actual}
+			}
 		}
 	}
 
-	return "", "", ""
+	return indexKeyViolation{}
 }
 
 // indexKindRank orders local indexes before global ones.
@@ -2177,25 +2248,39 @@ func indexKindRank(idx *index) int {
 }
 
 // validateItemKeyValues rejects an item whose primary key or index key attributes hold an
-// empty value.
+// empty value or one of the wrong type. DynamoDB Local reports the empty values of the primary
+// key, then its types, then the index keys. An empty value of another type than the key
+// declares is a type mismatch, not an empty value.
 func (t *Table) validateItemKeyValues(item map[string]*types.Item) error {
-	if attr, kind := t.KeySchema.emptyKeyAttr(item); attr != "" {
+	if attr, kind := t.KeySchema.declaredEmptyKeyAttr(t.AttributesDef, item); attr != "" {
 		return emptyKeyError(kind, PrimaryIndexName, attr)
 	}
 
-	if name, attr, kind := t.emptyIndexKey(item); name != "" {
-		return emptyKeyError(kind, name, attr)
+	if err := t.KeySchema.primaryTypeMismatch(t.AttributesDef, item); err != nil {
+		return err
+	}
+
+	if v := t.firstIndexKeyViolation(item, false); v.index != "" {
+		if v.empty != "" {
+			return emptyKeyError(v.empty, v.index, v.attr)
+		}
+
+		return indexKeyTypeError(v, t.AttributesDef[v.attr])
 	}
 
 	return nil
 }
 
 // validateUpdatedIndexKeys rejects an updated item whose index key attributes hold an empty
-// value, with the message DynamoDB gives for an update expression.
+// value, with the message DynamoDB gives for an update expression, or one of the wrong type.
 func (t *Table) validateUpdatedIndexKeys(item map[string]*types.Item) error {
-	if name, attr, kind := t.emptyIndexKey(item); name != "" {
-		return errors.New(types.WithDetail(emptyKeyValuePrefix+updateIndexKeyText+fmt.Sprintf(emptyKeyValueText, kind),
-			"index", name, "attribute", attr))
+	if v := t.firstIndexKeyViolation(item, true); v.index != "" {
+		if v.empty != "" {
+			return errors.New(types.WithDetail(emptyKeyValuePrefix+updateIndexKeyText+fmt.Sprintf(emptyKeyValueText, v.empty),
+				"index", v.index, "attribute", v.attr))
+		}
+
+		return indexKeyTypeError(v, t.AttributesDef[v.attr])
 	}
 
 	return nil
@@ -2281,7 +2366,9 @@ func (t *Table) Restore(s TableSnapshot) {
 }
 
 // WriteRequest is one put or delete of a batch write. Exactly one of Put (the whole item) and
-// Delete (the key) is set.
+// Delete (the key) is set. A front end keeps an empty Item or Key as an empty non-nil map, so
+// the request is told apart from one that sets neither, which stands for an Item or Key that is
+// missing from the request.
 type WriteRequest struct {
 	Put    map[string]*types.Item
 	Delete map[string]*types.Item
@@ -2312,14 +2399,19 @@ func ValidateWriteValues(ops []WriteValues) error {
 	return nil
 }
 
-// validateBatchValues rejects an invalid number anywhere in a batch write. DynamoDB Local reports
-// it before any other problem of the batch.
+// validateBatchValues rejects a missing Item or Key (a request that sets neither Put nor Delete)
+// and an invalid number anywhere in a batch write. DynamoDB Local reports them, in request order,
+// before any other problem of the batch.
 func validateBatchValues(names []string, requests map[string][]WriteRequest) error {
 	for _, name := range names {
 		for _, req := range requests[name] {
 			values := req.Put
 			if values == nil {
 				values = req.Delete
+			}
+
+			if values == nil {
+				return validationError(msgBatchWriteNullValue)
 			}
 
 			if err := validateItemValues(values); err != nil {
@@ -2396,16 +2488,15 @@ func (t *Table) validateWriteRequests(requests []WriteRequest) error {
 			err error
 		)
 
-		switch {
-		case req.Put != nil:
+		// validateBatchValues already rejected a request that sets neither Put nor Delete.
+		if req.Put != nil {
+			if len(req.Put) == 0 {
+				return validationError(msgBatchWriteNullItem)
+			}
+
 			key, err = t.validatedPutKey(req.Put)
-		case req.Delete != nil:
+		} else {
 			key, err = t.CheckedKeyOf(req.Delete)
-		default:
-			// A request that is neither a put nor a delete has no key. This branch is
-			// reachable: the front ends map an empty PutRequest.Item or DeleteRequest.Key
-			// to nil, so a request that sets neither reaches here. Tracked in #309.
-			continue
 		}
 
 		if err != nil {
@@ -2484,7 +2575,7 @@ func validateExpressionValues(m map[string]*types.Item) error {
 // checkItemKeyValues rejects empty values in the primary key and index key attributes of item.
 func (t *Table) checkItemKeyValues(item map[string]*types.Item) error {
 	if err := t.validateItemKeyValues(item); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
+		return validationFailure(err)
 	}
 
 	return nil
@@ -2797,7 +2888,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 			maps.Copy(item, oldItem)
 		}
 
-		return nil, types.NewError("ValidationException", err.Error(), nil)
+		return nil, validationFailure(err)
 	}
 
 	t.writeItem(key, item, indexKeys)

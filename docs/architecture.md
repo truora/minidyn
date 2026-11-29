@@ -149,6 +149,12 @@ ADRs for the layers:
     first (`core.ValidateWriteValues`), and a batch write every request
     (`core.ValidateBatchWrite`). See
     [`docs/adr/2026-11-22-validate-number-values-on-every-write.md`](adr/2026-11-22-validate-number-values-on-every-write.md);
+  - an empty String, Number or Binary Set (#294), in any item, key or
+    expression value, nested ones included: Local words it per set type ("An
+    string set  may not be empty", with its double space; "Binary sets should
+    not be empty"). The walk meets it in value order, like the numbers and
+    the duplicate members (`types.ValidateItemMap`). A set is empty when its
+    slice is non-nil, so the aws-v2 mapper keeps a nil BS empty, not nil;
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the
@@ -197,13 +203,21 @@ ADRs for the layers:
     the walk ends at, which Local rejects but minidyn hands out (#153). An empty map
     counts as none in `core/table.go` (#277);
   - the `ProjectionExpression` of a Query or Scan (its syntax, then undeclared
-    `#names`), before the key condition, and then the attributes of an index
-    Query's `FilterExpression`, which must all be projected by the index
+    `#names`), before the key condition, then a Query's `FilterExpression`,
+    which cannot name a key attribute of the table or index it reads (#255:
+    the first in key schema order, hash then range; on a GSI the table's keys
+    are plain attributes; a Scan has no such rule;
+    `Table.validateFilterKeyAttributes`), after the start key and before
+    everything below, and then the attributes of an index Query's
+    `FilterExpression`, which must all be projected by the index
     (`Table.validateFilterProjected`), after the key condition and before
     `Select`; then a GSI Query or Scan's `ProjectionExpression`, which must
     only name attributes the GSI projects (`Table.validateIndexProjection`);
   - empty S and B values in the key attributes of the table and of every
-    index (#163), with LSIs reported before GSIs;
+    index (#163), then the types of the table's key attributes, then the
+    index keys, where one pass over the indexes (LSIs before GSIs, a hash key
+    before its range key) reports an empty value or a value of another type
+    than the index declares (#213, `Table.firstIndexKeyViolation`);
   - `ReturnValues` and `ReturnValuesOnConditionCheckFailure`, including the
     nested shapes of `TransactWriteItems`;
   - `Select`;
@@ -459,6 +473,10 @@ ADRs for the layers:
   - The validation and the writes run under one lock acquisition (D7), so
     the guarantee also holds against another call that changes a table while
     the batch runs.
+  - A request with an empty Item or Key is validated like any other: the
+    front ends keep an empty map non-nil, and core rejects it up front (#309).
+    A request that sets neither Put nor Delete, which is an Item or Key left
+    out of the wire request, is rejected in the pass that checks numbers.
   - The requests are then applied one at a time. DynamoDB does not make a
     batch atomic either.
 - **Why:** a half-applied write leaves the base table and its indexes out of

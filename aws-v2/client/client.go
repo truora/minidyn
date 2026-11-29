@@ -870,9 +870,9 @@ func (fd *Client) validateBatchWriteRequests(requestItems map[string][]types.Wri
 
 			switch {
 			case req.PutRequest != nil:
-				r.Put = mapDynamoToTypesMapItem(req.PutRequest.Item)
+				r.Put = mapBatchWriteItem(req.PutRequest.Item)
 			case req.DeleteRequest != nil:
-				r.Delete = mapDynamoToTypesMapItem(req.DeleteRequest.Key)
+				r.Delete = mapBatchWriteItem(req.DeleteRequest.Key)
 			}
 
 			requests[name] = append(requests[name], r)
@@ -890,6 +890,16 @@ func (fd *Client) validateBatchWriteRequests(requestItems map[string][]types.Wri
 	}
 
 	return nil
+}
+
+// mapBatchWriteItem maps the Item or Key of a batch write request and keeps an empty one as an
+// empty non-nil map, so core validates it instead of taking it for a missing one (#309).
+func mapBatchWriteItem(input map[string]types.AttributeValue) map[string]*mtypes.Item {
+	if input != nil && len(input) == 0 {
+		return map[string]*mtypes.Item{}
+	}
+
+	return mapDynamoToTypesMapItem(input)
 }
 
 // batchWriteTarget describes a put or delete sub-request for billing.
@@ -1566,6 +1576,23 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 }
 
 func newTransactionCancelledError(i, n int, opErr error) error {
+	// Some validation errors are the cancellation reason of the item, not an error of the request.
+	if code := core.CancellationCodeOf(opErr); code != "" {
+		codes := core.ItemCancellationCodes(i, n, code)
+
+		reasons := make([]types.CancellationReason, n)
+		for j, c := range codes {
+			reasons[j] = types.CancellationReason{Code: aws.String(c)}
+		}
+
+		reasons[i].Message = aws.String(core.CancellationReasonMessage(opErr))
+
+		return &types.TransactionCanceledException{
+			Message:             aws.String(core.TransactionCanceledMessage(codes)),
+			CancellationReasons: reasons,
+		}
+	}
+
 	var ccf *mtypes.ConditionalCheckFailedException
 	if !errors.As(opErr, &ccf) {
 		return mapKnownError(opErr)

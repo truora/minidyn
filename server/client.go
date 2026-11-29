@@ -90,6 +90,14 @@ func (c *Client) failureErrFor(table, index string) error {
 	return c.tableFailureErrs[failureKey(table, "")]
 }
 
+// tableOnlyFailureErr returns the table-scoped failure armed for the whole
+// table, ignoring the global failure. CreateTable, UpdateTable, DeleteTable and
+// DescribeTable use it so that a global failure armed before the tables are
+// created does not break the setup (#300). Callers must hold c.mu.
+func (c *Client) tableOnlyFailureErr(table string) error {
+	return c.tableFailureErrs[failureKey(table, "")]
+}
+
 // setUnprocessedMatcher installs a predicate that marks matching sub-requests of a
 // batch operation on tableName as unprocessed. A nil match clears the predicate for
 // that table.
@@ -193,7 +201,7 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 
 	tableName := aws.ToString(input.TableName)
 
-	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
 		return nil, ferr
 	}
 
@@ -237,7 +245,7 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 
 	tableName := aws.ToString(input.TableName)
 
-	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
 		return nil, ferr
 	}
 
@@ -266,7 +274,7 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 
 	tableName := aws.ToString(input.TableName)
 
-	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
 		return nil, ferr
 	}
 
@@ -292,7 +300,7 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 
 	tableName := aws.ToString(input.TableName)
 
-	if ferr := c.failureErrFor(tableName, ""); ferr != nil {
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
 		return nil, ferr
 	}
 
@@ -309,7 +317,7 @@ func (c *Client) ListTables(ctx context.Context, input *ListTablesInput) (*ListT
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// ListTables names no table, so only the global failure applies (#300).
+	// ListTables names no table, so it fails under the global failure only (#300).
 	if ferr := c.forceFailureErr; ferr != nil {
 		return nil, ferr
 	}

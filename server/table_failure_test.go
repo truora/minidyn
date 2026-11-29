@@ -72,22 +72,11 @@ func TestTableOperationsEmulatedFailure(t *testing.T) {
 
 	for _, o := range ops {
 		t.Run(o.name, func(t *testing.T) {
-			t.Run("global failure on an existing table", func(t *testing.T) {
-				c := tableFailureClient(t, "pokemons")
-				c.setFailureCondition(emulatedInternalServerError)
-
-				require.ErrorIs(t, o.call(c, "pokemons"), emulatedInternalServerError)
-
-				c.setFailureCondition(nil)
-				_, err := c.DescribeTable(ctx, &DescribeTableInput{TableName: aws.String("pokemons")})
-				require.NoError(t, err, "a failed call changed nothing")
-			})
-
-			t.Run("global failure comes before the table lookup", func(t *testing.T) {
+			t.Run("global failure does not apply", func(t *testing.T) {
 				c := NewClient()
 				c.setFailureCondition(emulatedInternalServerError)
 
-				require.ErrorIs(t, o.call(c, "missing"), emulatedInternalServerError)
+				require.NotErrorIs(t, o.call(c, "missing"), emulatedInternalServerError)
 			})
 
 			t.Run("table failure applies to that table", func(t *testing.T) {
@@ -106,17 +95,42 @@ func TestTableOperationsEmulatedFailure(t *testing.T) {
 		})
 	}
 
-	t.Run("CreateTable failure comes before its validation", func(t *testing.T) {
+	t.Run("a global failure armed before setup lets the table calls succeed", func(t *testing.T) {
 		c := NewClient()
 		c.setFailureCondition(emulatedInternalServerError)
+
+		_, err := c.CreateTable(ctx, &CreateTableInput{
+			TableName:            aws.String("pokemons"),
+			KeySchema:            []ddbtypes.KeySchemaElement{{AttributeName: aws.String("pk"), KeyType: ddbtypes.KeyTypeHash}},
+			AttributeDefinitions: []ddbtypes.AttributeDefinition{{AttributeName: aws.String("pk"), AttributeType: ddbtypes.ScalarAttributeTypeS}},
+			BillingMode:          ddbtypes.BillingModePayPerRequest,
+		})
+		require.NoError(t, err)
+
+		_, err = c.DescribeTable(ctx, &DescribeTableInput{TableName: aws.String("pokemons")})
+		require.NoError(t, err)
+
+		_, err = c.UpdateTable(ctx, &UpdateTableInput{
+			TableName:                 aws.String("pokemons"),
+			DeletionProtectionEnabled: aws.Bool(false),
+		})
+		require.NoError(t, err)
+
+		_, err = c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("pokemons")})
+		require.NoError(t, err)
+	})
+
+	t.Run("CreateTable table failure comes before its validation", func(t *testing.T) {
+		c := NewClient()
+		c.setTableFailureCondition("bad", "", emulatedInternalServerError)
 
 		_, err := c.CreateTable(ctx, &CreateTableInput{TableName: aws.String("bad")})
 		require.ErrorIs(t, err, emulatedInternalServerError)
 	})
 
-	t.Run("CreateTable failure comes before the preexisting-table check", func(t *testing.T) {
+	t.Run("CreateTable table failure comes before the preexisting-table check", func(t *testing.T) {
 		c := tableFailureClient(t, "pokemons")
-		c.setFailureCondition(emulatedInternalServerError)
+		c.setTableFailureCondition("pokemons", "", emulatedInternalServerError)
 
 		_, err := c.CreateTable(ctx, &CreateTableInput{TableName: aws.String("pokemons")})
 		require.ErrorIs(t, err, emulatedInternalServerError)
@@ -176,7 +190,7 @@ func TestServerTableOperationsEmulatedFailureOverHTTP(t *testing.T) {
 	require.ErrorAs(t, err, &internal)
 
 	_, err = cli.DescribeTable(context.Background(), &dynamodb.DescribeTableInput{TableName: aws.String("pokemons")})
-	require.ErrorAs(t, err, &internal)
+	require.NoError(t, err, "a global failure does not apply to the table calls that name a table")
 
 	srv.EmulateFailure(FailureConditionNone)
 	srv.EmulateFailureForTable("pokemons", FailureConditionInternalServerError)

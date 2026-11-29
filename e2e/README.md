@@ -297,9 +297,13 @@ and a random sort key condition or filter, passing each `LastEvaluatedKey` back
 until there is none. For each engine the pages must obey `Limit`, the walk must
 end and the union of the pages must equal the unpaged result; across engines the
 unions must match, and so must every page where the order is defined (a table
-`Query`). The only page difference accepted is #153 (see "Intentional
-divergences"): a full last page that ends on the range bound, with a key in
-minidyn and none in Local, followed by one empty page in minidyn.
+`Query`). Elsewhere the items are compared as sets, but the number of pages and
+the attribute names of each page's `LastEvaluatedKey` must still match. The only
+page differences accepted are those of #153 (see "Intentional divergences"): a
+full last page of a `Query` with a sort key condition that ends on the range
+bound, with a key in minidyn and none in Local, followed by one empty page in
+minidyn; and, on an index, Local ending early and losing items that share the
+index key of its last item.
 
 ```bash
 go run ./tools/run-e2e TestE2E_Fuzz                       # default: 8 seeds x 40 ops

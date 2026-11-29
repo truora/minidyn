@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -25,7 +26,8 @@ import (
 // Limit, the walk must end, and the union of the pages must equal the unpaged result. Across
 // engines the unpaged results and the unions must be equal, and, where the order is defined
 // (a table Query), so must every page. Where it is not (a Scan, or an index whose entries
-// share a sort key), only the sets of items are compared: the pages can legitimately differ.
+// share a sort key), the items are compared as sets, but the number of pages and the attribute
+// names of each page's LastEvaluatedKey must still match.
 
 const (
 	// fuzzMaxPages bounds a walk: a LastEvaluatedKey that never runs out is a failure.
@@ -44,6 +46,8 @@ type fuzzWalk struct {
 	scan bool
 	// rangeCond: the key condition has a sort key condition (#153 applies).
 	rangeCond bool
+	// filtered: the walk has a FilterExpression, so a page can be short without being the last.
+	filtered bool
 }
 
 // pagedRead returns a "page until empty" operation: a Query of the table, the local index or
@@ -58,6 +62,7 @@ func (g *fuzzGen) pagedRead() fuzzOp {
 
 	if g.chance(0.3) {
 		filter = aws.String(g.condition(e))
+		walk.filtered = true
 	}
 
 	index := pick(g, "", "", fuzzGSI, fuzzLSI)
@@ -178,6 +183,8 @@ func (w fuzzWalk) compare(minidyn, local []traceEntry) string {
 		return strings.Join(problems, "\n")
 	}
 
+	lostTied := false
+
 	// The union of the pages is the unpaged result, whatever the page boundaries.
 	for _, name := range []string{"minidyn", "dynamodb-local"} {
 		d := cmp.Diff(w.canon(unpaged[name]), w.canon(flatten(pages[name])), cmpopts.EquateEmpty())
@@ -186,6 +193,8 @@ func (w fuzzWalk) compare(minidyn, local []traceEntry) string {
 		}
 
 		if name == "dynamodb-local" && w.localLostTiedItems(unpaged[name], pages[name]) {
+			lostTied = true
+
 			continue
 		}
 
@@ -197,10 +206,56 @@ func (w fuzzWalk) compare(minidyn, local []traceEntry) string {
 	}
 
 	if !w.ordered {
-		return ""
+		return w.comparePageShapes(minidyn[1:], local[1:], lostTied)
 	}
 
 	return w.comparePages(minidyn, local)
+}
+
+// keyNames is the sorted set of attribute names of a page's LastEvaluatedKey.
+func keyNames(e traceEntry) []string {
+	k, _ := lastKeyOf(e).(map[string]any)
+	names := make([]string, 0, len(k))
+
+	for n := range k {
+		names = append(names, n)
+	}
+
+	sort.Strings(names)
+
+	return names
+}
+
+// comparePageShapes is the comparison of the walks whose page contents are unordered (a Scan or
+// an index Query): the engines must make the same number of pages, and each page's
+// LastEvaluatedKey must have the same attribute names (a table key and index key for an index).
+// The differences allowed are the documented ones of #153: the extra empty page of an index
+// Query that ends on its range bound (extraEmptyPage), and the loss of Local (lostTied): its
+// walk ends early, so minidyn may make more pages. In both, the key shapes are compared up to
+// Local's last page, which has no key.
+func (w fuzzWalk) comparePageShapes(m, l []traceEntry, lostTied bool) string {
+	n := len(l)
+
+	if w.tieAttr != "" && w.extraEmptyPage(m, l) {
+		n--
+	} else if lostTied {
+		if len(m) < len(l) {
+			return fmt.Sprintf("minidyn made %d pages, fewer than dynamodb-local's %d", len(m), len(l))
+		}
+
+		n--
+	} else if len(m) != len(l) {
+		return fmt.Sprintf("minidyn made %d pages, dynamodb-local %d\nminidyn:        %s\ndynamodb-local: %s",
+			len(m), len(l), lastCall(m), lastCall(l))
+	}
+
+	for i := range n {
+		if d := cmp.Diff(keyNames(m[i]), keyNames(l[i])); d != "" {
+			return fmt.Sprintf("page %d: LastEvaluatedKey attributes differ (-minidyn +dynamodb-local):\n%s", i, d)
+		}
+	}
+
+	return ""
 }
 
 // failed reports whether any call of a walk was an error.
@@ -305,6 +360,33 @@ func (w fuzzWalk) canon(items []any) []any {
 	}
 }
 
+// extraEmptyPage reports whether minidyn's pages m are Local's l plus the documented #153 extra
+// page: the walk has a key condition with a range, minidyn's last page is empty and has no key,
+// the page before it has a key where Local's last page has none, and that page is full, as it
+// stopped at Limit: Limit items without a filter, Limit scanned items with one.
+func (w fuzzWalk) extraEmptyPage(m, l []traceEntry) bool {
+	if !w.rangeCond || len(m) != len(l)+1 || len(l) == 0 {
+		return false
+	}
+
+	extra, full := m[len(m)-1], m[len(m)-2]
+
+	if len(itemsOf(extra)) != 0 || lastKeyOf(extra) != nil ||
+		lastKeyOf(full) == nil || lastKeyOf(l[len(l)-1]) != nil {
+		return false
+	}
+
+	if w.filtered {
+		// The trace is decoded with UseNumber.
+		n, ok := respOf(full)["ScannedCount"].(json.Number)
+		v, err := n.Int64()
+
+		return ok && err == nil && int(v) == w.limit
+	}
+
+	return len(itemsOf(full)) == w.limit
+}
+
 // comparePages compares the pages of a table Query one to one. The only difference allowed is
 // the documented one at the end of the sort key range (#153, e2e/README.md "Intentional
 // divergences"): a full last page ends on the inclusive bound, where DynamoDB Local returns
@@ -314,17 +396,12 @@ func (w fuzzWalk) canon(items []any) []any {
 func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 	m, l := minidyn[1:], local[1:]
 
-	if w.rangeCond && len(m) == len(l)+1 && len(l) > 0 {
-		extra, full := m[len(m)-1], m[len(m)-2]
-
-		if len(itemsOf(extra)) == 0 && lastKeyOf(extra) == nil &&
-			lastKeyOf(full) != nil && lastKeyOf(l[len(l)-1]) == nil {
-			m = append([]traceEntry(nil), m[:len(m)-1]...)
-			stripped := respOf(full)
-			stripped = maps.Clone(stripped)
-			delete(stripped, "LastEvaluatedKey")
-			m[len(m)-1] = traceEntry{Op: full.Op, Status: full.Status, Response: stripped}
-		}
+	if w.extraEmptyPage(m, l) {
+		full := m[len(m)-2]
+		m = append([]traceEntry(nil), m[:len(m)-1]...)
+		stripped := maps.Clone(respOf(full))
+		delete(stripped, "LastEvaluatedKey")
+		m[len(m)-1] = traceEntry{Op: full.Op, Status: full.Status, Response: stripped}
 	}
 
 	if len(m) != len(l) {
@@ -345,12 +422,14 @@ func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 // localLostTiedItems reports whether Local's walk of an index ended early in the way e2e/README.md
 // describes under #153: a full last page ends on the inclusive end of the sort key range, Local
 // returns no LastEvaluatedKey, and items that share that index key with the last item, and
-// follow it, were never read. Only that exact loss is accepted: every item Local returned must
-// be in the unpaged result, and every missing one must share the index range key of Local's
-// last item. minidyn is held to the strict check, as its key makes the walk continue.
+// follow it, were never read. What it accepts: the walk has a key sort condition, Local's
+// last page is full, every item Local returned is in the unpaged result, and every missing
+// one shares the index range key of Local's last item. It does not check that this key sits
+// on the condition's bound (the walk does not record the bound, and begins_with and BETWEEN
+// have none to compare), so a loss of tied items elsewhere in the range would also pass.
+// minidyn is held to the strict check, as its key makes the walk continue.
 //
-// It tolerates only the DynamoDB Local loss documented in e2e/README.md under #153. minidyn is
-// held to the strict check. Seed 387 at 120 ops reproduces the loss:
+// Seed 387 at 120 ops reproduces the loss:
 //
 //	MINIDYN_E2E_FUZZ_SEED=387 MINIDYN_E2E_FUZZ_OPS=120 go run ./tools/run-e2e TestE2E_Fuzz -count=1
 //

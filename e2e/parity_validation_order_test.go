@@ -1081,8 +1081,9 @@ func ubcRequests() []ubcRequest {
 
 	for _, u := range updates {
 		for _, c := range conditions {
-			// Local and minidyn report the first of two invalid numbers in different orders
-			// (a finding of #296, not fixed here): the pair is left out.
+			// DynamoDB Local's choice between two invalid numbers is unstable from run to run
+			// (:bad and :cbad were both seen, on UpdateItem and on the transactional Update), so
+			// the pair is not compared.
 			if u.name == "InvalidNumber" && c.name == "InvalidNumber" {
 				continue
 			}

@@ -608,7 +608,12 @@ ADRs for the layers:
   and the table lookup.
 - **Batches and transactions (#275):** these check, in order, the input shape,
   `ReturnConsumedCapacity`, the emulated failure, then each request or item.
-  `TransactWriteItems` has no structural shape check yet (#291).
+  For `TransactWriteItems` the input shape is the item count (#291): null,
+  empty, or over 100 (`core.ValidateTransactWriteCount`). That an item sets
+  exactly one operation is checked with the numbers, item by item in request
+  order (`core.ValidateWriteValues`), after the emulated failure, because
+  Local reports an invalid number in an earlier item before the shape of a
+  later one. Both come before the table lookup.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.

@@ -31,6 +31,15 @@ const (
 	msgBatchWriteNullValue  = "The supplied Item contains a null AttributeValue"
 	msgBatchWriteNullItem   = "Item to put in PutItem cannot be null"
 
+	msgTransactWriteNull    = "Value null at 'transactItems' failed to satisfy constraint: Member must not be null"
+	msgTransactWriteEmpty   = "Value [] at 'transactItems' failed to satisfy constraint: Member must have length greater than or equal to 1"
+	msgTransactWriteTooMany = "Member must have length less than or equal to 100"
+	msgTransactWriteNoOp    = "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request"
+	msgTransactWriteTwoOps  = "TransactItems can only contain one of Check, Put, Update or Delete"
+
+	// transactWriteItemLimit is the most items a TransactWriteItems may hold.
+	transactWriteItemLimit = 100
+
 	// batchGetKeyLimit is the most keys a BatchGetItem may name, over all its tables.
 	batchGetKeyLimit = 100
 )
@@ -2382,8 +2391,12 @@ type WriteRequest struct {
 	Delete map[string]*types.Item
 }
 
-// WriteValues are the attribute values of one operation of a TransactWriteItems request.
+// WriteValues are one item of a TransactWriteItems request: how many operations it sets and the
+// attribute values of its operation.
 type WriteValues struct {
+	// Operations is how many of Put, Update, Delete and ConditionCheck the item sets. Exactly
+	// one is valid.
+	Operations int
 	// Expression is the operation's ExpressionAttributeValues.
 	Expression map[string]*types.Item
 	// Expressions are the texts of the operation's expressions, the UpdateExpression of an Update
@@ -2393,11 +2406,35 @@ type WriteValues struct {
 	Item map[string]*types.Item
 }
 
-// ValidateWriteValues rejects a TransactWriteItems request, before it applies anything, when a
-// number in any of its operations is one DynamoDB does not store. It reports the first operation
-// in request order, and in each the expression values before the item or key.
+// ValidateTransactWriteCount rejects a TransactWriteItems request whose item list is null (null
+// is true), empty, or over 100 items. DynamoDB checks it before any item.
+func ValidateTransactWriteCount(count int, null bool) error {
+	switch {
+	case null:
+		return validationError(msgTransactWriteNull)
+	case count == 0:
+		return validationError(msgTransactWriteEmpty)
+	case count > transactWriteItemLimit:
+		return validationError(msgTransactWriteTooMany, "items", strconv.Itoa(count))
+	}
+
+	return nil
+}
+
+// ValidateWriteValues rejects a TransactWriteItems request, before it applies anything, when an
+// item does not set exactly one operation or a number in any of its operations is one DynamoDB
+// does not store. DynamoDB Local goes item by item, in request order: for each, the number of
+// operations, then the numbers (the expression values before the item or key). So an invalid
+// number in an item comes before a wrong operation count in a later one.
 func ValidateWriteValues(ops []WriteValues) error {
-	for _, op := range ops {
+	for i, op := range ops {
+		switch {
+		case op.Operations == 0:
+			return validationError(msgTransactWriteNoOp, "index", strconv.Itoa(i))
+		case op.Operations > 1:
+			return validationError(msgTransactWriteTwoOps, "index", strconv.Itoa(i))
+		}
+
 		if err := validateExpressionValues(op.Expression, op.Expressions...); err != nil {
 			return err
 		}

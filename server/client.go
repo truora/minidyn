@@ -1183,9 +1183,15 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// The order is the batches' (D13): ReturnConsumedCapacity, the emulated failure, then each
-	// item. A ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level
-	// check, as in the single-item operations. There is no structural shape check yet (#291).
+	// The order is the batches' (D13): the item count, ReturnConsumedCapacity, the emulated
+	// failure, then each item. That pass checks the numbers and that the item sets exactly one
+	// operation together, in request order, as DynamoDB Local does (#291). A
+	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
+	// the single-item operations.
+	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
+		return nil, mapKnownError(err)
+	}
+
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
 		return nil, mapKnownError(modeErr)
@@ -1195,7 +1201,8 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		return nil, emulation.failErr
 	}
 
-	// DynamoDB Local reports an invalid number anywhere in the request before any other problem.
+	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
+	// item by item, before any other problem.
 	if err := core.ValidateWriteValues(transactWriteValues(input.TransactItems)); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -1256,29 +1263,39 @@ func transactWriteValues(items []TransactWriteItem) []core.WriteValues {
 	ops := make([]core.WriteValues, 0, len(items))
 
 	for _, item := range items {
+		op := core.WriteValues{Operations: transactOperationCount(item)}
+
+		// With several operations the item is invalid whatever they hold, so the first one's
+		// values are enough.
 		switch {
 		case item.Put != nil:
-			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.Put.Item),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Put.Item)
 		case item.Update != nil:
-			ops = append(ops, core.WriteValues{
-				Expression:  mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues),
-				Expressions: []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)},
-				Item:        mapAttributeValueMapToTypes(item.Update.Key),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Update.Key)
+			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
 		case item.Delete != nil:
-			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.Delete.Key),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Delete.Key)
 		case item.ConditionCheck != nil:
-			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.ConditionCheck.Key),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.ConditionCheck.Key)
 		}
+
+		ops = append(ops, op)
 	}
 
 	return ops
+}
+
+// transactOperationCount is how many of Put, Update, Delete and ConditionCheck the item sets.
+func transactOperationCount(item TransactWriteItem) int {
+	count := 0
+
+	for _, set := range []bool{item.Put != nil, item.Update != nil, item.Delete != nil, item.ConditionCheck != nil} {
+		if set {
+			count++
+		}
+	}
+
+	return count
 }
 
 // validateTransactReturnValuesOnConditionCheckFailure rejects the whole transaction, before any
@@ -1477,10 +1494,9 @@ func (c *Client) runTransactItem(i, n int, item TransactWriteItem) error {
 		return c.runTransactUpdate(i, n, item.Update)
 	case item.Delete != nil:
 		return c.runTransactDelete(i, n, item.Delete)
-	case item.ConditionCheck != nil:
-		return c.runTransactConditionCheck(i, n, item.ConditionCheck)
+	// ValidateWriteValues guarantees exactly one operation, so this is the ConditionCheck.
 	default:
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: "transaction item must include one of Put, Update, Delete, or ConditionCheck"}
+		return c.runTransactConditionCheck(i, n, item.ConditionCheck)
 	}
 }
 

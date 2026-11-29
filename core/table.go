@@ -108,7 +108,7 @@ func (t *Table) ValidatePrimaryKeyMap(key map[string]*types.Item) error {
 		return err
 	}
 
-	return t.KeySchema.validatePrimaryKeyMap(key)
+	return t.KeySchema.validatePrimaryKeyMap(t.AttributesDef, key)
 }
 
 // IndexKind classifies a secondary index by name: "GSI" for a global secondary index,
@@ -1503,7 +1503,8 @@ const errKeyConditionType = "One or more parameter values were invalid: Conditio
 
 // validateKeyConditionTypes checks the values a (structurally valid) key condition compares
 // key attributes to: their types against the ones declared for the attributes, that BETWEEN
-// bounds are in order and that none is an empty S or B value. Missing placeholders are left
+// bounds are in order, that no range key operand is over 1024 bytes (#274) and that none is an
+// empty S or B value. Missing placeholders are left
 // to the evaluation, which reports them.
 func (t *Table) validateKeyConditionTypes(input QueryInput, indexName string, schema keySchema) error {
 	placeholders := interpreter.KeyConditionPlaceholders(input.KeyConditionExpression, input.Aliases)
@@ -1522,25 +1523,61 @@ func (t *Table) validateKeyConditionTypes(input QueryInput, indexName string, sc
 
 	for _, attr := range []string{schema.HashKey, schema.RangeKey} {
 		phs := placeholders[attr]
-		want := t.AttributesDef[attr]
+
+		// The size of a range key operand is read before its type or whether it is empty. The
+		// partition key has no limit here.
+		if attr == schema.RangeKey {
+			if err := rangeKeyOperandSize(input.ExpressionAttributeValues, phs, indexName, attr); err != nil {
+				return err
+			}
+		}
+
 		values := make([]*types.Item, 0, len(phs))
-
 		for _, ph := range phs {
-			v := input.ExpressionAttributeValues[ph]
-
-			actual := itemTypeName(v)
-			if actual != "" && want != "" && actual != want {
-				return errors.New(types.WithDetail(errKeyConditionType, "attribute", attr, "expected", want, "actual", actual))
-			}
-
-			values = append(values, v)
+			values = append(values, input.ExpressionAttributeValues[ph])
 		}
 
-		for _, v := range values {
-			if kind := emptyValueKind(v); kind != "" {
-				return emptyKeyError(kind, indexName, attr)
-			}
+		if err := keyConditionValues(values, t.AttributesDef[attr], indexName, attr); err != nil {
+			return err
 		}
+	}
+
+	return nil
+}
+
+// keyConditionValues checks the values a key condition compares the key attribute attr, declared
+// with type want, to: first their types, then that none is empty.
+func keyConditionValues(values []*types.Item, want, indexName, attr string) error {
+	for _, v := range values {
+		actual := itemTypeName(v)
+		if actual != "" && want != "" && actual != want {
+			return errors.New(types.WithDetail(errKeyConditionType, "attribute", attr, "expected", want, "actual", actual))
+		}
+	}
+
+	for _, v := range values {
+		if kind := emptyValueKind(v); kind != "" {
+			return emptyKeyError(kind, indexName, attr)
+		}
+	}
+
+	return nil
+}
+
+// rangeKeyOperandSize rejects a Query whose key condition compares the range key attr to a value
+// of more than 1024 bytes, whatever its type: phs are the placeholders of the operands.
+func rangeKeyOperandSize(values map[string]*types.Item, phs []string, indexName, attr string) error {
+	for _, ph := range phs {
+		if keyBytes(values[ph]) <= maxRangeKeyBytes {
+			continue
+		}
+
+		detail := []string{"attribute", attr}
+		if indexName != PrimaryIndexName {
+			detail = append(detail, "index", indexName)
+		}
+
+		return errors.New(types.WithDetail(rangeKeyConditionSizeText, detail...))
 	}
 
 	return nil
@@ -2129,14 +2166,16 @@ func (t *Table) setItem(key string, item map[string]*types.Item) {
 }
 
 // indexKeyViolation is the first index key attribute of an item that DynamoDB rejects: an empty S
-// or B value (empty is the kind) or a value of another type than the index declares (actual is
-// that type). index is "" when there is none.
+// or B value (empty is the kind), a value of another type than the index declares (actual is
+// that type) or a value over the size limit (size is its bytes, limit the most it can have).
+// index is "" when there is none.
 type indexKeyViolation struct {
 	index, attr, empty, actual string
+	size, limit                int
 }
 
-// firstIndexKeyViolation reports the first index key attribute of item that is empty or of the
-// wrong type. DynamoDB Local reports the local secondary indexes before the global ones, and
+// firstIndexKeyViolation reports the first index key attribute of item that is empty, of the
+// wrong type or oversized (#274). DynamoDB Local reports the local secondary indexes before the global ones, and
 // the hash key of an index before its range key, checking both problems on an attribute
 // together. Within a kind the order is by name: Local's own order among several local indexes is
 // unverified, and the table does not keep the declaration order.
@@ -2167,6 +2206,10 @@ func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyTy
 			if actual != "" {
 				return indexKeyViolation{index: name, attr: attr, actual: actual}
 			}
+
+			if limit, size := keySizeLimit(attr == ks.HashKey), keyBytes(item[attr]); size > limit {
+				return indexKeyViolation{index: name, attr: attr, size: size, limit: limit}
+			}
 		}
 	}
 
@@ -2183,42 +2226,46 @@ func indexKindRank(idx *index) int {
 }
 
 // validateItemKeyValues rejects an item whose primary key or index key attributes hold an
-// empty value or one of the wrong type. DynamoDB Local reports the empty values of the primary
-// key, then its types, then the index keys. An empty value of another type than the key
-// declares is a type mismatch, not an empty value.
+// empty value, one of the wrong type or one over the size limit. DynamoDB Local reports the
+// attributes of the primary key one by one, then the index keys (see firstPrimaryKeyViolation
+// and firstIndexKeyViolation). An empty value of another type than the key declares is a type
+// mismatch, not an empty value. An item that lacks a primary key attribute is left to
+// primaryKeyOf, which reports it before the index keys are looked at.
 func (t *Table) validateItemKeyValues(item map[string]*types.Item) error {
-	if attr, kind := t.KeySchema.declaredEmptyKeyAttr(t.AttributesDef, item); attr != "" {
-		return emptyKeyError(kind, PrimaryIndexName, attr)
-	}
-
-	if err := t.KeySchema.primaryTypeMismatch(t.AttributesDef, item); err != nil {
+	missing, err := t.KeySchema.firstPrimaryKeyViolation(t.AttributesDef, item)
+	if err != nil || missing != "" {
 		return err
 	}
 
-	if v := t.firstIndexKeyViolation(item, false); v.index != "" {
-		if v.empty != "" {
-			return emptyKeyError(v.empty, v.index, v.attr)
-		}
+	return t.indexKeyViolationError(t.firstIndexKeyViolation(item, false))
+}
 
+// indexKeyViolationError is the error DynamoDB gives for an item put or updated with the
+// index key violation v, or nil when there is none.
+func (t *Table) indexKeyViolationError(v indexKeyViolation) error {
+	switch {
+	case v.index == "":
+		return nil
+	case v.empty != "":
+		return emptyKeyError(v.empty, v.index, v.attr)
+	case v.actual != "":
 		return indexKeyTypeError(v, t.AttributesDef[v.attr])
 	}
 
-	return nil
+	return indexKeySizeError(v)
 }
 
 // validateUpdatedIndexKeys rejects an updated item whose index key attributes hold an empty
-// value, with the message DynamoDB gives for an update expression, or one of the wrong type.
+// value, with the message DynamoDB gives for an update expression, one of the wrong type or one
+// over the size limit.
 func (t *Table) validateUpdatedIndexKeys(item map[string]*types.Item) error {
-	if v := t.firstIndexKeyViolation(item, true); v.index != "" {
-		if v.empty != "" {
-			return errors.New(types.WithDetail(emptyKeyValuePrefix+updateIndexKeyText+fmt.Sprintf(emptyKeyValueText, v.empty),
-				"index", v.index, "attribute", v.attr))
-		}
-
-		return indexKeyTypeError(v, t.AttributesDef[v.attr])
+	v := t.firstIndexKeyViolation(item, true)
+	if v.empty != "" {
+		return errors.New(types.WithDetail(emptyKeyValuePrefix+updateIndexKeyText+fmt.Sprintf(emptyKeyValueText, v.empty),
+			"index", v.index, "attribute", v.attr))
 	}
 
-	return nil
+	return t.indexKeyViolationError(v)
 }
 
 // indexKeysOf computes the key item has in every secondary index, by index name ("" when it
@@ -2522,10 +2569,11 @@ func (t *Table) checkItemKeyValues(item map[string]*types.Item) error {
 	return nil
 }
 
-// checkPrimaryKeyShape rejects a key that does not hold exactly the primary key attributes.
+// checkPrimaryKeyShape rejects a key that does not hold exactly the primary key attributes, or
+// whose values are empty, of the wrong type or oversized.
 func (t *Table) checkPrimaryKeyShape(key map[string]*types.Item) error {
-	if err := t.KeySchema.validatePrimaryKeyMap(key); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
+	if err := t.KeySchema.validatePrimaryKeyMap(t.AttributesDef, key); err != nil {
+		return validationFailure(err)
 	}
 
 	return nil

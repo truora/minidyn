@@ -147,13 +147,34 @@ engine's behavior separately:
   creation. However, when the index becomes ACTIVE, the violating keys are not
   present in the index", and it lists a data type that does not match the
   index key schema and an empty String or Binary as violations (a key size
-  over the limit is the third; minidyn enforces no key size limits). The items
+  over the limit is the third, see the next entry). The items
   stay in the table, `DeleteItem` of one succeeds on both engines, and
   `UpdateItem` of another attribute of one is rejected on both, with the same
   text. The test
   asserts each engine's index contents. The empty-value case is a parity test
   (`EmptyValueIsSkipped`); the test covers an empty string, not an empty
   binary.
+- **A local index key over the size limit in an `UpdateItem`, and a key over the
+  limit when `UpdateTable` creates an index** (#274,
+  `TestE2E_KeySize_LocalUpdateDivergence`, `TestE2E_KeySize_BackfillDivergence`).
+  A partition key value is at most 2048 bytes and a sort key value at most 1024,
+  and the
+  [quotas page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html)
+  gives the same limits to the key attributes of an index. DynamoDB Local
+  rejects an oversized index key with "Size limit exceeded" in a `PutItem`, a
+  `BatchWriteItem`, a global index key and any `UpdateItem` of one, but takes an
+  `UpdateItem`, and a `TransactWriteItems` `Update`, that sets a local index
+  range key over 1024 bytes (the item is stored and the index returns it).
+  minidyn rejects it like the others: an error of the whole request, also inside
+  a transaction. When `UpdateTable` creates an index on a table with items, Local
+  also indexes an item whose new hash or range key is over the limit, while the
+  developer guide's
+  [Phases of index creation](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.OnlineOps.html)
+  lists a key size over the limit among the violations that leave an item out of
+  the index (see the previous entry). minidyn leaves it out, for S and B keys,
+  hash and range. The item stays in the table; a write that would put it in the
+  index is rejected on both engines with "Size limit exceeded" and a delete
+  succeeds. Both tests assert each engine's outcome.
 
 - **The on-demand limits of a table in an `UpdateTable` that does not mention
   them** (`TestE2E_UpdateTableKeepsOnDemandThroughput`). DynamoDB Local removes

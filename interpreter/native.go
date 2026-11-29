@@ -57,6 +57,14 @@ func (ni *Native) HasUpdater(tablename, expression string) bool {
 	return found
 }
 
+// HasMatcher reports whether a matcher is registered for the expression, which is then the text of
+// a Go function, not of a DynamoDB expression.
+func (ni *Native) HasMatcher(tablename, expression string, kind ExpressionType) bool {
+	_, err := ni.getMatcher(tablename, expression, kind)
+
+	return err == nil
+}
+
 // Update change the item with given expression and attributes
 func (ni *Native) Update(input UpdateInput) error {
 	ni.mu.RLock()

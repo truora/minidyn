@@ -498,6 +498,7 @@ func mapDynamoToTypesQueryInput(input *dynamodb.QueryInput, indexName string) co
 
 	if input.Limit != nil {
 		output.Limit = int64(aws.ToInt32(input.Limit))
+		output.LimitSet = true
 	}
 
 	if input.KeyConditionExpression != nil {

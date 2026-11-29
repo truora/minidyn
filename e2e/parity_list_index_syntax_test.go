@@ -256,16 +256,16 @@ func TestE2E_ListIndexLiteral(t *testing.T) {
 	}
 
 	// These pin the up-front order: a syntax error comes before the undefined and the unused
-	// values, and on an empty table too. They wait on #188 for the label and the text of the
-	// syntax error.
+	// values, and on an empty table too. The update waits on #188 for the label and the text of
+	// the syntax error; a scan's filter has them since #242.
 	tests["RangeThenSyntaxUndefinedValue"] = listIndexReq{
 		kind: "update", expr: "SET l[2147483648] = :z, = x", knownIssue: "#188",
 	}
 	tests["ScanEmptyRangeThenSyntax"] = listIndexReq{
-		kind: "scan", expr: "l[2147483648] = :v AND", values: v, knownIssue: "#188", empty: true,
+		kind: "scan", expr: "l[2147483648] = :v AND", values: v, empty: true,
 	}
 	tests["ScanEmptyRangeThenSyntaxUnusedValue"] = listIndexReq{
-		kind: "scan", expr: "l[2147483648] = :v AND", values: vz, knownIssue: "#188", empty: true,
+		kind: "scan", expr: "l[2147483648] = :v AND", values: vz, empty: true,
 	}
 
 	for name, tt := range tests {

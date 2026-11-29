@@ -78,7 +78,7 @@ func skWith(key skItem, attr string, v *types.Item) skItem {
 }
 
 func skQuery(index, cond string, values skItem) QueryInput {
-	return QueryInput{Index: index, KeyConditionExpression: cond, ExpressionAttributeValues: values}
+	return onlyUsedPlaceholders(QueryInput{Index: index, KeyConditionExpression: cond, ExpressionAttributeValues: values})
 }
 
 func skTableQuery(cond string, extra ...skItem) QueryInput {

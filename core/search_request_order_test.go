@@ -157,6 +157,11 @@ func TestSearchData_requestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 				_, err := table.SearchData(in)
 				require.Error(t, err)
 				require.Contains(t, err.Error(), tt.want)
+
+				// Local words a Scan's values error with no suffix.
+				if tt.want == valuesOnly {
+					require.NotContains(t, err.Error(), valuesOnly+":")
+				}
 			})
 		}
 	}

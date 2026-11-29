@@ -45,14 +45,12 @@ func validateSearchLimit(input QueryInput) error {
 // projection cannot use a value). Local words the values error by the expressions the operation
 // has.
 func validateSearchPlaceholdersPresent(input QueryInput) error {
-	hasCondition := input.ConditionExpression != nil && *input.ConditionExpression != ""
-
-	if len(input.Aliases) > 0 && input.FilterExpression == "" && input.KeyConditionExpression == "" && input.ProjectionExpression == "" && !hasCondition {
+	if len(input.Aliases) > 0 && input.FilterExpression == "" && input.KeyConditionExpression == "" && input.ProjectionExpression == "" {
 		return validationError(msgNamesWithoutExpression, "keys", strings.Join(slices.Sorted(maps.Keys(input.Aliases)), ", "))
 	}
 
-	if len(input.ExpressionAttributeValues) > 0 && input.FilterExpression == "" && input.KeyConditionExpression == "" && !hasCondition {
-		msg := msgValuesWithoutExpr + ": FilterExpression is null"
+	if len(input.ExpressionAttributeValues) > 0 && input.FilterExpression == "" && input.KeyConditionExpression == "" {
+		msg := msgValuesWithoutExpr
 		if !input.Scan {
 			msg = msgValuesWithoutExpr + ": FilterExpression and KeyConditionExpression are null"
 		}
@@ -100,12 +98,6 @@ func (t *Table) validateSearchExpressions(input *QueryInput) error {
 		}
 	}
 
-	// Front ends run write conditions through SearchData as a pre-check.
-	if input.ConditionExpression != nil {
-		return validationException(interpreter.ValidateExpressionPlaceholders(input.Aliases, input.ExpressionAttributeValues,
-			interpreter.LabeledExpression{Label: "ConditionExpression", Expression: *input.ConditionExpression}))
-	}
-
 	return nil
 }
 
@@ -132,7 +124,7 @@ func (t *Table) validateSearchExpression(kind interpreter.ExpressionType, label 
 // validateSearchUnusedPlaceholders rejects the names, then the values, that no expression of a
 // valid request uses.
 func validateSearchUnusedPlaceholders(input QueryInput) error {
-	exprs := []string{input.FilterExpression, input.KeyConditionExpression, derefString(input.ConditionExpression)}
+	exprs := []string{input.FilterExpression, input.KeyConditionExpression}
 	names, values := interpreter.UnusedPlaceholders(input.Aliases, input.ExpressionAttributeValues,
 		append(exprs, input.ProjectionExpression), exprs)
 

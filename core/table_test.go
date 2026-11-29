@@ -626,7 +626,6 @@ func TestSearchData(t *testing.T) {
 	queryInput.ExpressionAttributeValues[":id"] = &types.Item{S: new("001")}
 	queryInput.Aliases = input.ExpressionAttributeNames
 	queryInput.Limit = 1
-	queryInput.ConditionExpression = input.ConditionExpression
 	queryInput.ScanIndexForward = true
 
 	newIndex := index{
@@ -655,6 +654,18 @@ func TestSearchData(t *testing.T) {
 	c.Nil(lastItem)
 
 	newIndex.Clear()
+
+	// A Scan filter that matches nothing returns no items.
+	result, _, err = searchData(newTable, QueryInput{
+		Scan:             true,
+		FilterExpression: "#n = :n",
+		Aliases:          map[string]string{"#n": "name"},
+		ExpressionAttributeValues: map[string]*types.Item{
+			":n": {S: new("Charmander")},
+		},
+	})
+	c.NoError(err)
+	c.Empty(result)
 }
 
 func TestPut_duplicateSetValidationException(t *testing.T) {

@@ -1060,6 +1060,9 @@ func ubcRequests() []ubcRequest {
 		{"RangeAndSyntax", "SET l[2147483648] = :v, =", nil, ekItem{":v": vOK}},
 		{"UndeclaredNameAndUndefinedValue", "SET #un = :uv", nil, nil},
 		{"Blank", "   ", nil, nil},
+		{"WrongArity", "SET n = if_not_exists(n)", nil, nil},
+		{"WrongArityUndeclaredName", "SET #un = if_not_exists(n)", nil, nil},
+		{"WrongArityUndefinedValue", "SET n = if_not_exists(:uv)", nil, nil},
 	}
 	conditions := []ubcProblem{
 		{"Valid", "n = :c", nil, ekItem{":c": vOK}},

@@ -24,6 +24,7 @@ func TestValidateExpressionsInOrder(t *testing.T) {
 		value    = "Invalid UpdateExpression: An expression attribute value used in expression is not defined; attribute value: :uv"
 		name     = "Invalid UpdateExpression: An expression attribute name used in the document path is not defined; attribute name: #un"
 		indexErr = `Invalid UpdateExpression: Syntax error; token: ":i", near: "[:i]"`
+		arity    = "Invalid UpdateExpression: Incorrect number of operands for operator or function; operator or function: if_not_exists, number of operands: 1"
 		condErr  = `Invalid ConditionExpression: Syntax error; token: ":i", near: "[:i]"`
 	)
 
@@ -40,6 +41,10 @@ func TestValidateExpressionsInOrder(t *testing.T) {
 		"update syntax before its own name":      {[]LabeledExpression{update("SET #un = :v, ="), condition("a = :v")}, ""},
 		"condition syntax after a valid update":  {[]LabeledExpression{update("SET a = :v"), condition("l[:i] = :v")}, condErr},
 		"condition range after a valid update":   {[]LabeledExpression{update("SET a = :v"), condition("l[2147483648] = :v")}, "Invalid ConditionExpression: List index is not within the allowable range; index: [2147483648]"},
+		"arity after update name":                {[]LabeledExpression{update("SET #un = if_not_exists(n)")}, name},
+		"arity after update value":               {[]LabeledExpression{update("SET a = if_not_exists(:uv)")}, value},
+		"arity before condition syntax":          {[]LabeledExpression{update("SET n = if_not_exists(n)"), condition("l[:i] = :v")}, arity},
+		"arity before condition name":            {[]LabeledExpression{update("SET n = if_not_exists(n)"), condition("attribute_exists(#cn)")}, arity},
 		"nothing wrong":                          {[]LabeledExpression{update("SET a = :v"), condition("a = :v")}, "-"},
 		"generic update syntax before condition": {[]LabeledExpression{update("SET"), condition("a = :uv")}, "SET expression must have at least one action"},
 	}

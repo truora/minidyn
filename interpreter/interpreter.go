@@ -274,6 +274,25 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 		if err := validateDeclaredValues(e.Label, valueNames, values); err != nil {
 			return err
 		}
+
+		if err := validateUpdateOperandCounts(e); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateUpdateOperandCounts reports a built-in function of an update expression called with the
+// wrong number of operands. DynamoDB Local looks for it after the undeclared names and undefined
+// values of that expression, and before the condition.
+func validateUpdateOperandCounts(e LabeledExpression) error {
+	if e.Label != "UpdateExpression" || e.SkipSyntax || strings.TrimSpace(e.Expression) == "" {
+		return nil
+	}
+
+	if pu := parseUpdate(e.Expression); pu.operandErr != nil {
+		return &operandCountError{expressionType: e.Label, cause: pu.operandErr}
 	}
 
 	return nil

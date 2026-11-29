@@ -1,0 +1,401 @@
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+)
+
+// The "page until empty" operation of the differential fuzzer: a Query or Scan with a small
+// Limit, resumed with each page's LastEvaluatedKey until there is none. The single-call Query
+// operation can't combine Limit with a range condition (#153, see Query in fuzz_gen_test.go),
+// so paging that ends on a range bound is covered here, on the table, the local index and the
+// global index, in both directions.
+//
+// A walk is compared as a whole (fuzzWalk.compare). For each engine, the pages must obey
+// Limit, the walk must end, and the union of the pages must equal the unpaged result. Across
+// engines the unpaged results and the unions must be equal, and, where the order is defined
+// (a table Query), so must every page. Where it is not (a Scan, or an index whose entries
+// share a sort key), only the sets of items are compared: the pages can legitimately differ.
+
+const (
+	// fuzzMaxPages bounds a walk: a LastEvaluatedKey that never runs out is a failure.
+	fuzzMaxPages = 200
+)
+
+// fuzzWalk describes what a paging operation reads, for its comparison.
+type fuzzWalk struct {
+	limit int
+	// ordered: items come in a defined order, so pages compare one to one (a table Query).
+	ordered bool
+	// tieAttr is the index range key of an index Query: items sharing its value have no
+	// defined order. Empty otherwise.
+	tieAttr string
+	// scan: the order is unspecified, so items are compared as a set.
+	scan bool
+	// rangeCond: the key condition has a sort key condition (#153 applies).
+	rangeCond bool
+}
+
+// pagedRead returns a "page until empty" operation: a Query of the table, the local index or
+// the global index (each with a random sort key condition), or a Scan of one of them (with a
+// random filter), with Limit 1..3 and a random direction.
+func (g *fuzzGen) pagedRead() fuzzOp {
+	e := newFuzzExpr()
+	limit := int32(1 + g.rng.IntN(3)) //nolint:gosec // 1..3
+	walk := fuzzWalk{limit: int(limit)}
+
+	var filter *string
+
+	if g.chance(0.3) {
+		filter = aws.String(g.condition(e))
+	}
+
+	index := pick(g, "", "", fuzzGSI, fuzzLSI)
+
+	if g.chance(0.35) {
+		return g.pagedScan(e, walk, index, filter, limit)
+	}
+
+	forward := g.chance(0.5)
+	in := &dynamodb.QueryInput{
+		TableName:        aws.String(fuzzTable),
+		ScanIndexForward: aws.Bool(forward),
+		FilterExpression: filter,
+	}
+
+	switch index {
+	case fuzzGSI:
+		in.IndexName = aws.String(fuzzGSI)
+		cond := g.skCondition(e, g.schema.idxRange, g.schema.idxRangeType)
+		in.KeyConditionExpression = aws.String(e.name("g") + " = " + e.val(fzS(pick(g, "g1", "g2"))) + cond)
+		walk.tieAttr, walk.rangeCond = g.schema.idxRange, cond != ""
+	case fuzzLSI:
+		in.IndexName = aws.String(fuzzLSI)
+		cond := g.skCondition(e, fuzzLSIRange, dynamodbtypes.ScalarAttributeTypeS)
+		in.KeyConditionExpression = aws.String(e.name("pk") + " = " + e.val(g.pk()) + cond)
+		walk.tieAttr, walk.rangeCond = fuzzLSIRange, cond != ""
+	default:
+		cond := g.skCondition(e, "sk", g.schema.skType)
+		in.KeyConditionExpression = aws.String(e.name("pk") + " = " + e.val(g.pk()) + cond)
+		walk.ordered, walk.rangeCond = true, cond != ""
+	}
+
+	in.ExpressionAttributeNames = e.namesOrNil()
+	in.ExpressionAttributeValues = e.valuesOrNil()
+
+	run := func(ctx context.Context, c *dynamodb.Client) {
+		unpaged := *in
+		_, err := c.Query(ctx, &unpaged)
+		if err != nil {
+			return
+		}
+
+		paged := *in
+		paged.Limit = aws.Int32(limit)
+
+		for range fuzzMaxPages {
+			out, err := c.Query(ctx, &paged)
+			if err != nil || len(out.LastEvaluatedKey) == 0 {
+				return
+			}
+
+			paged.ExclusiveStartKey = out.LastEvaluatedKey
+		}
+	}
+
+	return fuzzOp{name: "PagedQuery", run: run, compare: walk.compare}
+}
+
+func (g *fuzzGen) pagedScan(e *fuzzExpr, walk fuzzWalk, index string, filter *string, limit int32) fuzzOp {
+	in := &dynamodb.ScanInput{TableName: aws.String(fuzzTable), FilterExpression: filter}
+
+	if index != "" {
+		in.IndexName = aws.String(index)
+	}
+
+	in.ExpressionAttributeNames = e.namesOrNil()
+	in.ExpressionAttributeValues = e.valuesOrNil()
+	walk.scan = true
+
+	run := func(ctx context.Context, c *dynamodb.Client) {
+		unpaged := *in
+		_, err := c.Scan(ctx, &unpaged)
+		if err != nil {
+			return
+		}
+
+		paged := *in
+		paged.Limit = aws.Int32(limit)
+
+		for range fuzzMaxPages {
+			out, err := c.Scan(ctx, &paged)
+			if err != nil || len(out.LastEvaluatedKey) == 0 {
+				return
+			}
+
+			paged.ExclusiveStartKey = out.LastEvaluatedKey
+		}
+	}
+
+	return fuzzOp{name: "PagedScan", run: run, compare: walk.compare}
+}
+
+// compare checks the calls of one walk on each engine: the first is the unpaged read, the rest
+// are the pages. It returns a description of the first difference, or "".
+func (w fuzzWalk) compare(minidyn, local []traceEntry) string {
+	// An error ends the walk. Both engines must fail the same way, at the same call.
+	if failed(minidyn) || failed(local) {
+		return diffComparable(minidyn, local)
+	}
+
+	var problems []string
+
+	unpaged := map[string][]any{}
+	pages := map[string][][]any{}
+
+	for name, calls := range map[string][]traceEntry{"minidyn": minidyn, "dynamodb-local": local} {
+		un, ps, err := w.split(calls)
+		if err != "" {
+			problems = append(problems, name+": "+err)
+
+			continue
+		}
+
+		unpaged[name], pages[name] = un, ps
+	}
+
+	if len(problems) > 0 {
+		return strings.Join(problems, "\n")
+	}
+
+	// The union of the pages is the unpaged result, whatever the page boundaries.
+	for _, name := range []string{"minidyn", "dynamodb-local"} {
+		d := cmp.Diff(w.canon(unpaged[name]), w.canon(flatten(pages[name])), cmpopts.EquateEmpty())
+		if d == "" {
+			continue
+		}
+
+		if name == "dynamodb-local" && w.localLostTiedItems(unpaged[name], pages[name]) {
+			continue
+		}
+
+		return fmt.Sprintf("%s: the union of the pages differs from the unpaged result (-unpaged +pages):\n%s", name, d)
+	}
+
+	if d := cmp.Diff(w.canon(unpaged["minidyn"]), w.canon(unpaged["dynamodb-local"]), cmpopts.EquateEmpty()); d != "" {
+		return "the unpaged results differ (-minidyn +dynamodb-local):\n" + d
+	}
+
+	if !w.ordered {
+		return ""
+	}
+
+	return w.comparePages(minidyn, local)
+}
+
+// failed reports whether any call of a walk was an error.
+func failed(calls []traceEntry) bool {
+	for _, c := range calls {
+		if c.Status != http.StatusOK {
+			return true
+		}
+	}
+
+	return false
+}
+
+func diffComparable(minidyn, local []traceEntry) string {
+	if len(minidyn) != len(local) {
+		return fmt.Sprintf("a call failed: minidyn made %d calls, dynamodb-local %d\nminidyn:        %s\ndynamodb-local: %s",
+			len(minidyn), len(local), lastCall(minidyn), lastCall(local))
+	}
+
+	for i := range minidyn {
+		if d := cmp.Diff(fuzzComparable(minidyn[i], false), fuzzComparable(local[i], false)); d != "" {
+			return fmt.Sprintf("call %d of the walk differs:\n%s\nminidyn:        %s\ndynamodb-local: %s",
+				i, d, lastCall(minidyn[i:i+1]), lastCall(local[i:i+1]))
+		}
+	}
+
+	return ""
+}
+
+func lastCall(calls []traceEntry) string {
+	if len(calls) == 0 {
+		return "(none)"
+	}
+
+	c := calls[len(calls)-1]
+
+	return fmt.Sprintf("%d %s", c.Status, fuzzJSON(c.Response))
+}
+
+// split separates the unpaged items from the pages' items and checks what must hold on one
+// engine: Limit is obeyed and the walk ends. err is "" when it does.
+func (w fuzzWalk) split(calls []traceEntry) (unpaged []any, pages [][]any, err string) {
+	unpaged = itemsOf(calls[0])
+
+	for i, c := range calls[1:] {
+		items := itemsOf(c)
+		if len(items) > w.limit {
+			return nil, nil, fmt.Sprintf("page %d has %d items, above Limit %d", i, len(items), w.limit)
+		}
+
+		pages = append(pages, items)
+	}
+
+	if len(pages) == 0 {
+		return nil, nil, "no page was read"
+	}
+
+	if lastKeyOf(calls[len(calls)-1]) != nil {
+		return nil, nil, fmt.Sprintf("the walk did not end after %d pages: the last one still has a LastEvaluatedKey",
+			len(pages))
+	}
+
+	return unpaged, pages, ""
+}
+
+func respOf(e traceEntry) map[string]any {
+	r, _ := e.Response.(map[string]any)
+
+	return r
+}
+
+func itemsOf(e traceEntry) []any {
+	items, _ := respOf(e)["Items"].([]any)
+
+	return items
+}
+
+func lastKeyOf(e traceEntry) any { return respOf(e)["LastEvaluatedKey"] }
+
+func flatten(pages [][]any) []any {
+	var out []any
+
+	for _, p := range pages {
+		out = append(out, p...)
+	}
+
+	return out
+}
+
+// canon puts items in the order the walk guarantees: as returned for a table Query, sorted
+// within runs of equal index keys for an index Query, fully sorted for a Scan.
+func (w fuzzWalk) canon(items []any) []any {
+	switch {
+	case w.scan:
+		out, _ := sortedByJSON(items).([]any)
+
+		return out
+	case w.tieAttr != "":
+		return sortTies(items, w.tieAttr)
+	default:
+		return items
+	}
+}
+
+// comparePages compares the pages of a table Query one to one. The only difference allowed is
+// the documented one at the end of the sort key range (#153, e2e/README.md "Intentional
+// divergences"): a full last page ends on the inclusive bound, where DynamoDB Local returns
+// no LastEvaluatedKey and minidyn does, followed by one more page without items or key. In
+// that case minidyn's last page is compared without its key and the extra page is dropped;
+// the extra page must be empty and end the walk, so nothing else can hide in it.
+func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
+	m, l := minidyn[1:], local[1:]
+
+	if w.rangeCond && len(m) == len(l)+1 && len(l) > 0 {
+		extra, full := m[len(m)-1], m[len(m)-2]
+
+		if len(itemsOf(extra)) == 0 && lastKeyOf(extra) == nil &&
+			lastKeyOf(full) != nil && lastKeyOf(l[len(l)-1]) == nil {
+			m = append([]traceEntry(nil), m[:len(m)-1]...)
+			stripped := respOf(full)
+			stripped = maps.Clone(stripped)
+			delete(stripped, "LastEvaluatedKey")
+			m[len(m)-1] = traceEntry{Op: full.Op, Status: full.Status, Response: stripped}
+		}
+	}
+
+	if len(m) != len(l) {
+		return fmt.Sprintf("minidyn made %d pages, dynamodb-local %d\nminidyn:        %s\ndynamodb-local: %s",
+			len(m), len(l), lastCall(m), lastCall(l))
+	}
+
+	for i := range m {
+		if d := cmp.Diff(fuzzComparable(m[i], false), fuzzComparable(l[i], false)); d != "" {
+			return fmt.Sprintf("page %d differs (-minidyn +dynamodb-local):\n%s\nminidyn:        %s\ndynamodb-local: %s",
+				i, d, lastCall(m[i:i+1]), lastCall(l[i:i+1]))
+		}
+	}
+
+	return ""
+}
+
+// localLostTiedItems reports whether Local's walk of an index ended early in the way e2e/README.md
+// describes under #153: a full last page ends on the inclusive end of the sort key range, Local
+// returns no LastEvaluatedKey, and items that share that index key with the last item, and
+// follow it, were never read. Only that exact loss is accepted: every item Local returned must
+// be in the unpaged result, and every missing one must share the index range key of Local's
+// last item. minidyn is held to the strict check, as its key makes the walk continue.
+func (w fuzzWalk) localLostTiedItems(unpaged []any, pages [][]any) bool {
+	if w.tieAttr == "" || !w.rangeCond || len(pages) == 0 {
+		return false
+	}
+
+	last := pages[len(pages)-1]
+	if len(last) != w.limit {
+		return false
+	}
+
+	tied := attrOf(last[len(last)-1], w.tieAttr)
+
+	// Items the walk returned, by identity: all of them must be in the unpaged result.
+	remaining := map[string]int{}
+
+	for _, it := range unpaged {
+		remaining[itemKey(it)]++
+	}
+
+	for _, it := range flatten(pages) {
+		if remaining[itemKey(it)] == 0 {
+			return false
+		}
+
+		remaining[itemKey(it)]--
+	}
+
+	lost := 0
+
+	for _, it := range unpaged {
+		if remaining[itemKey(it)] == 0 {
+			continue
+		}
+
+		remaining[itemKey(it)]--
+		lost++
+
+		if !cmp.Equal(attrOf(it, w.tieAttr), tied) {
+			return false
+		}
+	}
+
+	return lost > 0
+}
+
+// itemKey is the identity of an item: its canonical JSON (map keys are marshaled sorted).
+func itemKey(item any) string {
+	b, _ := json.Marshal(item)
+
+	return string(b)
+}

@@ -99,23 +99,42 @@ func runFuzzSeed(t *testing.T, seed uint64, ops int, known bool) {
 
 	for i := range ops {
 		op := gen.next()
+		beforeM, beforeL := len(recM.snapshot()), len(recL.snapshot())
+
 		op.run(ctx, clientM)
 		op.run(ctx, clientL)
 
-		// Every op is exactly one HTTP call (no retries). Anything else, e.g. a transport error
-		// that records nothing, must not be compared as the previous op's response.
-		callsM, callsL := recM.snapshot(), recL.snapshot()
-		if len(callsM) != i+1 || len(callsL) != i+1 {
-			t.Fatalf("seed %d op #%d %s: expected %d recorded HTTP exchanges, got minidyn %d, dynamodb-local %d",
-				seed, i, op.name, i+1, len(callsM), len(callsL))
+		allM, allL := recM.snapshot(), recL.snapshot()
+		callsM, callsL := allM[beforeM:], allL[beforeL:]
+
+		if op.compare != nil {
+			// A walk makes as many calls as it needs, and the engines may differ in how many
+			// (#153): the operation's own comparison handles that.
+			if len(callsM) == 0 || len(callsL) == 0 {
+				t.Fatalf("seed %d op #%d %s: no HTTP exchange recorded (minidyn %d, dynamodb-local %d)",
+					seed, i, op.name, len(callsM), len(callsL))
+			}
+
+			if d := op.compare(fuzzNormalizeAll(callsM), fuzzNormalizeAll(callsL)); d != "" {
+				t.Fatalf("%s", fuzzReport(seed, known, fmt.Sprintf("op #%d %s", i, op.name), allL, d))
+			}
+
+			continue
 		}
 
-		m, l := fuzzNormalize(callsM[len(callsM)-1]), fuzzNormalize(callsL[len(callsL)-1])
+		// Every other op is exactly one HTTP call (no retries). Anything else, e.g. a transport
+		// error that records nothing, must not be compared as the previous op's response.
+		if len(callsM) != 1 || len(callsL) != 1 {
+			t.Fatalf("seed %d op #%d %s: expected 1 recorded HTTP exchange, got minidyn %d, dynamodb-local %d",
+				seed, i, op.name, len(callsM), len(callsL))
+		}
+
+		m, l := fuzzNormalize(callsM[0]), fuzzNormalize(callsL[0])
 
 		if d := cmp.Diff(fuzzComparable(m, known), fuzzComparable(l, known)); d != "" {
 			d += fmt.Sprintf("\nminidyn:        %d %s\ndynamodb-local: %d %s",
 				m.Status, fuzzJSON(m.Response), l.Status, fuzzJSON(l.Response))
-			t.Fatalf("%s", fuzzReport(seed, known, fmt.Sprintf("op #%d %s", i, op.name), callsL, d))
+			t.Fatalf("%s", fuzzReport(seed, known, fmt.Sprintf("op #%d %s", i, op.name), allL, d))
 		}
 	}
 
@@ -168,7 +187,9 @@ func fuzzNormalize(e traceEntry) traceEntry {
 		// A GSI query reads one g partition in sk order, but items with the same sk (and
 		// different pk) have no defined order: sort only within those runs, so the sk order
 		// and ScanIndexForward are still checked. (Scan items are already fully sorted.)
-		if _, onIndex := req["IndexName"]; onIndex && e.Op == "Query" {
+		// The local index (fuzzLSI) has its own range key, whose ties the paging walk
+		// handles itself (fuzz_paging_test.go).
+		if idx, _ := req["IndexName"].(string); idx == fuzzGSI && e.Op == "Query" {
 			if items, ok := resp["Items"].([]any); ok {
 				resp["Items"] = sortTies(items, fuzzIndexRange(items))
 			}

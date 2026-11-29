@@ -24,6 +24,10 @@ import (
 const (
 	fuzzTable = "fuzz"
 	fuzzGSI   = "by-g"
+	// fuzzLSI is a local index on pk / fuzzLSIRange (S), used by the paging operation
+	// (fuzz_paging_test.go).
+	fuzzLSI      = "by-l"
+	fuzzLSIRange = "lr"
 )
 
 // fuzzOp is one generated API call; run executes it against a client (errors are captured by
@@ -31,6 +35,10 @@ const (
 type fuzzOp struct {
 	name string
 	run  func(ctx context.Context, client *dynamodb.Client)
+	// compare is set by operations that make several calls (a paging walk, fuzz_paging_test.go).
+	// It gets the calls each engine made and returns a description of the first difference,
+	// or "". Single-call operations leave it nil: their one response is compared directly.
+	compare func(minidyn, local []traceEntry) string
 }
 
 // fuzzGen generates operations. With known=false it stays away from areas with an open
@@ -80,7 +88,8 @@ func fuzzSchemaFor(seed uint64) fuzzSchema {
 }
 
 func (s fuzzSchema) String() string {
-	return fmt.Sprintf("pk S, sk %s, GSI %q on g S / %s %s", s.skType, fuzzGSI, s.idxRange, s.idxRangeType)
+	return fmt.Sprintf("pk S, sk %s, GSI %q on g S / %s %s, LSI %q on pk / %s S",
+		s.skType, fuzzGSI, s.idxRange, s.idxRangeType, fuzzLSI, fuzzLSIRange)
 }
 
 func newFuzzGen(seed uint64, known bool) *fuzzGen {
@@ -250,6 +259,10 @@ func (g *fuzzGen) item() map[string]dynamodbtypes.AttributeValue {
 		it[g.schema.idxRange] = g.typedKey(g.schema.idxRangeType)
 	}
 
+	if g.chance(0.7) {
+		it[fuzzLSIRange] = g.sk()
+	}
+
 	return it
 }
 
@@ -351,7 +364,7 @@ func (g *fuzzGen) atom(e *fuzzExpr, fns bool) string {
 
 // next returns a random operation.
 func (g *fuzzGen) next() fuzzOp {
-	switch g.rng.IntN(10) {
+	switch g.rng.IntN(12) {
 	case 0, 1, 2:
 		return g.putItem()
 	case 3, 4:
@@ -362,8 +375,10 @@ func (g *fuzzGen) next() fuzzOp {
 		return g.getItem()
 	case 7, 8:
 		return g.query()
-	default:
+	case 9:
 		return g.scan()
+	default:
+		return g.pagedRead()
 	}
 }
 
@@ -384,7 +399,7 @@ func (g *fuzzGen) putItem() fuzzOp {
 		in.ReturnValues = dynamodbtypes.ReturnValueAllOld
 	}
 
-	return fuzzOp{"PutItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.PutItem(ctx, in) }}
+	return fuzzOp{"PutItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.PutItem(ctx, in) }, nil}
 }
 
 // updateAction returns one update action, its clause keyword (SET, ADD, DELETE, REMOVE) and
@@ -396,7 +411,20 @@ func (g *fuzzGen) updateAction(e *fuzzExpr) (kw, action, path string) {
 	return kw, action, strings.TrimSuffix(path, "[0]")
 }
 
+// lsiUpdateAction moves the item inside the local index, or drops it from it.
+func (g *fuzzGen) lsiUpdateAction(e *fuzzExpr) (string, string) {
+	if g.chance(0.7) {
+		return "SET", e.name(fuzzLSIRange) + " = " + e.val(g.sk())
+	}
+
+	return "REMOVE", e.name(fuzzLSIRange)
+}
+
 func (g *fuzzGen) rawUpdateAction(e *fuzzExpr) (string, string) {
+	if g.chance(0.08) {
+		return g.lsiUpdateAction(e)
+	}
+
 	if r := g.schema.idxRange; r != "sk" && g.chance(0.15) {
 		// Move the item inside the index, or drop it from it.
 		if g.chance(0.7) {
@@ -511,7 +539,7 @@ func (g *fuzzGen) updateItem() fuzzOp {
 	in.ExpressionAttributeNames = e.namesOrNil()
 	in.ExpressionAttributeValues = e.valuesOrNil()
 
-	return fuzzOp{"UpdateItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.UpdateItem(ctx, in) }}
+	return fuzzOp{"UpdateItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.UpdateItem(ctx, in) }, nil}
 }
 
 // forget drops a key from g.stored, whatever the spelling of its N or S range key.
@@ -536,7 +564,7 @@ func (g *fuzzGen) deleteItem() fuzzOp {
 		in.ExpressionAttributeValues = e.valuesOrNil()
 	}
 
-	return fuzzOp{"DeleteItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.DeleteItem(ctx, in) }}
+	return fuzzOp{"DeleteItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.DeleteItem(ctx, in) }, nil}
 }
 
 func (g *fuzzGen) projection(e *fuzzExpr) *string {
@@ -574,7 +602,7 @@ func (g *fuzzGen) getItem() fuzzOp {
 	}
 	in.ExpressionAttributeNames = e.namesOrNil()
 
-	return fuzzOp{"GetItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.GetItem(ctx, in) }}
+	return fuzzOp{"GetItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.GetItem(ctx, in) }, nil}
 }
 
 // skCondition returns an optional range key condition on attr, of key type typ.
@@ -678,7 +706,10 @@ func (g *fuzzGen) query() fuzzOp {
 	if !g.known && in.Limit != nil && strings.Contains(*in.KeyConditionExpression, " AND ") {
 		// #153 (intentional divergence, see e2e/README.md): minidyn returns a
 		// LastEvaluatedKey when a full page ends exactly at the end of the sort key
-		// range, as DynamoDB documents; DynamoDB Local omits it.
+		// range, as DynamoDB documents; DynamoDB Local omits it. This operation compares
+		// one page, so it can't tell that apart from a real difference. The paging
+		// operation (pagedRead, fuzz_paging_test.go) does cover Limit with a range
+		// condition, by comparing whole walks instead of single pages.
 		in.KeyConditionExpression = aws.String(strings.SplitN(*in.KeyConditionExpression, " AND ", 2)[0])
 	}
 
@@ -686,7 +717,7 @@ func (g *fuzzGen) query() fuzzOp {
 	in.ExpressionAttributeNames = e.namesOrNil()
 	in.ExpressionAttributeValues = e.valuesOrNil()
 
-	return fuzzOp{"Query", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.Query(ctx, in) }}
+	return fuzzOp{"Query", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.Query(ctx, in) }, nil}
 }
 
 // exclusiveStartKey sometimes resumes a table query after a key, which need not belong to an
@@ -735,7 +766,7 @@ func (g *fuzzGen) scan() fuzzOp {
 	in.ExpressionAttributeNames = e.namesOrNil()
 	in.ExpressionAttributeValues = e.valuesOrNil()
 
-	return fuzzOp{"Scan", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.Scan(ctx, in) }}
+	return fuzzOp{"Scan", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.Scan(ctx, in) }, nil}
 }
 
 // readOptions sets an optional filter and an optional limit.
@@ -762,6 +793,7 @@ func fuzzCreateTableFor(ctx context.Context, client *dynamodb.Client, schema fuz
 		{AttributeName: aws.String("pk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
 		{AttributeName: aws.String("sk"), AttributeType: schema.skType},
 		{AttributeName: aws.String("g"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+		{AttributeName: aws.String(fuzzLSIRange), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
 	}
 
 	if schema.idxRange != "sk" {
@@ -782,6 +814,14 @@ func fuzzCreateTableFor(ctx context.Context, client *dynamodb.Client, schema fuz
 			KeySchema: []dynamodbtypes.KeySchemaElement{
 				{AttributeName: aws.String("g"), KeyType: dynamodbtypes.KeyTypeHash},
 				{AttributeName: aws.String(schema.idxRange), KeyType: dynamodbtypes.KeyTypeRange},
+			},
+			Projection: &dynamodbtypes.Projection{ProjectionType: dynamodbtypes.ProjectionTypeAll},
+		}},
+		LocalSecondaryIndexes: []dynamodbtypes.LocalSecondaryIndex{{
+			IndexName: aws.String(fuzzLSI),
+			KeySchema: []dynamodbtypes.KeySchemaElement{
+				{AttributeName: aws.String("pk"), KeyType: dynamodbtypes.KeyTypeHash},
+				{AttributeName: aws.String(fuzzLSIRange), KeyType: dynamodbtypes.KeyTypeRange},
 			},
 			Projection: &dynamodbtypes.Projection{ProjectionType: dynamodbtypes.ProjectionTypeAll},
 		}},

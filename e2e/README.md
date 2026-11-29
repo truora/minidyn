@@ -58,8 +58,9 @@ engine's behavior separately:
   global secondary index whose range key is the table's sort key, Local
   omitted the key while items sharing that sort key were still unread, so a
   caller paging until `LastEvaluatedKey` is empty would miss them. The cost is one extra, empty page when a range ends
-  exactly at a page boundary. The default fuzz mode avoids the case (see
-  `fuzz_gen_test.go`).
+  exactly at a page boundary. The single-call fuzz Query avoids the case (see
+  `fuzz_gen_test.go`); the fuzzer's paging walk (`fuzz_paging_test.go`) covers it
+  by comparing whole walks, allowing only this difference.
   The same key is rejected by Local when used as an `ExclusiveStartKey` on a
   table (`TestE2E_StartKeyValidation/TableRangePredicateAtBound`), but Local
   never hands it out. minidyn accepts it and returns an empty page, so a paging
@@ -289,6 +290,16 @@ each other. `Query` uses them in `<`, `<=`, `>`, `>=`, `=`, `BETWEEN` and
 `begins_with` (S and B) conditions, in both directions, with `Limit` and
 `ExclusiveStartKey`. It fails at the first response or final table state
 that differs, printing the seed, the requests so far and a reproduce command.
+
+A "page until empty" operation (`fuzz_paging_test.go`) walks a `Query` of the
+table, a local index or the GSI, or a `Scan` of any of them, with `Limit` 1 to 3
+and a random sort key condition or filter, passing each `LastEvaluatedKey` back
+until there is none. For each engine the pages must obey `Limit`, the walk must
+end and the union of the pages must equal the unpaged result; across engines the
+unions must match, and so must every page where the order is defined (a table
+`Query`). The only page difference accepted is #153 (see "Intentional
+divergences"): a full last page that ends on the range bound, with a key in
+minidyn and none in Local, followed by one empty page in minidyn.
 
 ```bash
 go run ./tools/run-e2e TestE2E_Fuzz                       # default: 8 seeds x 40 ops

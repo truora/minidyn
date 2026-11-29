@@ -1144,6 +1144,10 @@ func (r ubcRequest) answers(ctx context.Context, cl *dynamodb.Client) string {
 		}}},
 	})
 
+	// The "Invalid UpdateExpression:" / "Invalid ConditionExpression:" label cannot be compared
+	// until #188 adds labels to minidyn's syntax errors: DynamoDB Local always labels them, so a
+	// syntax error is collapsed to the bare "Syntax error" and the pair does not prove which
+	// expression was reported.
 	generic := strings.Contains(r.u.name, "Syntax") || strings.Contains(r.c.name, "Syntax")
 	answer := func(err error) string {
 		s := fuzzErrString(err)
@@ -1173,4 +1177,84 @@ func TestE2E_ValidationOrder_UpdateBeforeCondition(t *testing.T) {
 
 		return out.String()
 	}))
+}
+
+// An undeclared #name or an undefined :value is reported before an unused name or value on every
+// operation that takes expressions, not only on UpdateItem (#296): a projection of GetItem and
+// BatchGetItem (names only, they take no values), the condition of PutItem and DeleteItem.
+func TestE2E_ValidationOrder_UndeclaredBeforeUnusedAllOperations(t *testing.T) {
+	okKey := ekItem{"pk": ekS("a"), "sk": ekS("1")}
+	unusedName := map[string]string{"#unused": "z"}
+	unusedValue := ekItem{":unused": ekS("x")}
+
+	type problem struct {
+		name   string
+		expr   string
+		names  map[string]string
+		values ekItem
+	}
+
+	// Each problem has one undeclared name or undefined value and one unused name or value.
+	projections := []problem{
+		{"UndeclaredAndUnusedName", "#x", unusedName, nil},
+		{"UndeclaredInPathAndUnusedName", "g.#x", unusedName, nil},
+		{"UnusedNameOnly", "g", unusedName, nil},
+	}
+	conditions := []problem{
+		{"UndeclaredAndUnusedName", "attribute_exists(#cn)", unusedName, nil},
+		{"UndeclaredAndUnusedValue", "attribute_exists(#cn)", nil, unusedValue},
+		{"UndefinedAndUnusedValue", "n = :cu", nil, unusedValue},
+		{"UndefinedAndUnusedName", "n = :cu", unusedName, nil},
+		{"UndeclaredUndefinedAndUnusedBoth", "attribute_exists(#cn) AND n = :cu", unusedName, unusedValue},
+		{"UnusedValueOnly", "attribute_exists(pk)", nil, unusedValue},
+		{"UnusedNameOnly", "attribute_exists(pk)", unusedName, nil},
+	}
+
+	run := func(ctx context.Context, cl *dynamodb.Client) string {
+		var out strings.Builder
+
+		line := func(op, name string, err error) {
+			fmt.Fprintf(&out, "%s/%s: %s\n", op, name, fuzzErrString(err))
+		}
+
+		for _, p := range projections {
+			_, err := cl.GetItem(ctx, &dynamodb.GetItemInput{
+				TableName: aws.String(emptyKeyTable), Key: okKey,
+				ProjectionExpression: aws.String(p.expr), ExpressionAttributeNames: p.names,
+			})
+			line("GetItem", p.name, err)
+
+			_, err = cl.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]dynamodbtypes.KeysAndAttributes{
+				emptyKeyTable: {Keys: []ekItem{okKey}, ProjectionExpression: aws.String(p.expr), ExpressionAttributeNames: p.names},
+			}})
+			line("BatchGetItem", p.name, err)
+		}
+
+		for _, p := range conditions {
+			_, err := cl.PutItem(ctx, &dynamodb.PutItemInput{
+				TableName: aws.String(emptyKeyTable), Item: okKey,
+				ConditionExpression: aws.String(p.expr), ExpressionAttributeNames: p.names, ExpressionAttributeValues: p.values,
+			})
+			line("PutItem", p.name, err)
+
+			_, err = cl.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+				TableName: aws.String(emptyKeyTable), Key: okKey,
+				ConditionExpression: aws.String(p.expr), ExpressionAttributeNames: p.names, ExpressionAttributeValues: p.values,
+			})
+			line("DeleteItem", p.name, err)
+		}
+
+		return out.String()
+	}
+
+	RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+		t.Helper()
+
+		answers := voRun(run)(t, client)
+		if os.Getenv("MINIDYN_E2E_DUMP") != "" {
+			t.Logf("answers:\n%s", answers)
+		}
+
+		return answers
+	})
 }

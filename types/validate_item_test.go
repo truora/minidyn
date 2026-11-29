@@ -244,7 +244,7 @@ func TestValidateExpressionAttributeValuesReportsInAFixedOrder(t *testing.T) {
 			t.Parallel()
 
 			for range 20 {
-				err := ValidateExpressionAttributeValues(tt.values, tt.first...)
+				err := ValidateExpressionAttributeValues(tt.values, func() []string { return tt.first })
 				require.Error(t, err)
 
 				if tt.want != "" {

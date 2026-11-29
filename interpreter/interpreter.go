@@ -291,13 +291,10 @@ func validateExpressionSyntax(e LabeledExpression) error {
 
 	pu := parseUpdate(e.Expression)
 
-	// An unsupported feature is reported by Update, as before.
-	if len(pu.errs) != 0 && !pu.unsupported {
-		return updateParseError(pu)
-	}
-
+	// An unsupported feature too: it is the update's error, so it comes before the condition's.
+	// (The parser marks none today, so no expression reaches that text.)
 	if len(pu.errs) != 0 {
-		return nil
+		return updateParseError(pu)
 	}
 
 	if pu.indexRange != "" {

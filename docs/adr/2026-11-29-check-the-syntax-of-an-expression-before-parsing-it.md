@@ -1,6 +1,6 @@
 # Check the syntax of an expression with DynamoDB's grammar before parsing it
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

@@ -105,6 +105,20 @@ bound the walk ends at is accepted, where Local rejects it (#153). `Limit` below
 filter and `ConsistentRead` on a global index are still checked at different
 points than Local checks them, whether or not the request has a start key.
 
+**Update 2026-11-29 (#277):** An empty `ExclusiveStartKey` map (`{}`) is now
+rejected too, with `The provided starting key is invalid` on a table, a GSI
+and an LSI, for a Query, a Scan and a parallel Scan alike, so the first item
+of this paragraph no longer holds. Both front ends hand the map to `core` as
+they got it (a nil map is no start key), and `core` decides. No SDK paginator
+sends one, but callers that pass `{}` to mean "no start key" must pass nil
+instead. It needs a release note.
+
+**Update 2026-11-29 (#242):** `Limit` below 1 and a syntax error in the filter are now
+rejected before any item is read, at Local's points, whether or not the request has a start
+key. The start key's values (a number DynamoDB cannot store, a duplicate set member) are
+checked at the start key's own step, after the expressions and the key condition, as Local
+does, no longer ahead of everything.
+
 ## References
 
 - `core/table.go` — `Table.validateStartKey` and `Table.SearchData`

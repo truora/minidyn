@@ -79,8 +79,9 @@ func esValues() []struct {
 	add("list/emptyNSThenBadNumberSet", numValList(numValNS(), numValNS("abc")))
 	add("list/badNumberSetThenEmptyNS", numValList(numValNS("abc"), numValNS()))
 	// The SDK drops a nil list element, so [emptySS, nil] is not sent as such here: it is covered
-	// by TestValidateItemAttributeValue_emptySetOrder in types, and null elements over the wire
-	// belong to #281.
+	// by TestValidateItemAttributeValue_emptySetOrder in types. #281 covers null set members now:
+	// see TestE2E_NullSetElements for the wire and the types unit test
+	// TestValidateItemAttributeValue_nullSetMembers.
 	add("list/emptySSThenNULL", numValList(esSS(), nul))
 	add("list/emptySSThenEmptyNS", numValList(esSS(), numValNS()))
 	add("list/emptyNSThenEmptySS", numValList(numValNS(), esSS()))
@@ -362,8 +363,8 @@ func emptySetBatchGetCases() []struct {
 		{"101stKeyDuplicate", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(append(many(), ok("10"))...)}},
 		{"emptySetKeyThenBadNumberKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty(), bad())}},
 		{"badNumberKeyThenEmptySetKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(bad(), empty())}},
-		{"emptySetAndBadNumberInOneKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(numAV{"pk": fzN("abc"), "sk": esSS()})}},
-		{"emptySetInPkBadNumberInSk", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(numAV{"pk": esSS(), "sk": fzN("abc")})}},
+		// A key with a problem in each attribute is in TestE2E_EmptySetBatchGetKeyWireOrder: Local
+		// answers by the order of the attributes on the wire, which the SDK picks at random.
 		{"emptySetKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty())}},
 	}
 }

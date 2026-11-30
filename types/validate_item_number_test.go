@@ -134,8 +134,8 @@ func TestValidateItemMap_numberDetail(t *testing.T) {
 func TestValidateExpressionAttributeValues(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, ValidateExpressionAttributeValues(nil))
-	require.NoError(t, ValidateExpressionAttributeValues(map[string]*Item{":v": numItem("5")}))
+	require.NoError(t, ValidateExpressionAttributeValues(nil, nil))
+	require.NoError(t, ValidateExpressionAttributeValues(map[string]*Item{":v": numItem("5")}, nil))
 
 	const prefix = "ExpressionAttributeValues contains invalid value: "
 
@@ -155,7 +155,7 @@ func TestValidateExpressionAttributeValues(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := ValidateExpressionAttributeValues(tt.vals)
+			err := ValidateExpressionAttributeValues(tt.vals, nil)
 			require.Error(t, err)
 			require.True(t, strings.HasPrefix(err.Error(), tt.want), err.Error())
 		})
@@ -181,7 +181,7 @@ func TestValidateExpressionAttributeValues(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := ValidateExpressionAttributeValues(tt.vals)
+			err := ValidateExpressionAttributeValues(tt.vals, nil)
 			require.Error(t, err)
 			require.True(t, strings.HasPrefix(err.Error(), tt.want), err.Error())
 			require.Contains(t, err.Error(), " for key :v")
@@ -211,7 +211,7 @@ func TestValidateExpressionAttributeValues_duplicateText(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := ValidateExpressionAttributeValues(map[string]*Item{":v": tt.av})
+			err := ValidateExpressionAttributeValues(map[string]*Item{":v": tt.av}, nil)
 			require.Error(t, err)
 			require.True(t, strings.HasPrefix(err.Error(), tt.want), err.Error())
 		})
@@ -291,7 +291,7 @@ func TestParseNumber(t *testing.T) {
 func TestValidateExpressionAttributeValues_unwraps(t *testing.T) {
 	t.Parallel()
 
-	err := ValidateExpressionAttributeValues(map[string]*Item{":v": numItem("1e126")})
+	err := ValidateExpressionAttributeValues(map[string]*Item{":v": numItem("1e126")}, nil)
 	require.ErrorIs(t, err, ErrNumberOverflow)
 
 	ve, ok := errors.AsType[*ValueError](err)

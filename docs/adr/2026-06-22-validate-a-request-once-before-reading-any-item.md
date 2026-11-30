@@ -60,6 +60,15 @@ ends, before `core`, so the order is not fully DynamoDB's: Gap (#243).
 **Neutral.** The order is a list in `docs/architecture.md` (D3) that changes
 whenever a check is added.
 
+**Update 2026-11-29 (#242):** a Query or Scan no longer has a pre-check in the front
+ends. Its request checks all run in `core` (`Table.validateSearchRequest`), in Local's
+order and before the first item is read: Limit, the index, names and values with no
+expression, the keys of the placeholders, the number values, the filter, the projection
+and the key condition one at a time, the unused names and values, a missing key
+condition, then ConsistentRead on a GSI. The facts above about the front ends calling
+`ValidateSearchIndex` describe `main` before this change. The gap for writes (#243) is
+unchanged.
+
 ## References
 
 - `core/table.go` (`validateSearch*`, `validateWriteExpressions`,

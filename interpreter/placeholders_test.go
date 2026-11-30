@@ -45,17 +45,17 @@ func TestValidateExpressionPlaceholders(t *testing.T) {
 
 	aliases := map[string]string{"#a": "a"}
 	values := map[string]*types.Item{":v": {S: new("y")}}
-	update := LabeledExpression{"UpdateExpression", "SET #a = :v"}
+	update := LabeledExpression{Label: "UpdateExpression", Expression: "SET #a = :v"}
 
 	require.NoError(t, ValidateExpressionPlaceholders(aliases, values, update))
-	require.NoError(t, ValidateExpressionPlaceholders(nil, nil, LabeledExpression{"ConditionExpression", ""}))
+	require.NoError(t, ValidateExpressionPlaceholders(nil, nil, LabeledExpression{Label: "ConditionExpression", Expression: ""}))
 
 	t.Run("an undeclared name wins over an undefined value of an earlier expression", func(t *testing.T) {
 		t.Parallel()
 
 		err := ValidateExpressionPlaceholders(aliases, values,
-			LabeledExpression{"UpdateExpression", "SET #a = :nope"},
-			LabeledExpression{"ConditionExpression", "#b = :v"},
+			LabeledExpression{Label: "UpdateExpression", Expression: "SET #a = :nope"},
+			LabeledExpression{Label: "ConditionExpression", Expression: "#b = :v"},
 		)
 		assertUndeclaredNameError(t, err, "ConditionExpression", "#b")
 	})
@@ -64,8 +64,8 @@ func TestValidateExpressionPlaceholders(t *testing.T) {
 		t.Parallel()
 
 		err := ValidateExpressionPlaceholders(aliases, values,
-			LabeledExpression{"UpdateExpression", "SET #a = :first"},
-			LabeledExpression{"ConditionExpression", "#a = :second"},
+			LabeledExpression{Label: "UpdateExpression", Expression: "SET #a = :first"},
+			LabeledExpression{Label: "ConditionExpression", Expression: "#a = :second"},
 		)
 		assertUndeclaredValueError(t, err, "UpdateExpression", ":first")
 	})
@@ -74,9 +74,9 @@ func TestValidateExpressionPlaceholders(t *testing.T) {
 		t.Parallel()
 
 		require.NoError(t, ValidateExpressionAttributeNamesDeclared(aliases,
-			LabeledExpression{"FilterExpression", "#a = :unchecked"}))
+			LabeledExpression{Label: "FilterExpression", Expression: "#a = :unchecked"}))
 		assertUndeclaredNameError(t,
-			ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{"FilterExpression", "#z = :v"}),
+			ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "FilterExpression", Expression: "#z = :v"}),
 			"FilterExpression", "#z")
 	})
 
@@ -84,9 +84,9 @@ func TestValidateExpressionPlaceholders(t *testing.T) {
 		t.Parallel()
 
 		require.NoError(t, ValidateExpressionAttributeValuesDeclared(values,
-			LabeledExpression{"FilterExpression", "#unchecked = :v"}))
+			LabeledExpression{Label: "FilterExpression", Expression: "#unchecked = :v"}))
 		assertUndeclaredValueError(t,
-			ValidateExpressionAttributeValuesDeclared(values, LabeledExpression{"FilterExpression", "a = :x"}),
+			ValidateExpressionAttributeValuesDeclared(values, LabeledExpression{Label: "FilterExpression", Expression: "a = :x"}),
 			"FilterExpression", ":x")
 	})
 }

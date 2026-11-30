@@ -44,6 +44,11 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 			return false, fmt.Errorf("Invalid KeyConditionExpression: %w; empty expression", ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
 		}
 
+		// Only a whitespace-only condition is present: Local reports it as a syntax error.
+		if input.ExpressionType == ExpressionTypeConditional && input.Expression != "" {
+			return false, fmt.Errorf("Invalid %s: %w", matchExpressionLabel(input.ExpressionType), ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+		}
+
 		return false, fmt.Errorf("%w: empty expression", ErrSyntaxError)
 	}
 
@@ -169,7 +174,7 @@ func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection
 		return nil, &listIndexRangeError{expressionType: "ProjectionExpression", message: pp.indexRange}
 	}
 
-	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{"ProjectionExpression", expr}); err != nil {
+	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "ProjectionExpression", Expression: expr}); err != nil {
 		return nil, err
 	}
 
@@ -192,6 +197,36 @@ func FilterRootAttributes(expr string, aliases map[string]string) []string {
 	}
 
 	return language.RootAttributes(aliases, parsed.conditional.Expression)
+}
+
+// NestedRootAttributes returns the top-level attributes the projection goes into with a map
+// lookup or a list index, once each, in order of first appearance.
+func (c *CheckedProjection) NestedRootAttributes() []string {
+	return language.NestedRootAttributes(c.aliases, c.exprs...)
+}
+
+// FilterNestedRootAttributes returns the top-level attributes a filter (or condition)
+// expression goes into with a map lookup or a list index, once each, in order of first
+// appearance. An expression that does not parse reads none.
+func FilterNestedRootAttributes(expr string, aliases map[string]string) []string {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil {
+		return nil
+	}
+
+	return language.NestedRootAttributes(aliases, parsed.conditional.Expression)
+}
+
+// KeyConditionNestedRootAttributes is FilterNestedRootAttributes for a key condition. It
+// reports ok false when the expression does not parse: DynamoDB reports that syntax error
+// before it looks at the paths.
+func KeyConditionNestedRootAttributes(expr string, aliases map[string]string) ([]string, bool) {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil {
+		return nil, false
+	}
+
+	return language.NestedRootAttributes(aliases, parsed.conditional.Expression), true
 }
 
 // Project evaluates a projection expression and returns a new attribute map containing only the requested paths.
@@ -284,7 +319,7 @@ func (li *Language) Update(input UpdateInput) error {
 		return &listIndexRangeError{expressionType: "UpdateExpression", message: pu.indexRange}
 	}
 
-	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{"UpdateExpression", input.Expression}); err != nil {
+	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "UpdateExpression", Expression: input.Expression}); err != nil {
 		return err
 	}
 

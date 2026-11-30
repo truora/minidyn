@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -258,6 +259,20 @@ func mapDynamoToTypesPutItemInput(input *dynamodb.PutItemInput) *types.PutItemIn
 	}
 }
 
+// mapDynamoToTypesStartKey maps an ExclusiveStartKey. Unlike the other maps, an empty one stays
+// empty: core rejects it as DynamoDB does, and tells it from an absent (nil) one (#277).
+func mapDynamoToTypesStartKey(input map[string]dynamodbtypes.AttributeValue) map[string]*types.Item {
+	if input == nil {
+		return nil
+	}
+
+	if len(input) == 0 {
+		return map[string]*types.Item{}
+	}
+
+	return mapDynamoToTypesMapItem(input)
+}
+
 func mapDynamoToTypesMapItem(input map[string]dynamodbtypes.AttributeValue) map[string]*types.Item {
 	if len(input) == 0 {
 		return nil
@@ -284,6 +299,27 @@ func mapDynamoToTypesSliceItem(input []dynamodbtypes.AttributeValue) []*types.It
 	}
 
 	return output
+}
+
+// emptyForNilMembers gives a nil member of a Binary Set as an empty one, as it goes over the wire,
+// not as the JSON null that validation rejects (#281). The caller's slice stays as it was.
+func emptyForNilMembers(bs [][]byte) [][]byte {
+	cloned := false
+
+	for i, m := range bs {
+		if m != nil {
+			continue
+		}
+
+		if !cloned {
+			bs = slices.Clone(bs)
+			cloned = true
+		}
+
+		bs[i] = []byte{}
+	}
+
+	return bs
 }
 
 func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
@@ -314,7 +350,7 @@ func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
 			bs = [][]byte{}
 		}
 
-		return &types.Item{BS: bs}
+		return &types.Item{BS: emptyForNilMembers(bs)}
 	}
 
 	itemS, ok := item.(*dynamodbtypes.AttributeValueMemberS)
@@ -479,11 +515,12 @@ func mapDynamoToTypesQueryInput(input *dynamodb.QueryInput, indexName string) co
 		Index:                     indexName,
 		ExpressionAttributeValues: mapDynamoToTypesMapItem(input.ExpressionAttributeValues),
 		Aliases:                   input.ExpressionAttributeNames,
-		ExclusiveStartKey:         mapDynamoToTypesMapItem(input.ExclusiveStartKey),
+		ExclusiveStartKey:         mapDynamoToTypesStartKey(input.ExclusiveStartKey),
 	}
 
 	if input.Limit != nil {
 		output.Limit = int64(aws.ToInt32(input.Limit))
+		output.LimitSet = true
 	}
 
 	if input.KeyConditionExpression != nil {

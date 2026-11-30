@@ -671,24 +671,17 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 		return nil, mapKnownError(err)
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if err = table.ValidateSearchIndex(aws.ToString(input.IndexName)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	err = validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.KeyConditionExpression), aws.ToString(input.FilterExpression), aws.ToString(input.ProjectionExpression))
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	indexName := aws.ToString(input.IndexName)
 
 	if input.ScanIndexForward == nil {
 		input.ScanIndexForward = aws.Bool(true)
 	}
 
-	res, err := table.SearchData(mapDynamoToTypesQueryInput(input, indexName))
+	query := mapDynamoToTypesQueryInput(input, indexName)
+	query.TrackRead = mode != capacity.ModeNone
+
+	res, err := table.SearchData(query)
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -710,10 +703,10 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 	}
 
 	if mode != capacity.ModeNone {
-		output.ConsumedCapacity = toSDKConsumed(capacity.ForRead(
+		output.ConsumedCapacity = toSDKConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), indexName, table.IndexKind(indexName),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -739,22 +732,7 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		return nil, mapKnownError(err)
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if err = table.ValidateSearchIndex(aws.ToString(input.IndexName)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	// Stopgap until #243: DynamoDB Local reports ConsistentRead on a GSI right after the unknown index for a Scan.
-	if err = table.ValidateConsistentRead(aws.ToString(input.IndexName), aws.ToBool(input.ConsistentRead)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	err = validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.ProjectionExpression), aws.ToString(input.FilterExpression))
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	indexName := aws.ToString(input.IndexName)
 
 	res, err := table.SearchData(core.QueryInput{
@@ -762,7 +740,8 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		ExpressionAttributeValues: mapDynamoToTypesMapItem(input.ExpressionAttributeValues),
 		Aliases:                   input.ExpressionAttributeNames,
 		Limit:                     int64(aws.ToInt32(input.Limit)),
-		ExclusiveStartKey:         mapDynamoToTypesMapItem(input.ExclusiveStartKey),
+		LimitSet:                  input.Limit != nil,
+		ExclusiveStartKey:         mapDynamoToTypesStartKey(input.ExclusiveStartKey),
 		FilterExpression:          aws.ToString(input.FilterExpression),
 		ProjectionExpression:      aws.ToString(input.ProjectionExpression),
 		Select:                    string(input.Select),
@@ -771,6 +750,7 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		Scan:                      true,
 		Segment:                   input.Segment,
 		TotalSegments:             input.TotalSegments,
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -793,10 +773,10 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 	}
 
 	if mode != capacity.ModeNone {
-		output.ConsumedCapacity = toSDKConsumed(capacity.ForRead(
+		output.ConsumedCapacity = toSDKConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), indexName, table.IndexKind(indexName),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -1504,7 +1484,9 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 			})
 		case item.Update != nil:
 			ops = append(ops, core.WriteValues{
-				Expression: mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues), Item: mapDynamoToTypesMapItem(item.Update.Key),
+				Expression:  mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues),
+				Expressions: []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)},
+				Item:        mapDynamoToTypesMapItem(item.Update.Key),
 			})
 		case item.Delete != nil:
 			ops = append(ops, core.WriteValues{
@@ -1579,7 +1561,7 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 
 	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), "", nil)
 	if kErr != nil {
-		return mapKnownError(kErr)
+		return newTransactionCancelledError(i, n, kErr)
 	}
 
 	stored := read.Stored
@@ -1676,7 +1658,11 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 	// value. The core reports it, with the label of the expression it is in (#164).
 	invalidListIndex := interpreter.HasInvalidListIndex(genericExpression)
 
-	if len(missingNames) > 0 && !invalidListIndex {
+	// An undeclared name or an undefined value is reported by the core, ahead of an unused one,
+	// as DynamoDB does (#296).
+	undeclared := hasUndeclaredName(genericExpression, flattenNames) || hasUndefinedValue(genericExpression, flattenValues)
+
+	if len(missingNames) > 0 && !invalidListIndex && !undeclared {
 		sort.Strings(missingNames)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeNamesMsg, strings.Join(missingNames, ", "))}
@@ -1689,7 +1675,7 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 
 	// An undefined placeholder is reported by the core, with its expression label, ahead of
 	// an unused value, as DynamoDB does.
-	if len(missingValues) > 0 && !invalidListIndex && !hasUndefinedValue(genericExpression, flattenValues) {
+	if len(missingValues) > 0 && !invalidListIndex && !undeclared {
 		if genericExpression == "" {
 			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeValuesOnlyWithExpressionsMsg}
 		}
@@ -1756,6 +1742,14 @@ func getMissingSubstrs(s string, substrs []string) []string {
 // the declared ExpressionAttributeValues keys.
 func hasUndefinedValue(expression string, declared []string) bool {
 	return interpreter.HasUndeclaredExpressionAttributeValues(expression, func(name string) bool {
+		return slices.Contains(declared, name)
+	})
+}
+
+// hasUndeclaredName reports whether the expressions use a name placeholder that is not among the
+// declared ExpressionAttributeNames keys.
+func hasUndeclaredName(expression string, declared []string) bool {
+	return interpreter.HasUndeclaredExpressionAttributeNames(expression, func(name string) bool {
 		return slices.Contains(declared, name)
 	})
 }

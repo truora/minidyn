@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,15 +14,25 @@ import (
 // ValidateItemAttributeValue walks an attribute value, including nested List (L) and Map (M)
 // entries, and returns the first problem DynamoDB rejects, in the order it meets them: an N or
 // NS member that is not a number DynamoDB stores (see ValidateNumber), an empty String Set
-// (SS), Number Set (NS) or Binary Set (BS), a set with duplicate members, or a nil element of
-// an L or value of an M. Every problem is a *ValueError: its text is DynamoDB's, followed by minidyn detail.
+// (SS), Number Set (NS) or Binary Set (BS), a set with duplicate members, a nil member of a
+// String Set (after its duplicates) or of a Binary Set, or a nil element of an L or value of an
+// M. A nil BS member comes first: DynamoDB Local fails on it as it reads the request, ahead of
+// every other check, so it is found before the walk starts. A nil NS member is a member that is
+// not a number. Every problem is a *ValueError: its text is DynamoDB's, followed by minidyn detail.
 // Callers typically wrap the result with NewError("ValidationException", msg, nil).
 //
 // A set is empty when its slice is non-nil and has no members: a nil slice is an attribute that
-// is not a set. A nil av is valid at the top level. NS duplicates are detected by exact wire string equality
-// of each element (e.g. "1" and "1.0" are not duplicates). SS uses the same string comparison
-// as StringValue. BS duplicates use bytes.Equal (nil and empty slices compare equal).
+// is not a set. A nil av is valid at the top level. NS duplicates are detected by exact wire
+// string equality of each element (e.g. "1" and "1.0" are not duplicates). SS uses the same
+// string comparison as StringValue, and a null SS member is distinct from "" (two nulls are
+// duplicates, a null and "" are not). A null BS member is rejected first, before any duplicate
+// check, so a nil member never reaches it; BS duplicates use bytes.Equal, under which an empty
+// member equals another empty one.
 func ValidateItemAttributeValue(av *Item) error {
+	if ve := nilBinaryMember(av); ve != nil {
+		return ve
+	}
+
 	// Not "return validateValue(av)": a nil *ValueError would become a non-nil error.
 	if ve := validateValue(av); ve != nil { //nolint:revive // if-return: typed nil
 		return ve
@@ -29,40 +41,123 @@ func ValidateItemAttributeValue(av *Item) error {
 	return nil
 }
 
+// ValidateNullBinarySetMembers returns the error of the first null member of a Binary Set in
+// any value of m, nested ones included, or nil. It is the pre-pass of ValidateItemMap, for a
+// caller that walks the attributes one by one.
+func ValidateNullBinarySetMembers(m map[string]*Item) error {
+	for _, name := range slices.Sorted(maps.Keys(m)) {
+		if ve := nilBinaryMember(m[name]); ve != nil {
+			ve.prependKey(name)
+
+			return ve
+		}
+	}
+
+	return nil
+}
+
 // ValidateItemMap runs ValidateItemAttributeValue on every value in m, naming each attribute in
 // the path of a number error. A nil value is rejected as DynamoDB rejects a null
 // AttributeValue. Nil or empty maps are valid.
+//
+// When several attributes are invalid, the one reported is the one with the lowest name, so the
+// answer does not depend on the order of the map. Which one DynamoDB Local reports among several
+// invalid attributes of an item has not been verified: it is unstable for expression values (see
+// ValidateExpressionAttributeValues), and the lowest name is minidyn's own choice.
 func ValidateItemMap(m map[string]*Item) error {
-	return validateEntries(m, func(_ string, ve *ValueError) error { return ve })
+	return validateEntries(m, nil, func(_ string, ve *ValueError) error { return ve })
 }
 
 // ValidateExpressionAttributeValues is ValidateItemMap for the values of an expression. A
 // problem is worded the way DynamoDB Local words it for a placeholder:
 // "ExpressionAttributeValues contains invalid value: <text> for key :v". A placeholder that is
 // itself null has no attribute to name, so its text is the bare one.
-func ValidateExpressionAttributeValues(m map[string]*Item) error {
-	return validateEntries(m, func(key string, ve *ValueError) error {
+//
+// The values are checked in a fixed order: first the keys first lists that m holds, then the
+// others by name, so the one reported does not depend on the order of the map. first is called
+// only when a value is invalid, so a valid request does not pay for the list; it may be nil.
+func ValidateExpressionAttributeValues(m map[string]*Item, first func() []string) error {
+	return validateEntries(m, first, func(key string, ve *ValueError) error {
 		return &expressionValueError{value: ve, key: key}
 	})
 }
 
-// validateEntries validates each value of m, and returns what wrap makes of the first problem.
-func validateEntries(m map[string]*Item, wrap func(name string, ve *ValueError) error) error {
-	for name, v := range m {
-		var ve *ValueError
+// validateEntries validates the values of m and returns what wrap makes of the first problem. A
+// null member of a Binary Set comes before everything else (Local fails on it as it reads the
+// request); among those, as among the other problems, the lowest name is reported. Then the
+// problem is the one of the first key of first() that has one, else the one of the lowest name
+// among the others, so the one reported does not depend on the order of the map. first is called
+// only when there is a problem.
+func validateEntries(m map[string]*Item, first func() []string, wrap func(name string, ve *ValueError) error) error {
+	if name, ve := lowestNilBinaryMember(m); ve != nil {
+		return wrap(name, ve)
+	}
 
-		if v == nil {
-			ve = &ValueError{kind: kindNullValue, attribute: name, top: true}
-		} else if ve = validateValue(v); ve != nil {
-			ve.prependKey(name)
+	var (
+		failed  string
+		failure *ValueError
+	)
+
+	for name, v := range m {
+		if failure != nil && name > failed {
+			continue
 		}
 
-		if ve != nil {
-			return wrap(name, ve)
+		if ve := entryError(name, v); ve != nil {
+			failed, failure = name, ve
 		}
 	}
 
-	return nil
+	if failure == nil {
+		return nil
+	}
+
+	if first != nil {
+		for _, name := range first() {
+			if v, ok := m[name]; ok {
+				if ve := entryError(name, v); ve != nil {
+					return wrap(name, ve)
+				}
+			}
+		}
+	}
+
+	return wrap(failed, failure)
+}
+
+// lowestNilBinaryMember is the null Binary Set member of the lowest-named entry of m that has one.
+func lowestNilBinaryMember(m map[string]*Item) (string, *ValueError) {
+	var (
+		lowest string
+		found  *ValueError
+	)
+
+	for name, v := range m {
+		if found != nil && name > lowest {
+			continue
+		}
+
+		if ve := nilBinaryMember(v); ve != nil {
+			ve.prependKey(name)
+			lowest, found = name, ve
+		}
+	}
+
+	return lowest, found
+}
+
+// entryError is the problem with the value of one entry of a map, nil when there is none.
+func entryError(name string, v *Item) *ValueError {
+	if v == nil {
+		return &ValueError{kind: kindNullValue, attribute: name, top: true}
+	}
+
+	ve := validateValue(v)
+	if ve != nil {
+		ve.prependKey(name)
+	}
+
+	return ve
 }
 
 type valueErrorKind int
@@ -73,6 +168,7 @@ const (
 	kindNullValue
 	kindNullElement
 	kindEmptySet
+	kindNullSetMember
 )
 
 // Local's texts for an empty set, the double space of the first two included (#294).
@@ -80,6 +176,13 @@ const (
 	emptyStringSetText = "One or more parameter values were invalid: An string set  may not be empty"
 	emptyNumberSetText = "One or more parameter values were invalid: An number set  may not be empty"
 	emptyBinarySetText = "One or more parameter values were invalid: Binary sets should not be empty"
+)
+
+// Local's text for a null member of a String Set (#281). It answers an InternalFailure for a
+// Binary Set, so minidyn words that one the same way, with a ValidationException (D1, level 3).
+const (
+	nullStringSetMemberText = "One or more parameter values were invalid: An string set may not have a null string as a member"
+	nullBinarySetMemberText = "One or more parameter values were invalid: A binary set may not have a null binary as a member"
 )
 
 // nullAttributeValueText is DynamoDB's text for an attribute value that is JSON null. A Go
@@ -101,8 +204,10 @@ type ValueError struct {
 	// map being validated rather than one nested in it.
 	attribute string
 	top       bool
-	// index is the position of a null element of a list.
-	index int
+	// index is the position of a null element of a list, or of a null member of a set, which
+	// setType (SS, NS or BS) names.
+	index   int
+	setType string
 	// numberSet and binarySet mark the duplicate of a Number or Binary Set, which Local words
 	// differently for the value of an expression.
 	numberSet, binarySet bool
@@ -139,6 +244,13 @@ func (e *ValueError) detail() string {
 		return Detail("attribute", e.attribute)
 	case kindNullElement:
 		return Detail("reason", "list element "+strconv.Itoa(e.index)+" is nil")
+	case kindNullSetMember:
+		reason := e.setType + " member " + strconv.Itoa(e.index) + " is nil"
+		if e.path == "" {
+			return Detail("reason", reason)
+		}
+
+		return Detail("path", e.path, "reason", reason)
 	default:
 		return ""
 	}
@@ -222,6 +334,39 @@ func validateValue(av *Item) *ValueError {
 	return validateNested(av)
 }
 
+// nilBinaryMember finds a nil member of a Binary Set in av, including those nested in an L or
+// an M, before any other check runs. A member that is empty is not nil: the JSON decoder gives
+// it as an empty slice, and the aws-v2 client maps it so.
+func nilBinaryMember(av *Item) *ValueError {
+	if av == nil {
+		return nil
+	}
+
+	for i, m := range av.BS {
+		if m == nil {
+			return nullSetMemberError(nullBinarySetMemberText, "BS", i)
+		}
+	}
+
+	for i, elem := range av.L {
+		if ve := nilBinaryMember(elem); ve != nil {
+			ve.prependIndex(i)
+
+			return ve
+		}
+	}
+
+	for k, v := range av.M {
+		if ve := nilBinaryMember(v); ve != nil {
+			ve.prependKey(k)
+
+			return ve
+		}
+	}
+
+	return nil
+}
+
 // validateNested walks the elements of an L and the values of an M. It builds no path: an error
 // gets it as it leaves each level.
 func validateNested(av *Item) *ValueError {
@@ -271,7 +416,7 @@ func validateStringSet(ss []*string) *ValueError {
 	}
 
 	if len(ss) < 2 {
-		return nil
+		return nullStringSetMember(ss)
 	}
 
 	parts := make([]string, len(ss))
@@ -279,13 +424,43 @@ func validateStringSet(ss []*string) *ValueError {
 		parts[i] = StringValue(p)
 	}
 
+	// Local looks for duplicates in the whole set before it looks at a member, and a null is
+	// not an empty string, though it is a duplicate of another null.
 	seen := make(map[string]struct{}, len(parts))
-	for _, v := range parts {
+	seenNull := false
+
+	for i, v := range parts {
+		if ss[i] == nil {
+			if seenNull {
+				return duplicateCollectionError(parts)
+			}
+
+			seenNull = true
+
+			continue
+		}
+
 		if _, ok := seen[v]; ok {
 			return duplicateCollectionError(parts)
 		}
 
 		seen[v] = struct{}{}
+	}
+
+	return nullStringSetMember(ss)
+}
+
+// nullSetMemberError is the error of the null member at index of a set of type setType (SS, NS or BS).
+func nullSetMemberError(text, setType string, index int) *ValueError {
+	return &ValueError{kind: kindNullSetMember, cause: errors.New(text), setType: setType, index: index}
+}
+
+// nullStringSetMember is the error of the first null member of a String Set.
+func nullStringSetMember(ss []*string) *ValueError {
+	for i, p := range ss {
+		if p == nil {
+			return nullSetMemberError(nullStringSetMemberText, "SS", i)
+		}
 	}
 
 	return nil
@@ -300,8 +475,12 @@ func validateNumberSet(ns []*string) *ValueError {
 
 	seen := make(map[string]struct{}, len(ns))
 
-	for _, p := range ns {
-		v := StringValue(p)
+	for i, p := range ns {
+		if p == nil {
+			return &ValueError{kind: kindNullSetMember, cause: ErrInvalidNumber, setType: "NS", index: i}
+		}
+
+		v := *p
 
 		if ve := checkNumber(v); ve != nil {
 			return ve

@@ -658,22 +658,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 		return nil, err
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if ierr := table.ValidateSearchIndex(aws.ToString(input.IndexName)); ierr != nil {
-		return nil, mapKnownError(ierr)
-	}
-
-	if verr := validateExpressionAttributes(
-		input.ExpressionAttributeNames,
-		keysFromAttributeValueMap(input.ExpressionAttributeValues),
-		aws.ToString(input.KeyConditionExpression),
-		aws.ToString(input.FilterExpression),
-		aws.ToString(input.ProjectionExpression),
-	); verr != nil {
-		return nil, verr
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	if input.ScanIndexForward == nil {
 		input.ScanIndexForward = aws.Bool(true)
 	}
@@ -689,7 +674,9 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 		Select:                    string(input.Select),
 		ConsistentRead:            aws.ToBool(input.ConsistentRead),
 		Limit:                     int64(aws.ToInt32(input.Limit)),
+		LimitSet:                  input.Limit != nil,
 		ScanIndexForward:          aws.ToBool(input.ScanIndexForward),
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -706,10 +693,10 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 	}
 
 	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
+		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -735,26 +722,7 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 		return nil, err
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if ierr := table.ValidateSearchIndex(aws.ToString(input.IndexName)); ierr != nil {
-		return nil, mapKnownError(ierr)
-	}
-
-	// Stopgap until #243: DynamoDB Local reports ConsistentRead on a GSI right after the unknown index for a Scan.
-	if ierr := table.ValidateConsistentRead(aws.ToString(input.IndexName), aws.ToBool(input.ConsistentRead)); ierr != nil {
-		return nil, mapKnownError(ierr)
-	}
-
-	if verr := validateExpressionAttributes(
-		input.ExpressionAttributeNames,
-		keysFromAttributeValueMap(input.ExpressionAttributeValues),
-		aws.ToString(input.ProjectionExpression),
-		aws.ToString(input.FilterExpression),
-	); verr != nil {
-		return nil, verr
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	res, err := table.SearchData(core.QueryInput{
 		Index:                     aws.ToString(input.IndexName),
 		ExpressionAttributeValues: mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
@@ -765,10 +733,12 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 		Select:                    string(input.Select),
 		ConsistentRead:            aws.ToBool(input.ConsistentRead),
 		Limit:                     int64(aws.ToInt32(input.Limit)),
+		LimitSet:                  input.Limit != nil,
 		Scan:                      true,
 		Segment:                   input.Segment,
 		TotalSegments:             input.TotalSegments,
 		ScanIndexForward:          true,
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -785,10 +755,10 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 	}
 
 	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
+		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -1293,7 +1263,9 @@ func transactWriteValues(items []TransactWriteItem) []core.WriteValues {
 			})
 		case item.Update != nil:
 			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.Update.Key),
+				Expression:  mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues),
+				Expressions: []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)},
+				Item:        mapAttributeValueMapToTypes(item.Update.Key),
 			})
 		case item.Delete != nil:
 			ops = append(ops, core.WriteValues{
@@ -1598,7 +1570,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 	read, kErr := table.GetItem(mapAttributeValueMapToTypes(check.Key), "", nil)
 	if kErr != nil {
-		return mapKnownError(kErr)
+		return newServerTransactionCancelledError(i, n, kErr)
 	}
 
 	stored := read.Stored

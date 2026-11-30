@@ -168,6 +168,15 @@ prefix; only this error was moved. Two gaps remain, tracked in #296 (the order o
 update expression against the condition expression) and #188 (the `near` text and the
 generic syntax errors).
 
+**Update 2026-11-29 (#296):** the order of the update expression against the condition expression is now DynamoDB Local's: each expression in full, the update first (`interpreter.ValidateExpressionsInOrder`; D3 in `docs/architecture.md`). #188 remains.
+
+**Update 2026-11-29 (#242):** for the FilterExpression and KeyConditionExpression of a
+Query or Scan, generic syntax errors now come first, as `Invalid <X>: Syntax error; ...`,
+before the range error, the operand count and the placeholders, and before the unused
+names and values. The expressions of a search are checked one at a time, each in full, and a
+placeholder is reported in the order of the text, a name or a value, whichever is first
+(`interpreter.ValidateSearchExpression`).
+
 ## References
 
 - `interpreter/language/parser.go` — `parseIndexExpression`, `checkListIndex`,

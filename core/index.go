@@ -182,6 +182,28 @@ func (i *index) readItem(item map[string]*types.Item, input QueryInput) map[stri
 	return i.ProjectItem(item)
 }
 
+// fetchesFromTable tells whether a Query of this index reads the item from the table too, which
+// DynamoDB bills as a read of the table. An LSI does it when the request needs attributes the
+// index may not hold: ALL_ATTRIBUTES, or any ProjectionExpression (one that names only projected
+// attributes included). An index that projects everything never does, and neither does a GSI.
+func (i *index) fetchesFromTable(input QueryInput) bool {
+	if i.typ != indexTypeLocal || i.projectsAll() {
+		return false
+	}
+
+	return input.Select == selectAllAttributes || input.ProjectionExpression != ""
+}
+
+// projectsAll tells whether the index holds every attribute of the item.
+func (i *index) projectsAll() bool {
+	pt := ""
+	if i.projection != nil && i.projection.ProjectionType != nil {
+		pt = *i.projection.ProjectionType
+	}
+
+	return pt != "KEYS_ONLY" && pt != "INCLUDE"
+}
+
 // unprojected returns the attributes among names this index does not project, sorted. It asks
 // ProjectItem what survives for an item holding every name, so it follows the projection types.
 // Running a probe item through ProjectItem is deliberate: it reuses the one projection
@@ -249,6 +271,7 @@ func (i *index) putData(key string, item map[string]*types.Item) error {
 // table that already holds items. An item is left out when:
 //   - it has no index key attribute (the index is sparse);
 //   - its index key is an empty string or binary;
+//   - its index key is over the size limit: 2048 bytes for a hash key, 1024 for a range key (#274);
 //   - its index key attribute has another data type than the attribute definition
 //     (ErrInvalidAtrributeValue).
 //
@@ -264,7 +287,7 @@ func (i *index) backfill() error {
 	for _, key := range i.Table.SortedKeys {
 		item := i.Table.Data[key]
 
-		if attr, _ := i.keySchema.emptyKeyAttr(item); attr != "" {
+		if i.keySchema.hasEmptyOrOversizedKey(i.Table.AttributesDef, item) {
 			continue
 		}
 

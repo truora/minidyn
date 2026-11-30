@@ -218,12 +218,17 @@ func TestCreatePrimaryIndex(t *testing.T) {
 	newTable, err = createPokemonTable()
 	c.NoError(err)
 
+	// the capacity of the table is checked by ValidateCreate, with the indexes known
 	err = newTable.CreatePrimaryIndex(createTableInput)
+	c.NoError(err)
+
+	err = newTable.ValidateCreate(createTableInput)
 	c.Contains(err.Error(), "No provisioned throughput specified for the table")
 
 	newTable.BillingMode = new("PAY_PER_REQUEST")
 	err = newTable.CreatePrimaryIndex(createTableInput)
 	c.NoError(err)
+	c.NoError(newTable.ValidateCreate(createTableInput))
 }
 
 func TestValidateKeyAttributeScalarTypesPrimaryIndex(t *testing.T) {

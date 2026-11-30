@@ -27,7 +27,6 @@ func createLockTestTable(c *Client, name string) error {
 		BillingMode: ddbtypes.BillingModePayPerRequest,
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{
 			{AttributeName: aws.String("id"), AttributeType: ddbtypes.ScalarAttributeTypeS},
-			{AttributeName: aws.String("type"), AttributeType: ddbtypes.ScalarAttributeTypeS},
 		},
 	})
 

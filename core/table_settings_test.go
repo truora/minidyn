@@ -235,17 +235,18 @@ func TestCreatePrimaryIndexStoresDeletionProtection(t *testing.T) {
 	requireValidation(t, table.CheckDeletable(), "ValidationException", testMsgProtected)
 }
 
-func TestCreatePrimaryIndexRejectsThroughputBelowOne(t *testing.T) {
+func TestValidateCreateRejectsThroughputBelowOne(t *testing.T) {
 	for _, pt := range []*types.ProvisionedThroughput{throughput(0, 0), throughput(-1, 1), throughput(1, 0)} {
 		table := NewTable("described")
 		require.NoError(t, table.SetAttributeDefinition([]*types.AttributeDefinition{{AttributeName: new("pk"), AttributeType: new("S")}}))
 		table.BillingMode = new("PROVISIONED")
 
-		err := table.CreatePrimaryIndex(&types.CreateTableInput{
+		input := &types.CreateTableInput{
 			KeySchema:             []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "HASH"}},
 			ProvisionedThroughput: pt,
-		})
-		requireValidation(t, err, "ValidationException", testMsgTableThroughput)
+		}
+		require.NoError(t, table.CreatePrimaryIndex(input))
+		requireValidation(t, table.ValidateCreate(input), "ValidationException", testMsgTableThroughput)
 	}
 }
 
@@ -256,10 +257,15 @@ func newOnDemandTable(t *testing.T, odt *types.OnDemandThroughput) (*Table, erro
 	require.NoError(t, table.SetAttributeDefinition([]*types.AttributeDefinition{{AttributeName: new("pk"), AttributeType: new("S")}}))
 	table.BillingMode = new("PAY_PER_REQUEST")
 
-	err := table.CreatePrimaryIndex(&types.CreateTableInput{
+	input := &types.CreateTableInput{
 		KeySchema:          []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "HASH"}},
 		OnDemandThroughput: odt,
-	})
+	}
+	if err := table.CreatePrimaryIndex(input); err != nil {
+		return table, err
+	}
+
+	err := table.ValidateCreate(input)
 
 	return table, err
 }

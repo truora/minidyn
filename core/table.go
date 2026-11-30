@@ -59,6 +59,11 @@ type QueryInput struct {
 	// LimitSet is true when the request sent a Limit. A Limit of 0 is then an error, as DynamoDB
 	// rejects it; without it, 0 means no limit. A negative Limit is an error either way.
 	LimitSet bool
+	// TrackRead makes SearchData report the items it read in SearchResult.ReadItems and
+	// FetchedItems, which the front ends bill. A table read keeps the item it already copied
+	// and an index read projects one more copy of it, so a request that does not report
+	// consumed capacity leaves it off.
+	TrackRead bool
 	// projection is ProjectionExpression, checked and parsed once by SearchData.
 	projection *interpreter.CheckedProjection
 }
@@ -1868,6 +1873,16 @@ type SearchResult struct {
 	// ScannedCount is the number of items read on this page before the filter
 	// expression ran: items before the start key, or outside the key condition, are not read.
 	ScannedCount int64
+	// ReadItems are the items the request read, one per item counted in ScannedCount, when
+	// QueryInput.TrackRead is set: the stored items of a table, the entries of the index
+	// otherwise (what the index projects of them). They are taken before the FilterExpression
+	// and the projection of the request, which is what DynamoDB bills a Query or Scan for.
+	ReadItems []map[string]*types.Item
+	// FetchedItems are the stored items an LSI Query fetched from the table, when TrackRead is
+	// set: it fetches every item it reads, a filter notwithstanding, when the request asks for
+	// ALL_ATTRIBUTES or names attributes in a ProjectionExpression and the index does not
+	// project every attribute.
+	FetchedItems []map[string]*types.Item
 }
 
 // checkProjection validates the ProjectionExpression and keeps its parse for the items.
@@ -1960,6 +1975,7 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 	var (
 		count   int64
 		scanned = int64(skip)
+		read    readTrace
 	)
 
 	for pos := skip; pos < len(sortedKeys); pos++ {
@@ -1994,6 +2010,10 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 		if shouldCountItem(expressionType, matched) {
 			count++
 			last = keyItem
+
+			if input.TrackRead {
+				read.add(&input, index, keyItem)
+			}
 		}
 
 		if shouldBreakPage(count, limit) {
@@ -2005,7 +2025,32 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 		Items:            items,
 		LastEvaluatedKey: t.getLastKey(last, limit, count, scanned, sortedKeysSize, index),
 		ScannedCount:     count,
+		ReadItems:        read.items,
+		FetchedItems:     read.fetched,
 	}, nil
+}
+
+// readTrace collects what a search read for SearchResult.
+type readTrace struct {
+	items   []map[string]*types.Item
+	fetched []map[string]*types.Item
+}
+
+// add records one item read. stored is the whole stored item.
+func (r *readTrace) add(input *QueryInput, idx *index, stored map[string]*types.Item) {
+	if idx == nil {
+		r.items = append(r.items, stored)
+		return
+	}
+
+	// An index is read through its entries, a Scan included: the GSI and LSI guides size a read
+	// by what the index projects. DynamoDB Local bills a Scan of a KEYS_ONLY or INCLUDE index by
+	// the whole table items instead.
+	r.items = append(r.items, idx.ProjectItem(stored))
+
+	if !input.Scan && idx.fetchesFromTable(*input) {
+		r.fetched = append(r.fetched, stored)
+	}
 }
 
 func (t *Table) getLastKey(item map[string]*types.Item, limit, count, scanned, keysSize int64, index *index) map[string]*types.Item {

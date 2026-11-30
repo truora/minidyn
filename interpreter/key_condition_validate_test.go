@@ -152,3 +152,19 @@ func TestValidateKeyConditionShape(t *testing.T) {
 		require.Equal(t, want, kerr.Message, expr)
 	}
 }
+
+func TestKeyConditionOperandTypeError(t *testing.T) {
+	const want = "Invalid KeyConditionExpression: Incorrect operand type for operator or function; operator or function: begins_with, operand type: N"
+
+	for _, expr := range []string{
+		"pk = :p AND begins_with(:p, size(x))", "pk = :p AND begins_with(sk, size(x))", "begins_with(size(x), :p) AND pk = :p",
+	} {
+		require.EqualError(t, KeyConditionOperandTypeError(expr), want, expr)
+	}
+
+	for _, expr := range []string{
+		"", "pk = :p", "pk = :p AND begins_with(sk, :p)", "pk = :p AND sk = size(x)", "pk = :p AND begins_with(sk,", "pk = :p OR begins_with(sk, size(x))",
+	} {
+		require.NoError(t, KeyConditionOperandTypeError(expr), expr)
+	}
+}

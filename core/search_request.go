@@ -228,6 +228,15 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 		return err
 	}
 
+	// A begins_with with a size() operand is rejected while DynamoDB reads the key condition, ahead
+	// of the nested paths of the other expressions (#188). Only a request with a path can have
+	// both, so a valid one without any does not look.
+	if !input.Scan && input.hasPathSyntax() {
+		if err := validateKeyConditionOperandTypes(*input); err != nil {
+			return err
+		}
+	}
+
 	// A nested key path comes after the expressions' own errors and before everything that reads
 	// the key condition against the key schema (#316), ConsistentRead on a GSI among them.
 	if err := t.validateNestedKeyPaths(*input); err != nil {

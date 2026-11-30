@@ -1363,6 +1363,15 @@ func validateKeyConditionShape(input QueryInput) error {
 	return nil
 }
 
+// validateKeyConditionOperandTypes rejects a key condition with a begins_with of a size().
+func validateKeyConditionOperandTypes(input QueryInput) error {
+	if err := interpreter.KeyConditionOperandTypeError(input.KeyConditionExpression); err != nil {
+		return types.NewError("ValidationException", err.Error(), nil)
+	}
+
+	return nil
+}
+
 // DynamoDB's texts for an ExclusiveStartKey it rejects, probed against DynamoDB Local (#171).
 const (
 	msgStartKeySize      = "Exclusive Start Key must have same size as table's key schema"
@@ -2159,7 +2168,6 @@ type SearchResult struct {
 
 // checkProjection validates the ProjectionExpression and keeps its parse for the items.
 func (in *QueryInput) checkProjection() error {
-	// Only "" is no projection: a blank one names nothing, which DynamoDB rejects as a syntax error.
 	projection, err := checkProjection(in.ProjectionExpression, in.Aliases)
 	in.projection = projection
 

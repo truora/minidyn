@@ -99,10 +99,10 @@ func parseError(label, detail string, errs []string) error {
 // listIndexError returns the error of the first syntax error, or list index above the range, that
 // DynamoDB rejects before it checks any placeholder. A syntax error (a list index that is not a
 // literal is one) in any expression comes first, as DynamoDB finds those while parsing; then a
-// literal above the range,
-// which it reports once the expression parsed. When that expression has a syntax error elsewhere,
-// that error is the one DynamoDB reports, so it is returned: the error the parse of the same text
-// gives, which no undefined placeholder or evaluation can come before.
+// literal above the range, or a clause of an update used twice, which it reports once the
+// expression parsed. When that expression has a syntax error elsewhere, that error is the one
+// DynamoDB reports, so it is returned: the error the parse of the same text gives, which no
+// undefined placeholder or evaluation can come before.
 func listIndexError(exprs []LabeledExpression) error {
 	for _, e := range exprs {
 		if detail := syntaxDetailOf(e); detail != "" {
@@ -111,7 +111,12 @@ func listIndexError(exprs []LabeledExpression) error {
 	}
 
 	for _, e := range exprs {
-		if exprScan(e.Expression).IndexRange == "" {
+		if e.SkipSyntax || e.Expression == "" {
+			continue
+		}
+
+		// An update is parsed in full whatever its indexes: a clause used twice is its error.
+		if e.Label != "UpdateExpression" && exprScan(e.Expression).IndexRange == "" {
 			continue
 		}
 

@@ -345,8 +345,9 @@ func checkProjectionParserErrors(t *testing.T, p *Parser) {
 }
 
 func conditionOrUpdateKind(input string) SyntaxKind {
-	first, _, _ := strings.Cut(strings.TrimSpace(input), " ")
-	if updateClauses[strings.ToUpper(first)] {
+	// The first word ends at any white space: "SET\na = :v" is an update too.
+	words := strings.Fields(input)
+	if len(words) > 0 && updateClauses[strings.ToUpper(words[0])] {
 		return UpdateSyntax
 	}
 
@@ -563,6 +564,9 @@ func TestParsingTwoUpdateActions(t *testing.T) {
 		{"SET ProductCategory = :c REMOVE ProductSize", 2},
 		{"SET ProductCategory = :c ADD ProductSize :one", 2},
 		{"SET ProductCategory = :c, ProductDesc = :text ADD ProductSize :one", 3},
+		// the first word ends at any white space
+		{"SET\na = :v", 1},
+		{"\tSET\ta = :v\nREMOVE b", 2},
 	}
 
 	for _, tt := range setTests {

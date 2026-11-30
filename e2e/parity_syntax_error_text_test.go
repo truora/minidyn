@@ -47,7 +47,8 @@ var syntaxUpdates = []string{
 	"SET a = if_not_exists(a,", "SET a = if_not_exists(a,:v", "SET a = if_not_exists(,:v)", "SET a = list_append(:v :v)",
 	"SET a = :v - - :v", "ADD a :v b", "ADD a", "ADD a, b", "ADD a = :v", "DELETE a :v :v", "SET a = :v REMOVE",
 	"SET a = :v + :v + :v", "SET a = -:v", "SET (a) = :v", "SET a + :v = :v", "SET a = if_not_exists(b, :v + :v)",
-	"SET a = :v SET", "SET a = :v SET b", "SET a = :v, REMOVE b", "SET a = :v ,, b = :v", "SET a = b = :v",
+	"SET a = :v SET", "SET a = :v SET b", "SET #a = :v SET b = :v", "SET a = :v SET b = :v", "SET a = :v SET b = :x",
+	"SET #a = :v SET b = :v REMOVE c REMOVE d", "SET a = :v SET b = :v b", "SET a = :v, REMOVE b", "SET a = :v ,, b = :v", "SET a = b = :v",
 	"SET a = :v < :v", "SET a b = :v", "SET a, b = :v", ", SET a = :v", "a = :v", ":v", "SET :v = :v", "SET 1 = :v",
 	"SET a = 1", "SET a = :v, SET b = :v", "SET a = foo(", "SET a = foo()", "SET a = foo(:v,)", "SET a.1 = :v",
 	"SET a.[1] = :v", "SET a[1]b = :v", "SET a = :v.b", "SET a[01] = :v", "set a = = x", "SET SET = :v", "  ",
@@ -124,6 +125,61 @@ var semanticUpdates = []string{
 	"REMOVE status", "SET a = if_not_exists(name, :v)", "ADD name :v",
 }
 
+// syntaxKeywords are the words of the grammars. Local takes none of them as a name, at the top of a
+// path or below it, in any kind of expression: a condition and a projection read an update keyword
+// (set, add, remove, delete) as a syntax error, as an update reads and, or, not, in and between. The
+// answer is the same for all nine, so the lists of every kind hold the forms of all of them.
+var syntaxKeywords = []string{"and", "or", "not", "in", "between", "set", "add", "remove", "delete"}
+
+// keywordForms are the places a keyword can stand in a path.
+func keywordForms(keywords []string) []string {
+	var forms []string
+
+	for _, k := range keywords {
+		forms = append(forms, k, "a."+k, "#n."+k, k+" = :v", "a."+k+" = :v", "#n."+k+" = :v", "a.b."+k, "a[1]."+k, strings.ToUpper(k))
+	}
+
+	return forms
+}
+
+// updateKeywordForms are keywordForms as the target of a SET.
+func updateKeywordForms() []string {
+	var forms []string
+
+	for _, f := range keywordForms(syntaxKeywords) {
+		forms = append(forms, "SET "+f)
+	}
+
+	return forms
+}
+
+// pathComparisons are comparisons of a key condition with a path on one side or both: a path with a
+// step is a nested attribute, which cannot be a key, and DynamoDB reads the operands left to right,
+// so a path first or after a name is "cannot have conditions on nested attributes", and a name
+// first with a path after it is "Multiple attribute names used in one condition". The key condition
+// of the table has pk as its hash key and sk as its range key; the index has g and sk.
+func pathComparisons(hash string) []string {
+	var texts []string
+
+	for _, c := range []string{
+		"a.b = c.d", "a.b = sk", "sk = a.b", "sk = c.d", "c.d = sk", "a = c.d", "c.d = a", "a.b = c", "c = a.b",
+		"a[1] = c.d", "a.b = c[1]", "a.b < c.d", "a.b >= sk", "sk <= a.b", "a = b",
+	} {
+		texts = append(texts, hash+" = :v AND "+c, c+" AND "+hash+" = :v")
+	}
+
+	return texts
+}
+
+// syntaxNames declares #n, the name of a text that uses it.
+func syntaxNames(text string) map[string]string {
+	if strings.Contains(text, "#n") {
+		return map[string]string{"#n": "x"}
+	}
+
+	return nil
+}
+
 // syntaxValues declares the :v placeholder of a text that uses it: Local reports a syntax error
 // before an unused value, but not every front end of minidyn does yet.
 func syntaxValues(text string) map[string]dynamodbtypes.AttributeValue {
@@ -173,14 +229,14 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 	conditions := map[string]func(ctx context.Context, client *dynamodb.Client, text string) error{
 		"PutItemCondition": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.PutItem(ctx, &dynamodb.PutItemInput{
-				TableName: &table, Item: key, ConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+				TableName: &table, Item: key, ConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 			})
 
 			return err
 		},
 		"DeleteItemCondition": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-				TableName: &table, Key: key, ConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+				TableName: &table, Key: key, ConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 			})
 
 			return err
@@ -188,7 +244,7 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		"UpdateItemCondition": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 				TableName: &table, Key: key, UpdateExpression: optional("REMOVE zz"), ConditionExpression: optional(text),
-				ExpressionAttributeValues: syntaxValues(text),
+				ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 			})
 
 			return err
@@ -196,7 +252,7 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		"TransactConditionCheck": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{{
 				ConditionCheck: &dynamodbtypes.ConditionCheck{
-					TableName: &table, Key: key, ConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+					TableName: &table, Key: key, ConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 				},
 			}}})
 
@@ -204,7 +260,7 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		},
 		"ScanFilter": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.Scan(ctx, &dynamodb.ScanInput{
-				TableName: &table, FilterExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+				TableName: &table, FilterExpression: optional(text), ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 			})
 
 			return err
@@ -219,7 +275,7 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 
 			_, err := client.Query(ctx, &dynamodb.QueryInput{
 				TableName: &table, KeyConditionExpression: optional("pk = :p"), FilterExpression: optional(text),
-				ExpressionAttributeValues: values,
+				ExpressionAttributeValues: values, ExpressionAttributeNames: syntaxNames(text),
 			})
 
 			return err
@@ -238,12 +294,16 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		t.Run(name+"Accepted", func(t *testing.T) {
 			RunE2E(t, syntaxTextRun(acceptedConditions, send))
 		})
+
+		t.Run(name+"Keywords", func(t *testing.T) {
+			RunE2E(t, syntaxTextRun(keywordForms(syntaxKeywords), send))
+		})
 	}
 
 	updates := map[string]func(ctx context.Context, client *dynamodb.Client, text string) error{
 		"UpdateItem": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-				TableName: &table, Key: key, UpdateExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+				TableName: &table, Key: key, UpdateExpression: optional(text), ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 			})
 
 			return err
@@ -251,7 +311,7 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		"TransactUpdate": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{{
 				Update: &dynamodbtypes.Update{
-					TableName: &table, Key: key, UpdateExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+					TableName: &table, Key: key, UpdateExpression: optional(text), ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 				},
 			}}})
 
@@ -271,36 +331,41 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		t.Run(name+"Accepted", func(t *testing.T) {
 			RunE2E(t, syntaxTextRun(acceptedUpdates, send))
 		})
+
+		t.Run(name+"Keywords", func(t *testing.T) {
+			RunE2E(t, syntaxTextRun(updateKeywordForms(), send))
+		})
 	}
 
 	projections := map[string]func(ctx context.Context, client *dynamodb.Client, text string) error{
 		"GetItem": func(ctx context.Context, client *dynamodb.Client, text string) error {
-			_, err := client.GetItem(ctx, &dynamodb.GetItemInput{TableName: &table, Key: key, ProjectionExpression: optional(text)})
+			_, err := client.GetItem(ctx, &dynamodb.GetItemInput{TableName: &table, Key: key, ProjectionExpression: optional(text), ExpressionAttributeNames: syntaxNames(text)})
 
 			return err
 		},
 		"BatchGetItem": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]dynamodbtypes.KeysAndAttributes{
-				table: {Keys: []map[string]dynamodbtypes.AttributeValue{key}, ProjectionExpression: optional(text)},
+				table: {Keys: []map[string]dynamodbtypes.AttributeValue{key}, ProjectionExpression: optional(text), ExpressionAttributeNames: syntaxNames(text)},
 			}})
 
 			return err
 		},
 		"TransactGetItems": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{{
-				Get: &dynamodbtypes.Get{TableName: &table, Key: key, ProjectionExpression: optional(text)},
+				Get: &dynamodbtypes.Get{TableName: &table, Key: key, ProjectionExpression: optional(text), ExpressionAttributeNames: syntaxNames(text)},
 			}}})
 
 			return err
 		},
 		"Scan": func(ctx context.Context, client *dynamodb.Client, text string) error {
-			_, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: &table, ProjectionExpression: optional(text)})
+			_, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: &table, ProjectionExpression: optional(text), ExpressionAttributeNames: syntaxNames(text)})
 
 			return err
 		},
 		"Query": func(ctx context.Context, client *dynamodb.Client, text string) error {
 			_, err := client.Query(ctx, &dynamodb.QueryInput{
 				TableName: &table, KeyConditionExpression: optional("pk = :p"), ProjectionExpression: optional(text),
+				ExpressionAttributeNames:  syntaxNames(text),
 				ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{":p": fzS("a")},
 			})
 
@@ -316,11 +381,15 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		t.Run(name+"ProjectionAccepted", func(t *testing.T) {
 			RunE2E(t, syntaxTextRun(acceptedProjections, send))
 		})
+
+		t.Run(name+"ProjectionKeywords", func(t *testing.T) {
+			RunE2E(t, syntaxTextRun(keywordForms(syntaxKeywords), send))
+		})
 	}
 
 	queryKey := func(ctx context.Context, client *dynamodb.Client, text string) error {
 		_, err := client.Query(ctx, &dynamodb.QueryInput{
-			TableName: &table, KeyConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+			TableName: &table, KeyConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
 		})
 
 		return err
@@ -332,6 +401,21 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 
 	t.Run("QueryKeyConditionAccepted", func(t *testing.T) {
 		RunE2E(t, syntaxTextRun(acceptedKeyConditions, queryKey))
+	})
+
+	t.Run("QueryKeyConditionPaths", func(t *testing.T) {
+		RunE2E(t, syntaxTextRun(pathComparisons("pk"), queryKey))
+	})
+
+	t.Run("QueryGSIKeyConditionPaths", func(t *testing.T) {
+		RunE2E(t, syntaxTextRun(pathComparisons("g"), func(ctx context.Context, client *dynamodb.Client, text string) error {
+			_, err := client.Query(ctx, &dynamodb.QueryInput{
+				TableName: &table, IndexName: optional(fuzzGSI), KeyConditionExpression: optional(text),
+				ExpressionAttributeValues: syntaxValues(text), ExpressionAttributeNames: syntaxNames(text),
+			})
+
+			return err
+		}))
 	})
 }
 

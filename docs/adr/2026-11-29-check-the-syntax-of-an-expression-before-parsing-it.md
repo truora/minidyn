@@ -99,8 +99,8 @@ syntax error, in minidyn as in Local; the parity suite compares texts with them.
 name, a function used the wrong way and a reserved word are still found when the expression is evaluated, not
 when it is validated, so a request that evaluates nothing (a filter on an empty table) does not
 report them. The unused names and values are still reported ahead of a generic syntax error by
-the front ends' pre-check (`validateExpressionAttributes`), except where the text has a list
-index error.
+the pre-check of the write operations (`validateExpressionAttributes`), except where the text has
+a list index error. Query and Scan check the syntax first since #242 (see #243).
 
 ## References
 

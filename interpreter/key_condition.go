@@ -394,6 +394,41 @@ func isPath(e language.Expression) bool {
 	return ok
 }
 
+// KeyConditionOperandTypeError returns the error of a begins_with of the key condition that has a
+// size() among its operands, a number the function does not take, or nil. DynamoDB Local reports it
+// while it reads the key condition, ahead of the paths of the other expressions and of everything
+// that reads the key schema (#188). It is nil for a text that does not parse.
+func KeyConditionOperandTypeError(expr string) error {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil {
+		return nil
+	}
+
+	return beginsWithSizeError(parsed.conditional.Expression)
+}
+
+// beginsWithSizeError looks for the call in the operands of the top-level ANDs of e.
+func beginsWithSizeError(e language.Expression) error {
+	switch n := e.(type) {
+	case *language.InfixExpression:
+		if !strings.EqualFold(n.Operator, "AND") {
+			return nil
+		}
+
+		if err := beginsWithSizeError(n.Left); err != nil {
+			return err
+		}
+
+		return beginsWithSizeError(n.Right)
+	case *language.CallExpression:
+		if id, ok := n.Function.(*language.Identifier); ok && strings.EqualFold(id.Value, "begins_with") && slices.ContainsFunc(n.Arguments, isSizeCall) {
+			return &KeyConditionError{Message: keyConditionBeginsWithSize}
+		}
+	}
+
+	return nil
+}
+
 // isSizeCall reports whether e is a call of size().
 func isSizeCall(e language.Expression) bool {
 	call, ok := e.(*language.CallExpression)

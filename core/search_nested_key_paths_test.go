@@ -242,6 +242,9 @@ func TestSearchDataNestedKeyPathsOrder(t *testing.T) {
 		{name: "AfterScanProjectionSyntax", scan: true, mod: with(nested, func(in *QueryInput) { in.ProjectionExpression = "a," }), wantErr: "Invalid ProjectionExpression: Syntax error"},
 		{name: "BeforeConsistentReadOfAQuery", index: "gko", mod: with(nested, func(in *QueryInput) { in.ConsistentRead = true }), wantErr: nestedKeyErr + "IndexKey: g"},
 		{name: "ConsistentReadAfterProjectionSyntax", index: "gko", mod: with(func(in *QueryInput) { in.ProjectionExpression, in.ConsistentRead = "a,", true }), wantErr: "Invalid ProjectionExpression: Syntax error"},
+		{name: "AfterBeginsWithSizeOfTheKeyCondition", mod: with(nested, func(in *QueryInput) {
+			in.KeyConditionExpression = "id = :k AND begins_with(:v, size(x))"
+		}), wantErr: "Invalid KeyConditionExpression: Incorrect operand type for operator or function; operator or function: begins_with, operand type: N"},
 		{name: "BeforeKeyCondition", mod: with(nested, func(in *QueryInput) { in.KeyConditionExpression = "zz = :k" }), wantErr: nestedKeyErr + "IndexKey: g"},
 		{name: "BeforeStartKey", mod: with(nested, func(in *QueryInput) {
 			in.ExclusiveStartKey = map[string]*types.Item{"id": {S: new("p")}}

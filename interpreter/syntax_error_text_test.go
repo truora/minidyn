@@ -162,8 +162,26 @@ func TestUpdateClauseUsedTwice(t *testing.T) {
 	err = ValidateExpressionAttributeNamesDeclared(nil, LabeledExpression{Label: "UpdateExpression", Expression: "SET l[2147483648] = :v SET c = :v"})
 	require.EqualError(t, err, section)
 
+	// an update without a list index reports it too
+	err = ValidateExpressionAttributeNamesDeclared(nil, LabeledExpression{Label: "UpdateExpression", Expression: "SET a = :v SET c = :v"})
+	require.EqualError(t, err, section)
+
+	err = ValidateExpressionAttributeValuesDeclared(values, LabeledExpression{Label: "UpdateExpression", Expression: "SET #a = :v SET c = :v"})
+	require.EqualError(t, err, section)
+
 	err = (&Language{}).Update(UpdateInput{Expression: "SET a = :v SET c = :v b", Item: map[string]*types.Item{}, Attributes: values})
 	require.EqualError(t, err, `Invalid UpdateExpression: Syntax error; token: "b", near: ":v b"`)
+}
+
+// The text of a native updater or matcher is not DynamoDB syntax: a list index in it is no index.
+func TestNativeTextIsNotCheckedForListIndexes(t *testing.T) {
+	for _, label := range []string{"UpdateExpression", "ConditionExpression"} {
+		e := LabeledExpression{Label: label, Expression: "native[2147483648]", SkipSyntax: true}
+
+		require.NoError(t, ValidateExpressionAttributeNamesDeclared(nil, e), label)
+		require.NoError(t, ValidateExpressionAttributeValuesDeclared(nil, e), label)
+		require.NoError(t, ValidateExpressionsInOrder(nil, nil, e), label)
+	}
 }
 
 func TestParseErrorWithoutDetail(t *testing.T) {

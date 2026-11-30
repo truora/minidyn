@@ -54,9 +54,11 @@ stay useful for debugging.
 
 **Negative.** Many minidyn error texts changed in #193, so callers that matched
 whole messages had to update (the PR's release note). A narrow `Syntax error`
-cut stayed in the normalizer, tracked in #188 and removed with it. Every error site that knows the
+cut stayed in the normalizer, tracked in #188. Every error site that knows the
 path, index, attribute or type has to add detail: a bare message is a review
 finding.
+
+**Update 2026-11-30 (#188):** the cut is removed; the parity tests compare syntax errors in full.
 
 **Neutral.** The keys are reused (`index`, `table`, `attribute`, `field`,
 `path`, `operand`, `operator`, `function`, `operand type`, `target type`,

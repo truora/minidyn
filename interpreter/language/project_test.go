@@ -288,6 +288,58 @@ func TestRootAttributes(t *testing.T) {
 	})
 }
 
+// NestedRootAttributes names the attributes a path goes into (a map lookup or a list index),
+// once each, in order of first appearance.
+func TestNestedRootAttributes(t *testing.T) {
+	t.Parallel()
+
+	aliases := map[string]string{"#n": "real", "#m": "other"}
+
+	tests := []struct {
+		name string
+		expr string
+		want []string
+	}{
+		{name: "PlainAttributesAreNotNested", expr: "a = :v AND b > :v", want: nil},
+		{name: "MapLookup", expr: "a.b = :v", want: []string{"a"}},
+		{name: "ListIndex", expr: "a[0] = :v", want: []string{"a"}},
+		{name: "DeepPath", expr: "a.b[1].c = :v", want: []string{"a"}},
+		{name: "AliasedRoot", expr: "#n.x = :v", want: []string{"real"}},
+		{name: "AliasedSegmentOnly", expr: "a.#m = :v", want: []string{"a"}},
+		{name: "PlainAndNestedUse", expr: "a = :v AND a.b = :v", want: []string{"a"}},
+		{name: "InFunction", expr: "attribute_exists(a.b) AND size(c[0]) > :v", want: []string{"a", "c"}},
+		{name: "InNotBetweenIn", expr: "NOT a.x = :v OR b.x BETWEEN :x AND :y OR c.x IN (:x, :y)", want: []string{"a", "b", "c"}},
+		{name: "OnceInOrderOfAppearance", expr: "b.x = :v OR a.x = :v OR b[1] <> :v", want: []string{"b", "a"}},
+		{name: "BothOperands", expr: "a.x = b.y", want: []string{"a", "b"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := NewParser(NewLexer(tt.expr))
+			cond := p.ParseConditionalExpression()
+			checkParserErrors(t, p)
+
+			if diff := cmp.Diff(tt.want, NestedRootAttributes(aliases, cond.Expression)); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
+
+	t.Run("Projection", func(t *testing.T) {
+		t.Parallel()
+
+		p := NewParser(NewLexer("#n, a.b, c[1], d, d.e"))
+		exprs := p.ParseProjectionExpression()
+		checkParserErrors(t, p)
+
+		if diff := cmp.Diff([]string{"a", "c", "d"}, NestedRootAttributes(aliases, exprs...)); diff != "" {
+			t.Fatal(diff)
+		}
+	})
+}
+
 // A projection builds lists with a nil hole for every element it did not select. DynamoDB
 // answers with only the selected elements, in list order (#262). SetProjectedPath reports the
 // lists it padded, and only those are compacted.

@@ -182,7 +182,8 @@ func validateSearchKeyConditionPresent(input QueryInput) error {
 //   - the keys of the names and of the values, then the number values;
 //   - the filter, the projection and a Query's key condition, each in full before the next;
 //   - the names, then the values, no expression uses;
-//   - a Query's missing key condition, then ConsistentRead on a GSI.
+//   - a Query's missing key condition, the nested key paths (#316), the shape of the key
+//     condition, then ConsistentRead on a GSI.
 //
 // A request fails the same way on an empty table as on a full one.
 func (t *Table) validateSearchRequest(input *QueryInput) error {
@@ -227,7 +228,25 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 		return err
 	}
 
-	return t.ValidateConsistentRead(input.Index, input.ConsistentRead)
+	// A nested key path comes after the expressions' own errors and before everything that reads
+	// the key condition against the key schema (#316), ConsistentRead on a GSI among them.
+	if err := t.validateNestedKeyPaths(*input); err != nil {
+		return err
+	}
+
+	// The shape of the key condition comes ahead of ConsistentRead on a GSI. Anywhere else it is
+	// checked, with the key schema, by validateKeyCondition, so it is looked at only when there
+	// is a ConsistentRead error to put it before.
+	err := t.ValidateConsistentRead(input.Index, input.ConsistentRead)
+	if err == nil {
+		return nil
+	}
+
+	if shapeErr := validateKeyConditionShape(*input); shapeErr != nil {
+		return shapeErr
+	}
+
+	return err
 }
 
 // validateScanRequest is validateSearchRequest for a Scan. A Scan has no key condition: its

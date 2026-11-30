@@ -1248,6 +1248,21 @@ func (t *Table) validateKeyCondition(input QueryInput) error {
 	return nil
 }
 
+// validateKeyConditionShape rejects a key condition whose operators, operands or conditions per
+// attribute are wrong whatever the key schema, which DynamoDB reports ahead of ConsistentRead on
+// a GSI. The key schema is checked later, by validateKeyCondition.
+func validateKeyConditionShape(input QueryInput) error {
+	if input.KeyConditionExpression == "" {
+		return nil
+	}
+
+	if err := interpreter.ValidateKeyConditionShape(input.KeyConditionExpression, input.Aliases); err != nil {
+		return types.NewError("ValidationException", err.Error(), nil)
+	}
+
+	return nil
+}
+
 // DynamoDB's texts for an ExclusiveStartKey it rejects, probed against DynamoDB Local (#171).
 const (
 	msgStartKeySize      = "Exclusive Start Key must have same size as table's key schema"
@@ -1428,6 +1443,118 @@ func (t *Table) checkStartKeyCondition(input QueryInput) error {
 	if !matched {
 		return validationError(msgStartKeyPredicate, startKeyDetail(input.Index,
 			"key condition", input.KeyConditionExpression)...)
+	}
+
+	return nil
+}
+
+// msgNestedKeyPath is DynamoDB's rejection of a map lookup or a list index on a key attribute,
+// followed by "Key: <attribute>" for a key of the table or "IndexKey: <attribute>" for one of an
+// index (#316).
+const msgNestedKeyPath = "Key attributes must be scalars; list random access '[]' and map lookup '.' are not allowed: "
+
+// keyAttribute is a key attribute of the table or of one of its indexes, the index being ""
+// for the table's own.
+type keyAttribute struct {
+	name  string
+	index string
+}
+
+// keyAttributesInCheckOrder lists the key attributes of the table and of every index, read
+// or not, in the order DynamoDB Local looks at them: the table's hash and range key, then the
+// local indexes and then the global ones, each kind by index name, the hash key of an index
+// before its range key. Local walks a Java HashMap of the names within a kind, which minidyn
+// does not copy: the order of several nested keys on indexes of one kind is an intended
+// divergence (see "Intentional divergences" in e2e/README.md).
+func (t *Table) keyAttributesInCheckOrder() []keyAttribute {
+	attrs := make([]keyAttribute, 0, 2+2*len(t.Indexes))
+
+	for _, name := range []string{t.KeySchema.HashKey, t.KeySchema.RangeKey} {
+		if name != "" {
+			attrs = append(attrs, keyAttribute{name: name})
+		}
+	}
+
+	for _, typ := range []indexType{indexTypeLocal, indexTypeGlobal} {
+		var names []string
+
+		for name, idx := range t.Indexes {
+			if idx.typ == typ {
+				names = append(names, name)
+			}
+		}
+
+		slices.Sort(names)
+
+		for _, name := range names {
+			ks := t.Indexes[name].keySchema
+
+			for _, key := range []string{ks.HashKey, ks.RangeKey} {
+				if key != "" {
+					attrs = append(attrs, keyAttribute{name: key, index: name})
+				}
+			}
+		}
+	}
+
+	return attrs
+}
+
+// hasPathSyntax reports whether the filter, projection or key condition has a '.' or a '['.
+func (in QueryInput) hasPathSyntax() bool {
+	return strings.ContainsAny(in.FilterExpression, ".[") || strings.ContainsAny(in.ProjectionExpression, ".[") ||
+		strings.ContainsAny(in.searchKeyCondition(), ".[")
+}
+
+// validateNestedKeyPaths rejects a Query or Scan that goes into a key attribute with a map
+// lookup or a list index (pk.x, pk[0]) in its FilterExpression, ProjectionExpression or, for
+// a Query, KeyConditionExpression, checked in that order (#316). It applies to every key
+// attribute of the table and of all its indexes, whichever one is read, and names the first
+// of them in keyAttributesInCheckOrder, wherever the path sits in the expression. The syntax
+// errors of the expressions are reported before it (validateSearchExpressions); a key condition
+// a native matcher handles may still not parse, and only its own paths are skipped.
+func (t *Table) validateNestedKeyPaths(input QueryInput) error {
+	// A path goes into an attribute only with a '.' or a '[' in the expression (an alias holds a
+	// whole attribute name), so a request without one allocates nothing here.
+	if !input.hasPathSyntax() {
+		return nil
+	}
+
+	nested := [][]string{interpreter.FilterNestedRootAttributes(input.FilterExpression, input.Aliases)}
+
+	if input.projection != nil {
+		nested = append(nested, input.projection.NestedRootAttributes())
+	}
+
+	if !input.Scan && input.KeyConditionExpression != "" {
+		roots, ok := interpreter.KeyConditionNestedRootAttributes(input.KeyConditionExpression, input.Aliases)
+		if ok {
+			nested = append(nested, roots)
+		}
+	}
+
+	var order []keyAttribute
+
+	for _, roots := range nested {
+		if len(roots) == 0 {
+			continue
+		}
+
+		if order == nil {
+			order = t.keyAttributesInCheckOrder()
+		}
+
+		for _, key := range order {
+			if !slices.Contains(roots, key.name) {
+				continue
+			}
+
+			if key.index == "" {
+				return validationError(msgNestedKeyPath+"Key: "+key.name, "attribute", key.name)
+			}
+
+			return validationError(msgNestedKeyPath+"IndexKey: "+key.name, "index", key.index, "attribute", key.name)
+		}
 	}
 
 	return nil
@@ -1985,6 +2112,12 @@ func (t *Table) validateSearch(input *QueryInput) (*segmentRange, error) {
 	segment, err := t.validateSegment(*input)
 	if err != nil {
 		return nil, err
+	}
+
+	if input.Scan {
+		if err := t.validateNestedKeyPaths(*input); err != nil {
+			return nil, err
+		}
 	}
 
 	return segment, t.validateIndexProjection(*input)

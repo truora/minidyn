@@ -49,6 +49,23 @@ func TestValidateKeyCondition(t *testing.T) {
 		{"pk = :p AND :a = size(sk)", "sk", "KeyConditionExpressions cannot contain nested operations", ""},
 		{"pk = :p AND sk BETWEEN :a AND size(sk)", "sk", "KeyConditionExpressions cannot contain nested operations", ""},
 		{"size(pk) = :p AND sk = :a", "sk", "KeyConditionExpressions cannot contain nested operations", ""},
+		// a map lookup or list index on an attribute that is not a key (#316)
+		{"a.x = :p", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		{"pk = :p AND a[0] = :a", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		{"pk = :p AND #o.x BETWEEN :a AND :b", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		{"pk = :p AND begins_with(a.x, :a)", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		{"pk = :p AND sk = a.x", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		{"pk = :p AND begins_with(:a, a.x)", "sk", "Invalid condition in KeyConditionExpression: begins_with operator must have the key attribute as its first operand", ""},
+		{"pk = :p AND begins_with(sk, a.x)", "sk", "Invalid condition in KeyConditionExpression: Multiple attribute names used in one condition", ""},
+		{"a.x = :p AND size(sk) = :a", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		{"size(sk) = :a AND a.x = :p", "sk", "KeyConditionExpressions cannot contain nested operations", ""},
+		{"a.x = :p AND pk = :p AND sk <> :a", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		{"pk = :p AND sk <> :a AND a.x = :p", "sk", "Invalid operator used in KeyConditionExpression: <>", ""},
+		{"pk = :p AND sk = :a AND a.x = :p", "sk", "KeyConditionExpressions cannot have conditions on nested attributes", ""},
+		// a second condition on one attribute is rejected where it is met, ahead of later ones
+		{"pk = :p AND sk > :a AND sk < :b AND a.x = :p", "sk", "KeyConditionExpressions must only contain one condition per key", "attribute: sk"},
+		{"pk = :p AND sk > :a AND sk < :b AND sk <> :c", "sk", "KeyConditionExpressions must only contain one condition per key", "attribute: sk"},
+		{"pk = :p AND sk > :a AND sk < :b AND :a = :b", "sk", "KeyConditionExpressions must only contain one condition per key", "attribute: sk"},
 		// the first failing condition, left to right, is the one reported
 		{":a = :b AND size(sk) = :c", "sk", "Invalid condition in KeyConditionExpression: No key attribute specified", ""},
 		{"size(sk) = :c AND :a = :b", "sk", "KeyConditionExpressions cannot contain nested operations", ""},
@@ -88,4 +105,29 @@ func TestKeyConditionPlaceholders(t *testing.T) {
 		KeyConditionPlaceholders("pk = :p AND begins_with(sk, :a)", aliases))
 	require.Nil(t, KeyConditionPlaceholders("pk = :p OR sk = :a", aliases))
 	require.Nil(t, KeyConditionPlaceholders("pk = ", aliases))
+}
+
+func TestValidateKeyConditionShape(t *testing.T) {
+	aliases := map[string]string{"#p": "pk"}
+
+	// Only what holds whatever the key schema is: the key schema errors are not reported.
+	require.NoError(t, ValidateKeyConditionShape("zz = :p", aliases))
+	require.NoError(t, ValidateKeyConditionShape("sk = :a", aliases))
+	require.NoError(t, ValidateKeyConditionShape("pk > :p", aliases))
+	require.NoError(t, ValidateKeyConditionShape("pk = ", aliases))
+	require.NoError(t, ValidateKeyConditionShape("", aliases))
+
+	for expr, want := range map[string]string{
+		"pk = :p AND a.x = :a":           "KeyConditionExpressions cannot have conditions on nested attributes",
+		"pk = :p OR sk = :a":             "Invalid operator used in KeyConditionExpression: OR",
+		"pk = :p AND size(sk) = :a":      "KeyConditionExpressions cannot contain nested operations",
+		"pk = :p AND sk = pk":            "Invalid condition in KeyConditionExpression: Multiple attribute names used in one condition",
+		"pk = :p AND pk = :a":            "KeyConditionExpressions must only contain one condition per key",
+		"pk = :p AND sk = :a AND x = :b": "Conditions can be of length 1 or 2 only",
+	} {
+		var kerr *KeyConditionError
+
+		require.ErrorAs(t, ValidateKeyConditionShape(expr, aliases), &kerr, expr)
+		require.Equal(t, want, kerr.Message, expr)
+	}
 }

@@ -255,11 +255,26 @@ ADRs for the layers:
     (`Table.validateFilterProjected`), after the key condition and before
     `Select`; then a GSI Query or Scan's `ProjectionExpression`, which must
     only name attributes the GSI projects (`Table.validateIndexProjection`);
-  - empty S and B values in the key attributes of the table and of every
-    index (#163), then the types of the table's key attributes, then the
-    index keys, where one pass over the indexes (LSIs before GSIs, a hash key
-    before its range key) reports an empty value or a value of another type
-    than the index declares (#213, `Table.firstIndexKeyViolation`);
+  - the key attributes of an item or a key (#163, #213, #274), as Local walks
+    them: the table's hash key, then its range key, each missing (which ends
+    the walk and is reported where `GetKey` reports it), of another type than
+    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`);
+    then the index keys, where one pass over the indexes (LSIs before GSIs, a
+    hash key before its range key) reports an empty value, a value of another
+    type than the index declares or one over its size limit
+    (`Table.firstIndexKeyViolation`). A partition key is at most 2048 bytes and
+    a sort key at most 1024, for the table and every index: S counts UTF-8
+    bytes, B raw bytes (an N cannot reach either). A table key over the limit
+    is "Hash primary key values must be under 2048 bytes, and range primary key
+    values must be under 1024 bytes", an index key "Size limit exceeded". Inside
+    a `TransactWriteItems` the first is the `ValidationError` reason of its item
+    (as a key type mismatch is) and the second an error of the whole request.
+    A Query reads the size of a range key operand before its type and its empty
+    value, after the partition key's checks and the BETWEEN bounds: "Aggregated
+    size of all range keys has exceeded the size limit of 1024 bytes"; the
+    partition key of a Query and an `ExclusiveStartKey` have no size check. See
+    the divergences of #274 in `e2e/README.md` (a local index key in an
+    `UpdateItem`, and the backfill of `UpdateTable`);
   - `ReturnValues` and `ReturnValuesOnConditionCheckFailure`, including the
     nested shapes of `TransactWriteItems`;
   - `Select`;

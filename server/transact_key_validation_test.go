@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -13,7 +14,8 @@ import (
 )
 
 // A transactional ConditionCheck or Get with an invalid key fails as a ValidationException
-// (not as a cancelled transaction), with the message of the same key in a GetItem. This pins
+// (not as a cancelled transaction, except a ConditionCheck key type mismatch, whose item is
+// cancelled with ValidationError), with the message of the same key in a GetItem. This pins
 // current behavior; DynamoDB Local answers TransactionCanceledException for most
 // TransactGetItems key errors and for a ConditionCheck key type mismatch (see #181).
 func TestServerTransactInvalidKeys(t *testing.T) {
@@ -82,6 +84,13 @@ func requireTransactKeyErrors(t *testing.T, cli *dynamodb.Client, table string, 
 					TableName: aws.String(table), Key: tt.key, ConditionExpression: aws.String("attribute_exists(id)"),
 				}}},
 			})
+			if tt.name == "WrongType" || tt.name == "WrongRangeType" {
+				// DynamoDB cancels the transaction with a ValidationError reason (#274, #181).
+				requireCancellationReason(t, err, "ValidationError", strings.Split(tt.want, " | ")[0])
+
+				return
+			}
+
 			requireValidationError(t, err, tt.want)
 		})
 
@@ -129,6 +138,17 @@ func TestServerTransactInvalidKeysHashAndRange(t *testing.T) {
 	}
 
 	requireTransactKeyErrors(t, cli, "ranged", tests)
+}
+
+func requireCancellationReason(t *testing.T, err error, code, message string) {
+	t.Helper()
+
+	var canceled *ddbtypes.TransactionCanceledException
+
+	require.ErrorAs(t, err, &canceled)
+	require.Len(t, canceled.CancellationReasons, 1)
+	require.Equal(t, code, aws.ToString(canceled.CancellationReasons[0].Code))
+	require.Equal(t, message, aws.ToString(canceled.CancellationReasons[0].Message))
 }
 
 func requireValidationError(t *testing.T, err error, want string) {

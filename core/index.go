@@ -271,6 +271,7 @@ func (i *index) putData(key string, item map[string]*types.Item) error {
 // table that already holds items. An item is left out when:
 //   - it has no index key attribute (the index is sparse);
 //   - its index key is an empty string or binary;
+//   - its index key is over the size limit: 2048 bytes for a hash key, 1024 for a range key (#274);
 //   - its index key attribute has another data type than the attribute definition
 //     (ErrInvalidAtrributeValue).
 //
@@ -286,7 +287,7 @@ func (i *index) backfill() error {
 	for _, key := range i.Table.SortedKeys {
 		item := i.Table.Data[key]
 
-		if attr, _ := i.keySchema.emptyKeyAttr(item); attr != "" {
+		if i.keySchema.hasEmptyOrOversizedKey(i.Table.AttributesDef, item) {
 			continue
 		}
 

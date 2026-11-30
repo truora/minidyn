@@ -1540,7 +1540,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 	read, kErr := table.GetItem(mapAttributeValueMapToTypes(check.Key), "", nil)
 	if kErr != nil {
-		return mapKnownError(kErr)
+		return newServerTransactionCancelledError(i, n, kErr)
 	}
 
 	stored := read.Stored

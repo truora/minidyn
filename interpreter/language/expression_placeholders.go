@@ -8,6 +8,9 @@ type ExpressionScan struct {
 	Names []string
 	// Values are the :value placeholders, each once, in first-seen order.
 	Values []string
+	// Order are the placeholders of both kinds, each once, in the order they first appear in the
+	// text: DynamoDB reports the first one a request does not declare, whichever its kind.
+	Order []string
 	// IndexSyntax is the detail of the first syntax error DynamoDB finds in a list index while
 	// parsing: a token between [ and ] that is not an integer literal, or a literal with a
 	// leading zero. It is "" when there is none.
@@ -65,6 +68,8 @@ func ScanExpression(expression string) ExpressionScan {
 		default:
 			continue
 		}
+
+		scan.Order = append(scan.Order, tok.Literal)
 
 		seen[tok.Literal] = true
 	}

@@ -628,22 +628,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 		return nil, err
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if ierr := table.ValidateSearchIndex(aws.ToString(input.IndexName)); ierr != nil {
-		return nil, mapKnownError(ierr)
-	}
-
-	if verr := validateExpressionAttributes(
-		input.ExpressionAttributeNames,
-		keysFromAttributeValueMap(input.ExpressionAttributeValues),
-		aws.ToString(input.KeyConditionExpression),
-		aws.ToString(input.FilterExpression),
-		aws.ToString(input.ProjectionExpression),
-	); verr != nil {
-		return nil, verr
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	if input.ScanIndexForward == nil {
 		input.ScanIndexForward = aws.Bool(true)
 	}
@@ -659,6 +644,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 		Select:                    string(input.Select),
 		ConsistentRead:            aws.ToBool(input.ConsistentRead),
 		Limit:                     int64(aws.ToInt32(input.Limit)),
+		LimitSet:                  input.Limit != nil,
 		ScanIndexForward:          aws.ToBool(input.ScanIndexForward),
 	})
 	if err != nil {
@@ -705,26 +691,7 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 		return nil, err
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if ierr := table.ValidateSearchIndex(aws.ToString(input.IndexName)); ierr != nil {
-		return nil, mapKnownError(ierr)
-	}
-
-	// Stopgap until #243: DynamoDB Local reports ConsistentRead on a GSI right after the unknown index for a Scan.
-	if ierr := table.ValidateConsistentRead(aws.ToString(input.IndexName), aws.ToBool(input.ConsistentRead)); ierr != nil {
-		return nil, mapKnownError(ierr)
-	}
-
-	if verr := validateExpressionAttributes(
-		input.ExpressionAttributeNames,
-		keysFromAttributeValueMap(input.ExpressionAttributeValues),
-		aws.ToString(input.ProjectionExpression),
-		aws.ToString(input.FilterExpression),
-	); verr != nil {
-		return nil, verr
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	res, err := table.SearchData(core.QueryInput{
 		Index:                     aws.ToString(input.IndexName),
 		ExpressionAttributeValues: mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
@@ -735,6 +702,7 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 		Select:                    string(input.Select),
 		ConsistentRead:            aws.ToBool(input.ConsistentRead),
 		Limit:                     int64(aws.ToInt32(input.Limit)),
+		LimitSet:                  input.Limit != nil,
 		Scan:                      true,
 		Segment:                   input.Segment,
 		TotalSegments:             input.TotalSegments,

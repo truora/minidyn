@@ -27,12 +27,12 @@ func TestSearchData_keyConditionValueTypes(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := table.SearchData(QueryInput{
+			_, err := table.SearchData(onlyUsedPlaceholders(QueryInput{
 				KeyConditionExpression:    tc.expr,
 				Aliases:                   aliases,
 				ExpressionAttributeValues: tc.values,
 				ScanIndexForward:          true,
-			})
+			}))
 
 			if tc.bad {
 				require.ErrorContains(t, err, "One or more parameter values were invalid: Condition parameter type does not match schema type")

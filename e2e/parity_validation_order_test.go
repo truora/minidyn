@@ -656,8 +656,10 @@ func TestE2E_ValidationOrder_GSIConsistentRead(t *testing.T) {
 		{"QueryGSITrueValidStartKey", query("gko", gCond, gVals, yes, func(in *dynamodb.QueryInput) {
 			in.ExclusiveStartKey = startKey
 		})},
-		// Local reports an invalid Limit of a Query ahead of this error (minidyn does not
-		// validate Limit yet, #242), so only the Scan is pinned here.
+		// A Query reports an invalid Limit ahead of ConsistentRead, a Scan after it (#242).
+		{"QueryGSITrueLimit0", query("gko", gCond, gVals, yes, func(in *dynamodb.QueryInput) {
+			in.Limit = aws.Int32(0)
+		})},
 		{"ScanGSITrueNegativeLimit", scan("gko", yes, func(in *dynamodb.ScanInput) {
 			in.Limit = aws.Int32(-1)
 		})},
@@ -1297,4 +1299,541 @@ func TestE2E_ValidationOrder_BlankExpressions(t *testing.T) {
 
 		return answers
 	})
+}
+
+// searchErrCase is one Query or Scan of the select table for TestE2E_ValidationOrder_SearchRequestErrors.
+// want is the text the request must fail with, on both engines: the first error in Local's order
+// among the ones the request has. A Query starts from "pk = :p" and a Scan from no expression, so a
+// case adds only the fields it needs.
+type searchErrCase struct {
+	name  string
+	query func(*dynamodb.QueryInput)
+	scan  func(*dynamodb.ScanInput)
+	want  string
+}
+
+func searchVals(kv ...string) map[string]dynamodbtypes.AttributeValue {
+	out := map[string]dynamodbtypes.AttributeValue{}
+
+	for i := 0; i < len(kv); i += 2 {
+		out[kv[i]] = &dynamodbtypes.AttributeValueMemberS{Value: kv[i+1]}
+	}
+
+	return out
+}
+
+// searchErrCases lists requests with two or more problems, so that each adjacent pair of Local's
+// order is pinned (#242): the Query order is Limit, the index, names and values without an
+// expression, the keys of the names and of the values, the number values, then each expression in
+// full (filter, projection, key condition), the unused names and values, a missing key condition,
+// ConsistentRead on a GSI and the checks of the key condition's shape. A Scan checks ConsistentRead
+// on a GSI right after the index, then the names and values without an expression, and then Limit.
+// Texts of a syntax error differ from Local's after "Syntax error" (#188): the comparison cuts them,
+// the position still has to match.
+func searchErrCases() []searchErrCase {
+	const (
+		limit      = "Limit must be greater than or equal to 1"
+		noIndex    = "The table does not have the specified index: nope"
+		consistent = "Consistent reads are not supported on global secondary indexes"
+		namesOnly  = "ExpressionAttributeNames can only be specified when using expressions"
+		valuesOnly = "ExpressionAttributeValues can only be specified when using expressions"
+		badNameKey = `ExpressionAttributeNames contains invalid key: Syntax error; key: "#a-b"`
+		badValKey  = `ExpressionAttributeValues contains invalid key: Syntax error; key: ":a-b"`
+		badNumber  = "A value provided cannot be converted into a number"
+		filterSyn  = "Invalid FilterExpression: Syntax error"
+		projSyn    = "Invalid ProjectionExpression: Syntax error"
+		kcSyn      = "Invalid KeyConditionExpression: Syntax error"
+		undeclName = "An expression attribute name used in the document path is not defined; attribute name: #n"
+		undefValue = "An expression attribute value used in expression is not defined; attribute value: :zz"
+		unusedName = "Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"
+		unusedVal  = "Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}"
+		noKeyCond  = "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request."
+		shape      = "Query condition missed key schema element"
+		startKey   = "Exclusive Start Key must have same size as table's key schema"
+		operands   = "Invalid FilterExpression: Incorrect number of operands for operator or function; operator or function: attribute_exists, number of operands: 2"
+		rangeErr   = "Invalid FilterExpression: List index is not within the allowable range; index: [99999999999]"
+	)
+
+	badN := &dynamodbtypes.AttributeValueMemberN{Value: "abc"}
+	bad := map[string]dynamodbtypes.AttributeValue{"zz": &dynamodbtypes.AttributeValueMemberS{Value: "x"}}
+
+	// q is a Query that has the key condition and the values of p, and what mod adds.
+	q := func(mod func(*dynamodb.QueryInput)) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+			mod(in)
+		}
+	}
+	// qNoKey is a Query without a key condition.
+	qNoKey := func(mod func(*dynamodb.QueryInput)) func(*dynamodb.QueryInput) {
+		return func(in *dynamodb.QueryInput) { mod(in) }
+	}
+	filter := func(in *dynamodb.QueryInput, expr string) { in.FilterExpression = aws.String(expr) }
+	zero, neg := aws.Int32(0), aws.Int32(-1)
+
+	return []searchErrCase{
+		// Query: Limit comes first, before the index, ConsistentRead and the expressions.
+		{"QueryLimit0", q(func(in *dynamodb.QueryInput) { in.Limit = zero }), nil, limit},
+		{"QueryLimitNegative", q(func(in *dynamodb.QueryInput) { in.Limit = neg }), nil, limit},
+		{"QueryLimit0BeforeUnknownIndex", q(func(in *dynamodb.QueryInput) { in.Limit = zero; in.IndexName = aws.String("nope") }), nil, limit},
+		{"QueryLimit0BeforeConsistentGSI", qNoKey(func(in *dynamodb.QueryInput) {
+			in.Limit = zero
+			in.IndexName = aws.String("gko")
+			in.ConsistentRead = aws.Bool(true)
+		}), nil, limit},
+		{"QueryLimit0BeforeNamesWithoutExpression", qNoKey(func(in *dynamodb.QueryInput) {
+			in.Limit = zero
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+		}), nil, limit},
+		{"QueryLimit0BeforeBadNameKey", q(func(in *dynamodb.QueryInput) {
+			in.Limit = zero
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+		}), nil, limit},
+		{"QueryLimit0BeforeFilterSyntax", q(func(in *dynamodb.QueryInput) { in.Limit = zero; filter(in, "x = = :p") }), nil, limit},
+		{"QueryLimit0BeforeKeyCondSyntax", func(in *dynamodb.QueryInput) {
+			in.Limit = zero
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, limit},
+		{"QueryLimitOne", q(func(in *dynamodb.QueryInput) { in.Limit = aws.Int32(1); filter(in, "x = = :p") }), nil, filterSyn},
+
+		// Query: the index, then names and values that no expression can use.
+		{"QueryUnknownIndexBeforeNamesWithoutExpression", qNoKey(func(in *dynamodb.QueryInput) {
+			in.IndexName = aws.String("nope")
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+		}), nil, noIndex},
+		{"QueryNamesWithoutExpression", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+		}), nil, namesOnly},
+		{"QueryNamesBeforeValuesWithoutExpression", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+		}), nil, namesOnly},
+		{"QueryValuesWithoutExpression", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+		}), nil, valuesOnly + ": FilterExpression and KeyConditionExpression are null"},
+		{"QueryValuesWithoutFilterOrKeyCondition", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+			in.ProjectionExpression = aws.String("a")
+		}), nil, valuesOnly + ": FilterExpression and KeyConditionExpression are null"},
+		{"QueryNamesWithOnlyProjection", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ProjectionExpression = aws.String("a")
+		}), nil, unusedName},
+		{"QueryValuesWithoutExpressionBeforeBadNumber", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues = map[string]dynamodbtypes.AttributeValue{":u": badN}
+		}), nil, valuesOnly + ": FilterExpression and KeyConditionExpression are null"},
+		{"QueryNamesWithoutExpressionBeforeBadKeys", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+			in.ExpressionAttributeValues = searchVals(":a-b", "x")
+		}), nil, namesOnly},
+
+		// Query: the keys of the names, then of the values, then the number values.
+		{"QueryBadNameKey", q(func(in *dynamodb.QueryInput) { in.ExpressionAttributeNames = map[string]string{"#a-b": "x"} }), nil, badNameKey},
+		{"QueryBadValueKey", q(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues[":a-b"] = &dynamodbtypes.AttributeValueMemberS{Value: "x"}
+		}), nil, badValKey},
+		{"QueryBadNameKeyBeforeBadValueKey", q(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+			in.ExpressionAttributeValues[":a-b"] = &dynamodbtypes.AttributeValueMemberS{Value: "x"}
+		}), nil, badNameKey},
+		{"QueryBadValueKeyBeforeBadNumber", q(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues[":a-b"] = &dynamodbtypes.AttributeValueMemberS{Value: "x"}
+			in.ExpressionAttributeValues[":c"] = badN
+		}), nil, badValKey},
+		{"QueryBadNameKeyBeforeKeyCondSyntax", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, badNameKey},
+		{"QueryBadNumberBeforeFilterSyntax", q(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues[":c"] = badN
+			filter(in, "x = = :p")
+		}), nil, badNumber},
+		{"QueryNameKeyWithoutHash", q(func(in *dynamodb.QueryInput) { in.ExpressionAttributeNames = map[string]string{"x": "x"} }), nil, `ExpressionAttributeNames contains invalid key: Syntax error; key: "x"`},
+		{"QueryValueKeyWithoutColon", q(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues["v"] = &dynamodbtypes.AttributeValueMemberS{Value: "x"}
+		}), nil, `ExpressionAttributeValues contains invalid key: Syntax error; key: "v"`},
+
+		// Query: each expression in full, filter then projection then key condition.
+		{"QueryFilterSyntaxOnly", q(func(in *dynamodb.QueryInput) { filter(in, "x = = :p") }), nil, filterSyn},
+		{"QueryFilterSyntaxBeforeProjection", q(func(in *dynamodb.QueryInput) {
+			filter(in, "x = = :p")
+			in.ProjectionExpression = aws.String("(")
+		}), nil, filterSyn},
+		{"QueryFilterSyntaxBeforeKeyCond", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.FilterExpression = aws.String("x = = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, filterSyn},
+		{"QueryFilterSyntaxBeforeItsUndeclaredName", q(func(in *dynamodb.QueryInput) { filter(in, "#n = = :p") }), nil, filterSyn},
+		{"QueryFilterOperandsBeforeItsUndeclaredName", q(func(in *dynamodb.QueryInput) { filter(in, "attribute_exists(x, y) AND #n = :p") }), nil, operands},
+		{"QueryFilterOperandsBeforeItsUndefinedValue", q(func(in *dynamodb.QueryInput) { filter(in, "attribute_exists(x, y) AND x = :zz") }), nil, operands},
+		{"QueryFilterSyntaxBeforeOperands", q(func(in *dynamodb.QueryInput) { filter(in, "attribute_exists(x, y) AND = :p") }), nil, filterSyn},
+		{"QueryFilterRangeBeforeOperands", q(func(in *dynamodb.QueryInput) { filter(in, "attribute_exists(x, y) AND l[99999999999] = :p") }), nil, rangeErr},
+		{"QueryFilterRangeBeforeItsUndeclaredName", q(func(in *dynamodb.QueryInput) { filter(in, "l[99999999999] = :p AND #n = :p") }), nil, rangeErr},
+		{"QueryFilterSyntaxAfterRange", q(func(in *dynamodb.QueryInput) { filter(in, "l[99999999999] = :p AND = :p") }), nil, filterSyn},
+		{"QueryFilterUndeclaredNameFirstInText", q(func(in *dynamodb.QueryInput) { filter(in, "#n = :zz") }), nil, "Invalid FilterExpression: " + undeclName},
+		{"QueryFilterUndefinedValueFirstInText", q(func(in *dynamodb.QueryInput) { filter(in, "x = :zz AND #n = :p") }), nil, "Invalid FilterExpression: " + undefValue},
+		{"QueryFilterUndeclaredNameBeforeProjectionSyntax", q(func(in *dynamodb.QueryInput) {
+			filter(in, "#n = :p")
+			in.ProjectionExpression = aws.String("(")
+		}), nil, "Invalid FilterExpression: " + undeclName},
+		{"QueryFilterUndefinedValueBeforeProjectionUndeclaredName", q(func(in *dynamodb.QueryInput) {
+			filter(in, "x = :zz")
+			in.ProjectionExpression = aws.String("#n")
+		}), nil, "Invalid FilterExpression: " + undefValue},
+		{"QueryFilterOperandsBeforeProjectionUndeclaredName", q(func(in *dynamodb.QueryInput) {
+			filter(in, "attribute_exists(x, y)")
+			in.ProjectionExpression = aws.String("#n")
+		}), nil, operands},
+		{"QueryFilterUndefinedValueBeforeKeyCondUndeclaredName", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("#n = :p")
+			in.FilterExpression = aws.String("x = :zz")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, "Invalid FilterExpression: " + undefValue},
+		{"QueryFilterSyntaxBeforeKeyCondUndeclaredName", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("#n = :p")
+			in.FilterExpression = aws.String("x = = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, filterSyn},
+		{"QueryFilterUndeclaredNameBeforeKeyCondRange", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = :p AND l[99999999999] = :p")
+			in.FilterExpression = aws.String("#n = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, "Invalid FilterExpression: " + undeclName},
+		{"QueryFilterListIndexBeforeProjection", q(func(in *dynamodb.QueryInput) {
+			filter(in, "l[:i] = :p")
+			in.ProjectionExpression = aws.String("(")
+		}), nil, filterSyn},
+		{"QueryProjectionListIndexAfterFilterUndeclaredName", q(func(in *dynamodb.QueryInput) {
+			filter(in, "#n = :p")
+			in.ProjectionExpression = aws.String("l[:i]")
+		}), nil, "Invalid FilterExpression: " + undeclName},
+		{"QueryProjectionSyntaxBeforeKeyCondSyntax", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.ProjectionExpression = aws.String("(")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, projSyn},
+		{"QueryProjectionUndeclaredNameBeforeKeyCondUndeclaredName", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("#k = :p")
+			in.ProjectionExpression = aws.String("#n")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, "Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #n"},
+		{"QueryProjectionRangeBeforeItsUndeclaredName", q(func(in *dynamodb.QueryInput) {
+			in.ProjectionExpression = aws.String("#n, l[99999999999]")
+		}), nil, "Invalid ProjectionExpression: List index is not within the allowable range; index: [99999999999]"},
+		{"QueryKeyCondSyntax", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, kcSyn},
+		{"QueryKeyCondSyntaxBeforeItsUndeclaredName", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("#n = = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, kcSyn},
+		{"QueryKeyCondSyntaxBeforeUnusedName", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, kcSyn},
+		{"QueryKeyCondSyntaxBeforeKeyShape", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("sk = = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, kcSyn},
+		{"QueryKeyCondSyntaxBeforeFilterKeyAttribute", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.FilterExpression = aws.String("sk = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, kcSyn},
+		{"QueryKeyCondSyntaxBeforeProjectionNotProjected", func(in *dynamodb.QueryInput) {
+			in.IndexName = aws.String("gko")
+			in.KeyConditionExpression = aws.String("g = = :p")
+			in.ProjectionExpression = aws.String("b")
+			in.ExpressionAttributeValues = searchVals(":p", "g")
+		}, nil, kcSyn},
+		{"QueryKeyCondSyntaxBeforeStartKey", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+			in.ExclusiveStartKey = bad
+		}, nil, kcSyn},
+		{"QueryKeyCondOperandsBeforeUnusedValue", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = :p AND begins_with(sk)")
+			in.ExpressionAttributeValues = searchVals(":p", "p", ":u", "x")
+		}, nil, "Invalid KeyConditionExpression: Incorrect number of operands for operator or function; operator or function: begins_with, number of operands: 1"},
+		{"QueryKeyCondUndeclaredNameBeforeUnusedValue", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("#n = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p", ":u", "x")
+		}, nil, "Invalid KeyConditionExpression: " + undeclName},
+
+		// Query: unused names, then unused values, then the rest.
+		{"QueryUnusedName", q(func(in *dynamodb.QueryInput) { in.ExpressionAttributeNames = map[string]string{"#u": "x"} }), nil, unusedName},
+		{"QueryUnusedValue", q(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeValues[":u"] = &dynamodbtypes.AttributeValueMemberS{Value: "x"}
+		}), nil, unusedVal},
+		{"QueryUnusedNameBeforeUnusedValue", q(func(in *dynamodb.QueryInput) {
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ExpressionAttributeValues[":u"] = &dynamodbtypes.AttributeValueMemberS{Value: "x"}
+		}), nil, unusedName},
+		{"QueryUnusedValueBeforeKeyShape", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("sk = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p", ":u", "x")
+		}, nil, unusedVal},
+		{"QueryUnusedValueIsATokenNotASubstring", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("pk = :pp")
+			in.ExpressionAttributeValues = searchVals(":pp", "p", ":p", "p")
+		}, nil, "Value provided in ExpressionAttributeValues unused in expressions: keys: {:p}"},
+
+		// Query: a missing key condition comes after the unused values and before everything below.
+		{"QueryNoKeyCondition", qNoKey(func(in *dynamodb.QueryInput) {}), nil, noKeyCond},
+		{"QueryNoKeyConditionWithFilter", qNoKey(func(in *dynamodb.QueryInput) {
+			filter(in, "x = :u")
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+		}), nil, noKeyCond},
+		{"QueryNoKeyConditionWithProjection", qNoKey(func(in *dynamodb.QueryInput) { in.ProjectionExpression = aws.String("a") }), nil, noKeyCond},
+		{"QueryFilterSyntaxBeforeNoKeyCondition", qNoKey(func(in *dynamodb.QueryInput) {
+			filter(in, "= :u")
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+		}), nil, filterSyn},
+		{"QueryProjectionSyntaxBeforeNoKeyCondition", qNoKey(func(in *dynamodb.QueryInput) { in.ProjectionExpression = aws.String("(") }), nil, projSyn},
+		{"QueryUnusedNameBeforeNoKeyCondition", qNoKey(func(in *dynamodb.QueryInput) {
+			filter(in, "x = :u")
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+		}), nil, unusedName},
+		{"QueryNoKeyConditionBeforeConsistentGSI", qNoKey(func(in *dynamodb.QueryInput) {
+			in.IndexName = aws.String("gko")
+			in.ConsistentRead = aws.Bool(true)
+		}), nil, noKeyCond},
+		{"QueryNoKeyConditionBeforeStartKey", qNoKey(func(in *dynamodb.QueryInput) { in.ExclusiveStartKey = bad }), nil, noKeyCond},
+		{"QueryNoKeyConditionBeforeStartKeyNumber", qNoKey(func(in *dynamodb.QueryInput) {
+			in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": badN}
+		}), nil, noKeyCond},
+		{"QueryNoKeyConditionBeforeSelect", qNoKey(func(in *dynamodb.QueryInput) { in.Select = dynamodbtypes.Select("BOGUS") }), nil, noKeyCond},
+		{"QueryFilterSyntaxBeforeStartKeyNumber", q(func(in *dynamodb.QueryInput) {
+			filter(in, "= :p")
+			in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": badN}
+		}), nil, filterSyn},
+		{"QueryConsistentGSIBeforeKeyShape", func(in *dynamodb.QueryInput) {
+			in.IndexName = aws.String("gko")
+			in.ConsistentRead = aws.Bool(true)
+			in.KeyConditionExpression = aws.String("pk = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "g")
+		}, nil, consistent},
+		{"QueryKeyShape", func(in *dynamodb.QueryInput) {
+			in.KeyConditionExpression = aws.String("sk = :p")
+			in.ExpressionAttributeValues = searchVals(":p", "p")
+		}, nil, shape},
+
+		// Scan: the index, ConsistentRead on a GSI, names and values without an expression, Limit.
+		{"ScanLimit0", nil, func(in *dynamodb.ScanInput) { in.Limit = zero }, limit},
+		{"ScanLimitNegative", nil, func(in *dynamodb.ScanInput) { in.Limit = neg }, limit},
+		{"ScanUnknownIndexBeforeLimit0", nil, func(in *dynamodb.ScanInput) { in.Limit = zero; in.IndexName = aws.String("nope") }, noIndex},
+		{"ScanConsistentGSIBeforeLimit0", nil, func(in *dynamodb.ScanInput) {
+			in.Limit = zero
+			in.IndexName = aws.String("gko")
+			in.ConsistentRead = aws.Bool(true)
+		}, consistent},
+		{"ScanConsistentGSIBeforeNamesWithoutExpression", nil, func(in *dynamodb.ScanInput) {
+			in.IndexName = aws.String("gko")
+			in.ConsistentRead = aws.Bool(true)
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+		}, consistent},
+		{"ScanUnknownIndexBeforeNamesWithoutExpression", nil, func(in *dynamodb.ScanInput) {
+			in.IndexName = aws.String("nope")
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+		}, noIndex},
+		{"ScanNamesWithoutExpressionBeforeLimit0", nil, func(in *dynamodb.ScanInput) {
+			in.Limit = zero
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+		}, namesOnly},
+		{"ScanValuesWithoutExpressionBeforeLimit0", nil, func(in *dynamodb.ScanInput) {
+			in.Limit = zero
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+		}, valuesOnly},
+		{"ScanNamesBeforeValuesWithoutExpression", nil, func(in *dynamodb.ScanInput) {
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+		}, namesOnly},
+		{"ScanValuesWithOnlyProjection", nil, func(in *dynamodb.ScanInput) {
+			in.ExpressionAttributeValues = searchVals(":u", "x")
+			in.ProjectionExpression = aws.String("a")
+		}, valuesOnly},
+		{"ScanNamesWithOnlyProjection", nil, func(in *dynamodb.ScanInput) {
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ProjectionExpression = aws.String("a")
+		}, unusedName},
+		{"ScanLimit0BeforeBadNameKey", nil, func(in *dynamodb.ScanInput) {
+			in.Limit = zero
+			in.FilterExpression = aws.String("x = x")
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+		}, limit},
+		{"ScanLimit0BeforeFilterSyntax", nil, func(in *dynamodb.ScanInput) {
+			in.Limit = zero
+			in.FilterExpression = aws.String("= x")
+		}, limit},
+		{"ScanLimit0BeforeStartKey", nil, func(in *dynamodb.ScanInput) { in.Limit = neg; in.ExclusiveStartKey = bad }, limit},
+		{"ScanLimit0BeforeSegment", nil, func(in *dynamodb.ScanInput) { in.Limit = zero; in.Segment = aws.Int32(0) }, limit},
+
+		// Scan: keys of the names and values, number values, then the filter and the projection.
+		{"ScanBadNameKey", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = x")
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+		}, badNameKey},
+		{"ScanBadNameKeyBeforeBadValueKey", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = :v")
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+			in.ExpressionAttributeValues = searchVals(":v", "x", ":a-b", "x")
+		}, badNameKey},
+		{"ScanBadValueKeyBeforeBadNumber", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x", ":a-b", "x")
+			in.ExpressionAttributeValues[":c"] = badN
+		}, badValKey},
+		{"ScanBadNameKeyBeforeFilterSyntax", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ExpressionAttributeNames = map[string]string{"#a-b": "x"}
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+		}, badNameKey},
+		{"ScanBadNumberBeforeFilterSyntax", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ExpressionAttributeValues = map[string]dynamodbtypes.AttributeValue{":v": badN}
+		}, badNumber},
+		{"ScanFilterSyntax", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = = :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+		}, filterSyn},
+		{"ScanFilterUndeclaredName", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("#n = :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+		}, "Invalid FilterExpression: " + undeclName},
+		{"ScanFilterUndefinedValueFirstInText", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = :zz AND #n = :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+		}, "Invalid FilterExpression: " + undefValue},
+		{"ScanFilterOperands", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("attribute_exists(x, y) AND #n = :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+		}, operands},
+		{"ScanFilterListIndex", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("l[:i] = :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+		}, filterSyn},
+		{"ScanFilterSyntaxBeforeProjectionSyntax", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ProjectionExpression = aws.String("(")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+		}, filterSyn},
+		{"ScanFilterUndefinedValueBeforeProjectionUndeclaredName", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = :zz")
+			in.ProjectionExpression = aws.String("#n")
+		}, "Invalid FilterExpression: " + undefValue},
+		{"ScanProjectionSyntax", nil, func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String("(") }, projSyn},
+		// A blank expression is not an absent one: only "" is. Local fails each as a syntax error
+		// (and a single name too), on an empty table as on a full one.
+		{"ScanBlankFilter", nil, func(in *dynamodb.ScanInput) { in.FilterExpression = aws.String("   ") }, filterSyn},
+		{"ScanBlankProjection", nil, func(in *dynamodb.ScanInput) { in.ProjectionExpression = aws.String("   ") }, projSyn},
+		{"ScanSingleNameFilter", nil, func(in *dynamodb.ScanInput) { in.FilterExpression = aws.String("x") }, filterSyn},
+		{"QueryBlankFilter", q(func(in *dynamodb.QueryInput) { filter(in, "   ") }), nil, filterSyn},
+		{"QueryBlankProjection", q(func(in *dynamodb.QueryInput) { in.ProjectionExpression = aws.String("   ") }), nil, projSyn},
+		{"QuerySingleNameFilter", q(func(in *dynamodb.QueryInput) { filter(in, "x") }), nil, filterSyn},
+		{"QueryBlankKeyCondition", qNoKey(func(in *dynamodb.QueryInput) { in.KeyConditionExpression = aws.String("   ") }), nil, kcSyn},
+		{"QuerySingleNameKeyCondition", qNoKey(func(in *dynamodb.QueryInput) { in.KeyConditionExpression = aws.String("pk") }), nil, kcSyn},
+		{"ScanProjectionSyntaxBeforeUnusedName", nil, func(in *dynamodb.ScanInput) {
+			in.ProjectionExpression = aws.String("(")
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+		}, projSyn},
+		{"ScanFilterSyntaxBeforeUnusedValue", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x", ":u", "x")
+		}, filterSyn},
+		{"ScanUnusedNameBeforeUnusedValue", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = :v")
+			in.ExpressionAttributeNames = map[string]string{"#u": "x"}
+			in.ExpressionAttributeValues = searchVals(":v", "x", ":u", "x")
+		}, unusedName},
+		{"ScanUnusedValueBeforeStartKey", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("x = :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x", ":u", "x")
+			in.ExclusiveStartKey = bad
+		}, unusedVal},
+		{"ScanFilterSyntaxBeforeStartKey", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+			in.ExclusiveStartKey = bad
+		}, filterSyn},
+		{"ScanFilterSyntaxBeforeStartKeyNumber", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+			in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": badN}
+		}, filterSyn},
+		{"ScanFilterSyntaxBeforeSelect", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+			in.Select = dynamodbtypes.Select("BOGUS")
+		}, filterSyn},
+		{"ScanFilterSyntaxBeforeSegment", nil, func(in *dynamodb.ScanInput) {
+			in.FilterExpression = aws.String("= :v")
+			in.ExpressionAttributeValues = searchVals(":v", "x")
+			in.Segment = aws.Int32(0)
+		}, filterSyn},
+		{"ScanProjectionSyntaxBeforeNotProjected", nil, func(in *dynamodb.ScanInput) {
+			in.IndexName = aws.String("gko")
+			in.ProjectionExpression = aws.String("(")
+		}, projSyn},
+	}
+}
+
+// Local reports every request error before it reads an item, so each case fails the same way on a
+// table with an item and on an empty one (#242).
+func TestE2E_ValidationOrder_SearchRequestErrors(t *testing.T) {
+	cases := searchErrCases()
+
+	for _, empty := range []bool{false, true} {
+		suffix := "WithItem"
+		if empty {
+			suffix = "EmptyTable"
+		}
+
+		t.Run(suffix, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+						t.Helper()
+						ctx := context.Background()
+
+						paritySelectTable(ctx, t, client)
+
+						if empty {
+							_, err := client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+								TableName: aws.String(paritySelectTableName),
+								Key:       map[string]dynamodbtypes.AttributeValue{"pk": fzS("p"), "sk": fzS("s")},
+							})
+							require.NoError(t, err)
+						}
+
+						var got string
+
+						if tc.query != nil {
+							in := &dynamodb.QueryInput{TableName: aws.String(paritySelectTableName)}
+							tc.query(in)
+
+							_, err := client.Query(ctx, in)
+							got = fuzzErrString(err)
+						} else {
+							in := &dynamodb.ScanInput{TableName: aws.String(paritySelectTableName)}
+							tc.scan(in)
+
+							_, err := client.Scan(ctx, in)
+							got = fuzzErrString(err)
+						}
+
+						require.Contains(t, got, tc.want)
+
+						return got
+					})
+				})
+			}
+		})
+	}
 }

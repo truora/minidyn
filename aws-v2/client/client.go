@@ -641,17 +641,7 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 		return nil, mapKnownError(err)
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if err = table.ValidateSearchIndex(aws.ToString(input.IndexName)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	err = validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.KeyConditionExpression), aws.ToString(input.FilterExpression), aws.ToString(input.ProjectionExpression))
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	indexName := aws.ToString(input.IndexName)
 
 	if input.ScanIndexForward == nil {
@@ -709,22 +699,7 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		return nil, mapKnownError(err)
 	}
 
-	// Stopgap until #243 moves the unused-placeholder pre-check into core: DynamoDB Local
-	// reports a missing table and an unknown index before unused names and values.
-	if err = table.ValidateSearchIndex(aws.ToString(input.IndexName)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	// Stopgap until #243: DynamoDB Local reports ConsistentRead on a GSI right after the unknown index for a Scan.
-	if err = table.ValidateConsistentRead(aws.ToString(input.IndexName), aws.ToBool(input.ConsistentRead)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	err = validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.ProjectionExpression), aws.ToString(input.FilterExpression))
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
+	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	indexName := aws.ToString(input.IndexName)
 
 	res, err := table.SearchData(core.QueryInput{
@@ -732,6 +707,7 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		ExpressionAttributeValues: mapDynamoToTypesMapItem(input.ExpressionAttributeValues),
 		Aliases:                   input.ExpressionAttributeNames,
 		Limit:                     int64(aws.ToInt32(input.Limit)),
+		LimitSet:                  input.Limit != nil,
 		ExclusiveStartKey:         mapDynamoToTypesStartKey(input.ExclusiveStartKey),
 		FilterExpression:          aws.ToString(input.FilterExpression),
 		ProjectionExpression:      aws.ToString(input.ProjectionExpression),

@@ -283,6 +283,70 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 	return nil
 }
 
+// ValidateSearchExpression checks a FilterExpression or KeyConditionExpression of a Query or Scan
+// in full, before any item is read, in the order DynamoDB Local does (#242): the syntax (a list
+// index that is not a literal comes with it), a literal list index above the range, a function
+// called with the wrong number of operands, and then the first placeholder the request does not
+// declare, an undeclared #name or an undefined :value, whichever comes first in the text. Local
+// checks the expressions of a search one at a time, each in full, so a caller passes them in
+// request order.
+func ValidateSearchExpression(label, expression string, aliases map[string]string, values map[string]*types.Item) error {
+	if expression == "" {
+		return nil
+	}
+
+	parsed := parseCondition(expression)
+
+	if len(parsed.errs) != 0 {
+		if parsed.indexSyntax != "" {
+			return &syntaxErrorAtToken{expressionType: label, detail: parsed.indexSyntax}
+		}
+
+		detail := strings.Join(parsed.errs, "; ")
+
+		// The parser words some errors as "Syntax error; ...": the prefix is not said twice.
+		detail = strings.TrimPrefix(detail, ErrSyntaxError.Error()+"; ")
+
+		return fmt.Errorf("Invalid %s: %w; %s", label, ErrSyntaxError, detail) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+	}
+
+	// Only "" is no expression: a blank one parses to nothing and is a syntax error.
+	if parsed.conditional == nil || parsed.conditional.Expression == nil {
+		return fmt.Errorf("Invalid %s: %w; empty expression", label, ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+	}
+
+	if parsed.indexRange != "" {
+		return &listIndexRangeError{expressionType: label, message: parsed.indexRange}
+	}
+
+	if parsed.operandErr != nil {
+		return &operandCountError{expressionType: label, cause: parsed.operandErr}
+	}
+
+	return ValidateSearchPlaceholders(label, expression, aliases, values)
+}
+
+// ValidateSearchPlaceholders is the last part of ValidateSearchExpression: the first placeholder
+// of the expression the request does not declare, in the order of the text. An expression a native
+// matcher handles has no DynamoDB syntax to check, but its placeholders still must be declared.
+func ValidateSearchPlaceholders(label, expression string, aliases map[string]string, values map[string]*types.Item) error {
+	for _, name := range exprScan(expression).Order {
+		if strings.HasPrefix(name, "#") {
+			if _, ok := aliases[name]; !ok {
+				return &undeclaredAttributeNameError{expressionType: label, name: name}
+			}
+
+			continue
+		}
+
+		if _, ok := values[name]; !ok {
+			return &undeclaredAttributeValueError{expressionType: label, value: name}
+		}
+	}
+
+	return nil
+}
+
 // validateUpdateOperandCounts reports a built-in function of an update expression called with the
 // wrong number of operands. DynamoDB Local looks for it after the undeclared names and undefined
 // values of that expression, and before the condition.
@@ -349,6 +413,47 @@ func HasUndeclaredExpressionAttributeNames(expression string, declared func(stri
 	names, _ := exprPlaceholders(expression)
 
 	return slices.ContainsFunc(names, func(name string) bool { return !declared(name) })
+}
+
+// UnusedPlaceholders returns, sorted, the keys of aliases and of values that none of the
+// expressions uses: DynamoDB rejects them once the expressions are valid. A placeholder is used
+// when it is a token of an expression, not when its text is part of another (":p" is not used by
+// ":pp"). valueExprs are the expressions that can use a value, nameExprs the ones that can use a
+// name.
+func UnusedPlaceholders(aliases map[string]string, values map[string]*types.Item, nameExprs, valueExprs []string) (names, vals []string) {
+	usedNames := map[string]bool{}
+	usedValues := map[string]bool{}
+
+	for _, e := range nameExprs {
+		n, _ := exprPlaceholders(e)
+		for _, name := range n {
+			usedNames[name] = true
+		}
+	}
+
+	for _, e := range valueExprs {
+		_, v := exprPlaceholders(e)
+		for _, name := range v {
+			usedValues[name] = true
+		}
+	}
+
+	for name := range aliases {
+		if !usedNames[name] {
+			names = append(names, name)
+		}
+	}
+
+	for name := range values {
+		if !usedValues[name] {
+			vals = append(vals, name)
+		}
+	}
+
+	slices.Sort(names)
+	slices.Sort(vals)
+
+	return names, vals
 }
 
 // HasUndeclaredExpressionAttributeValues reports whether expression references a value

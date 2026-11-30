@@ -42,14 +42,15 @@ allowlist entry that names it.
 
 A syntax error is compared in full, label, token and context
 (`TestE2E_SyntaxErrorText`, #188): `Invalid UpdateExpression: Syntax error; token:
-"=", near: "= ="`. The tests do not send the texts for which Local fails with
-`The request processing has failed because of an unknown error, exception or
-failure.` instead of a syntax error: an expression with a tab or a newline, or
-with a double quote. minidyn answers those with a syntax error. A function name,
-a function used where it is not allowed and a reserved word are compared too,
-but only against a table that holds an item, because minidyn finds them when it
-evaluates the expression; a reserved word below the first step of a path
-(`a.name`) is not found at all.
+"=", near: "= ="`. A tab, a newline and a carriage return are white space and a
+double quote is a token no rule takes, in Local as in minidyn, so texts with
+them are compared too, as errors and as expressions that evaluate. The
+`...Accepted` cases hold the texts DynamoDB takes (a parenthesized sum, an
+attribute named `size`), and `TestSyntaxCheckAcceptsTheValidLists` checks that
+minidyn's syntax check takes them. A function name, a function used where it is
+not allowed and a reserved word are compared too, but only against a table that
+holds an item, because minidyn finds them when it evaluates the expression; a
+reserved word below the first step of a path (`a.name`) is not found at all.
 
 ### Intentional divergences
 

@@ -889,8 +889,8 @@ func TestUpdate(t *testing.T) {
 	newTable.Clear()
 }
 
-// A native updater is registered under free-form text, so the update expression must not be
-// parsed as DynamoDB syntax before it runs (#296); its placeholders are still checked.
+// A text registered with a native updater skips the syntax check, so free-form text runs (#296);
+// its placeholders are still checked. A text that is not registered gets a normal syntax error.
 func TestUpdate_nativeUpdaterWithFreeFormText(t *testing.T) {
 	t.Parallel()
 
@@ -919,8 +919,8 @@ func TestUpdate_nativeUpdaterWithFreeFormText(t *testing.T) {
 
 	input.UpdateExpression = "bump #n"
 	_, err = newTable.Update(input)
-	// Only the registered text is a native updater: any other is DynamoDB syntax, and is rejected
-	// as DynamoDB does.
+	// A text registered with a native updater skips the syntax check, since it is not DynamoDB
+	// syntax; any other text, as "bump #n" here, gets a normal syntax error.
 	require.ErrorContains(t, err, `Invalid UpdateExpression: Syntax error; token: "bump", near: "bump #n"`)
 }
 

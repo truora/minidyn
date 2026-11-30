@@ -799,24 +799,12 @@ func TestErrorHandling(t *testing.T) {
 			"syntax error; token: :x",
 		},
 		{
-			"NOT :x",
-			"syntax error; token: :x",
-		},
-		{
 			"size(:a)",
 			"type not supported: size BOOL",
 		},
 		{
 			"undefined(:a)",
 			"Invalid function name; function: undefined",
-		},
-		{
-			"NOT :nil",
-			"syntax error; token: :nil",
-		},
-		{
-			"NOT :notfound",
-			"syntax error; token: :notfound",
 		},
 		{
 			"size(:notfound) AND :a = :b",
@@ -956,8 +944,9 @@ func TestEvalReservedKeywords(t *testing.T) {
 		expectedMessage string
 	}{
 		{
-			"size = :x",
-			"Attribute name is a reserved keyword; reserved keyword: size",
+			// DynamoDB Local does not reserve size.
+			"size = :y",
+			"",
 		},
 		{
 			"hash = :x",

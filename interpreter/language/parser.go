@@ -314,6 +314,8 @@ func (p *Parser) parseIndexExpression(left Expression) Expression {
 
 	// DynamoDB takes only an integer literal as a list index: a placeholder, a name or a keyword
 	// is a syntax error (#164), so the parse carries it and no expression is evaluated to find it.
+	// CheckSyntax reports that error first, before any parse, so only the parser's unit tests reach
+	// this branch.
 	if expression.Token.Type == LBRACKET && p.curToken.Type != EOF {
 		p.checkListIndex()
 	}

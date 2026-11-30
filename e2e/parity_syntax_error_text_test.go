@@ -8,6 +8,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/truora/minidyn/interpreter/language"
 )
 
 // Parity for the text of a syntax error (#188). DynamoDB Local words every one as
@@ -31,6 +33,10 @@ var syntaxConditions = []string{
 	"a-b = :v", "a.AND = :v", "AND.a = :v", "a AND = :v", "é = :v", "a = :v AND (", "a = :v AND )", "()", "(", ")",
 	",", "a , b", "= :v", ":v", "  = x", "  FOO a", " ", "a = :v b   ", "(a)", "NOT (a)", "(a) AND (b = :v)",
 	"(a) = :v AND", "a = (b = :v)", "a BETWEEN :v AND (:v = :v)",
+	// A tab, a newline and a carriage return are white space, so the token and the context keep them;
+	// a double quote is a token no rule takes.
+	"a\t= = :v", "a\n= = :v", "a = =\r:v", "a = = \t:v", "a = :v\t b", "a = :v\n", "a = :v\nAND", "a = :v\t,",
+	"a = :v\"", "\"a\" = :v", "a = \"x\"", "a = = \"x\"", "a = :v \"", "a = :v AND\n",
 }
 
 // syntaxUpdates are texts of an update expression that do not parse.
@@ -46,12 +52,20 @@ var syntaxUpdates = []string{
 	"SET a = 1", "SET a = :v, SET b = :v", "SET a = foo(", "SET a = foo()", "SET a = foo(:v,)", "SET a.1 = :v",
 	"SET a.[1] = :v", "SET a[1]b = :v", "SET a = :v.b", "SET a[01] = :v", "set a = = x", "SET SET = :v", "  ",
 	"SET a = ()", "SET a = (:v))", "ADD a size(b)", "ADD a (:v)",
+	// A parenthesized sum is a whole value: it takes no operator after it, and nothing after an
+	// operator is a sum.
+	"SET a = :w - (n - :w)", "SET a = :w - (n + :w)", "SET a = :w + (n + :w)", "SET a = (n + :w) + :w",
+	"SET a = (n + :w) - :w", "SET a = (n + (a + :w))", "SET a = ((n + :w) + :w)", "SET a = (n + :w + :w)",
+	"SET a = ((n + :w) + (a + :w))", "SET a = (n + :w) + (a + :w)", "SET a = (n",
+	"SET a\t= = :v", "SET a\n= = :v", "SET a = =\r:v", "SET a = :v\t,", "SET a = :v\n,", "SET a = \"x\"",
+	"SET \"a\" = :v", "SET a = :v, \"b\"", "SET a = :v\"", "REMOVE a\t,", "REMOVE a\n b\tc", "ADD a\t:v\tb",
 }
 
 // syntaxProjections are texts of a projection expression that do not parse.
 var syntaxProjections = []string{
 	"a,", ",a", "a b", "a.", "a..b", "(a)", "a[", "a[1", "a[x]", "a[1]]", "#", ":v", "a = b", "a,,b", "a.b c", "#n.",
 	"a[1].", "size(a)", "a +", "a ,  ", "a[01]", "a[007]", "a[0 1]", "a[ x ]", "a[-1]", "a[]", "a[ ", "  ",
+	"a,\tb c", "a,\nb\nc", "a\r,\rb c", "\t", "\n", "a,\"b\"", "\"", "\"a\"", "a[1\t", "a[\t]", "a.\n",
 }
 
 // syntaxKeyConditions are texts of a key condition that do not parse, and some that parse and are
@@ -68,6 +82,31 @@ var syntaxKeyConditions = []string{
 	"pk = :v AND begins_with(a.x, :v)", "a[1] = :v AND sk = :v",
 	// size() is a number, which begins_with does not take.
 	"pk = :v AND begins_with(:v, size(b))", "pk = :v AND begins_with(sk, size(b))", "pk = :v AND begins_with(size(b), :v)",
+	"pk\t= = :v", "pk =\n= :v", "pk = :v\r AND", "pk = :v\"", "\"pk\" = :v", "pk = :v AND \"sk\" = :v", "pk = :v\tsk",
+}
+
+// acceptedConditions, acceptedUpdates, acceptedProjections and acceptedKeyConditions are texts DynamoDB
+// takes. They declare :v, a string, and :w, a number, and the item holds n and size, numbers.
+var acceptedConditions = []string{
+	"a\t= :v", "a\n= :v", "a =\r:v", "\ta = :v", "a = :v\t", "a = :v AND\tn = :w", "a = :v\r\n AND\n n = :w",
+	"size = :w", "size > :w", "attribute_exists(size)", "size(size) > :w", "size(a) = :w AND size = :w",
+	"NOT size = :w", "attribute_not_exists(size)", "(size) = :w", "size BETWEEN :w AND :w", "size IN (:w, :w)",
+}
+
+var acceptedUpdates = []string{
+	"SET a = (n + :w)", "SET a = ((n) + :w)", "SET a = (:w)", "SET a = :w + (n)", "SET a = (n - :w)",
+	"SET a = (if_not_exists(n, :w) + :w)", "SET a = :w - (if_not_exists(n, :w))", "SET a = (n)",
+	"SET a\t= :v", "SET\na = :v", "SET a = :v\r\nREMOVE b", "\tSET a = :v\t", "SET a = n\t+\n:w",
+	"SET size = :w", "REMOVE size", "SET a = size + :w", "SET size = size + :w", "ADD size :w",
+}
+
+var acceptedProjections = []string{
+	"size", "a,\tb", "a,\nb", "a\r,\rn", "size, a", "a.size", "a[1]\n.size", "\ta\t",
+}
+
+var acceptedKeyConditions = []string{
+	"pk\t= :v", "pk =\n:v", "pk = :v\r", "pk = :v AND\tsk = :v", "pk = :v AND begins_with(sk,\n:v)",
+	"pk = :v AND sk BETWEEN\t:v\nAND :v",
 }
 
 // semanticConditions parse, and DynamoDB rejects them for a function or a name, with its own text
@@ -88,11 +127,21 @@ var semanticUpdates = []string{
 // syntaxValues declares the :v placeholder of a text that uses it: Local reports a syntax error
 // before an unused value, but not every front end of minidyn does yet.
 func syntaxValues(text string) map[string]dynamodbtypes.AttributeValue {
-	if !strings.Contains(text, ":v") {
+	values := map[string]dynamodbtypes.AttributeValue{}
+
+	if strings.Contains(text, ":v") {
+		values[":v"] = fzS("x")
+	}
+
+	if strings.Contains(text, ":w") {
+		values[":w"] = fzN("1")
+	}
+
+	if len(values) == 0 {
 		return nil
 	}
 
-	return map[string]dynamodbtypes.AttributeValue{":v": fzS("x")}
+	return values
 }
 
 // syntaxTextRun sends each text with send, and lists what each answered. An item is stored first,
@@ -104,6 +153,7 @@ func syntaxTextRun(texts []string, send func(ctx context.Context, client *dynamo
 
 		item := fuzzKey("a", "1")
 		item["n"] = fzN("1")
+		item["size"] = fzN("1")
 		fuzzSetup(ctx, t, client, item)
 
 		var out strings.Builder
@@ -184,6 +234,10 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		t.Run(name+"Semantic", func(t *testing.T) {
 			RunE2E(t, syntaxTextRun(semanticConditions, send))
 		})
+
+		t.Run(name+"Accepted", func(t *testing.T) {
+			RunE2E(t, syntaxTextRun(acceptedConditions, send))
+		})
 	}
 
 	updates := map[string]func(ctx context.Context, client *dynamodb.Client, text string) error{
@@ -212,6 +266,10 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 
 		t.Run(name+"Semantic", func(t *testing.T) {
 			RunE2E(t, syntaxTextRun(semanticUpdates, send))
+		})
+
+		t.Run(name+"Accepted", func(t *testing.T) {
+			RunE2E(t, syntaxTextRun(acceptedUpdates, send))
 		})
 	}
 
@@ -254,15 +312,50 @@ func TestE2E_SyntaxErrorText(t *testing.T) {
 		t.Run(name+"Projection", func(t *testing.T) {
 			RunE2E(t, syntaxTextRun(syntaxProjections, send))
 		})
+
+		t.Run(name+"ProjectionAccepted", func(t *testing.T) {
+			RunE2E(t, syntaxTextRun(acceptedProjections, send))
+		})
+	}
+
+	queryKey := func(ctx context.Context, client *dynamodb.Client, text string) error {
+		_, err := client.Query(ctx, &dynamodb.QueryInput{
+			TableName: &table, KeyConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
+		})
+
+		return err
 	}
 
 	t.Run("QueryKeyCondition", func(t *testing.T) {
-		RunE2E(t, syntaxTextRun(syntaxKeyConditions, func(ctx context.Context, client *dynamodb.Client, text string) error {
-			_, err := client.Query(ctx, &dynamodb.QueryInput{
-				TableName: &table, KeyConditionExpression: optional(text), ExpressionAttributeValues: syntaxValues(text),
-			})
-
-			return err
-		}))
+		RunE2E(t, syntaxTextRun(syntaxKeyConditions, queryKey))
 	})
+
+	t.Run("QueryKeyConditionAccepted", func(t *testing.T) {
+		RunE2E(t, syntaxTextRun(acceptedKeyConditions, queryKey))
+	})
+}
+
+// The texts above that DynamoDB takes pass minidyn's syntax check: the lists are the reverse of
+// the errors, which the parity tests compare, so a text Local accepts is not rejected here. It needs
+// no Docker.
+func TestSyntaxCheckAcceptsTheValidLists(t *testing.T) {
+	lists := []struct {
+		kind  language.SyntaxKind
+		texts []string
+	}{
+		{language.ConditionSyntax, acceptedConditions},
+		{language.ConditionSyntax, semanticConditions},
+		{language.ConditionSyntax, acceptedKeyConditions},
+		{language.UpdateSyntax, acceptedUpdates},
+		{language.UpdateSyntax, semanticUpdates},
+		{language.ProjectionSyntax, acceptedProjections},
+	}
+
+	for _, list := range lists {
+		for _, text := range list.texts {
+			if got := language.CheckSyntax(list.kind, text); got != "" {
+				t.Errorf("CheckSyntax(%d, %q) = %s, want no syntax error", list.kind, text, got)
+			}
+		}
+	}
 }

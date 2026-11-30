@@ -1,6 +1,6 @@
 # Check the syntax of an expression with DynamoDB's grammar before parsing it
 
-**Status:** Accepted
+**Status:** Proposed
 
 ## Context
 
@@ -90,12 +90,13 @@ operand of `BETWEEN` give Local's `Multiple attribute names used in one conditio
 `SET expression must have at least one action`, `invalid function name; ...`) must match
 DynamoDB's. There are now two readers of the grammar, the checker and the parser, and a text
 must satisfy both; `TestParserAcceptsWhatSyntaxCheckAccepts` keeps them from disagreeing about a
-text the checker takes. The grammar of an operand is written twice.
+text the checker takes, and `checkParserErrors` (in the parser's unit tests) and
+`TestSyntaxCheckAcceptsTheValidLists` (in the parity suite) do the same for a text the parser or
+Local takes. The grammar of an operand is written twice.
 
-**Neutral.** An expression with a tab or a newline, or a double quote, gets a syntax error from
-minidyn; Local answers `The request processing has failed because of an unknown error,
-exception or failure.`, so the parity suite does not compare them. A function name, a function
-used the wrong way and a reserved word are still found when the expression is evaluated, not
+**Neutral.** A tab, a newline and a carriage return are white space, and a double quote is a
+syntax error, in minidyn as in Local; the parity suite compares texts with them. A function
+name, a function used the wrong way and a reserved word are still found when the expression is evaluated, not
 when it is validated, so a request that evaluates nothing (a filter on an empty table) does not
 report them. The unused names and values are still reported ahead of a generic syntax error by
 the front ends' pre-check (`validateExpressionAttributes`), except where the text has a list

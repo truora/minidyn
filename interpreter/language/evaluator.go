@@ -208,10 +208,6 @@ func evalConditional(n *ConditionalExpression, env *Environment) Object {
 }
 
 func evalPrefixExpression(node *PrefixExpression, env *Environment) Object {
-	if isExpressionIdentifier(node.Right) {
-		return newError(syntaxErrorTemplate, node.Right.String())
-	}
-
 	right := Eval(node.Right, env)
 	if isError(right) {
 		return right

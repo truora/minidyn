@@ -2,6 +2,7 @@ package language
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -9,9 +10,12 @@ func TestParsingPrefixExpressions(t *testing.T) {
 	prefixTests := []struct {
 		input    string
 		operator string
-		value    any
+		left     any
+		infix    string
+		right    any
 	}{
-		{"NOT :b", "NOT", ":b"},
+		{"NOT :b = #a", "NOT", ":b", "=", "#a"},
+		{"NOT :b <> #a", "NOT", ":b", "<>", "#a"},
 	}
 
 	for _, tt := range prefixTests {
@@ -30,7 +34,7 @@ func TestParsingPrefixExpressions(t *testing.T) {
 				tt.operator, exp.Operator)
 		}
 
-		if !testLiteralExpression(t, exp.Right, tt.value) {
+		if !testInfixExpression(t, exp.Right, tt.left, tt.infix, tt.right) {
 			return
 		}
 	}
@@ -47,8 +51,6 @@ func TestParsingInfixExpressions(t *testing.T) {
 		{"#a <> :a", "#a", "<>", ":a"},
 		{"#a > :a", "#a", ">", ":a"},
 		{"#a <= :a", "#a", "<=", ":a"},
-		{"#a AND :a", "#a", "AND", ":a"},
-		{"#a OR :a", "#a", "OR", ":a"},
 	}
 
 	for _, tt := range infixTests {
@@ -70,10 +72,10 @@ func TestParsingIndexExpressions(t *testing.T) {
 		left     any
 		indexVal any
 	}{
-		{"a[2]", "a", "2"},
-		{"#a[1]", "#a", "1"},
-		{"#a[1][2]", "(#a[1])", "2"},
-		{"a.f", "a", "f"},
+		{"a[2] = :v", "a", "2"},
+		{"#a[1] = :v", "#a", "1"},
+		{"#a[1][2] = :v", "(#a[1])", "2"},
+		{"a.f = :v", "a", "f"},
 	}
 
 	for _, tt := range indexTests {
@@ -82,9 +84,14 @@ func TestParsingIndexExpressions(t *testing.T) {
 		conditional := p.ParseConditionalExpression()
 		checkParserErrors(t, p)
 
-		opExp, ok := conditional.Expression.(*IndexExpression)
+		comparison, ok := conditional.Expression.(*InfixExpression)
 		if !ok {
-			t.Fatalf("exp is not IndexExpression. got=%T(%s)", conditional.Expression, conditional.Expression)
+			t.Fatalf("exp is not InfixExpression. got=%T(%s)", conditional.Expression, conditional.Expression)
+		}
+
+		opExp, ok := comparison.Left.(*IndexExpression)
+		if !ok {
+			t.Fatalf("left is not IndexExpression. got=%T(%s)", comparison.Left, comparison.Left)
 		}
 
 		testIndexExpression(t, opExp, tt.left, tt.indexVal)
@@ -150,28 +157,28 @@ func TestOperatorPrecedenceParsing(t *testing.T) {
 		expected string
 	}{
 		{
-			":a > :b = #a < #b",
-			"((:a > :b) = (#a < #b))",
+			"#a = :a AND #b = :b",
+			"((#a = :a) AND (#b = :b))",
 		},
 		{
-			":a < :b <> #a > #b",
-			"((:a < :b) <> (#a > #b))",
+			"#a = :a OR #b = :b",
+			"((#a = :a) OR (#b = :b))",
 		},
 		{
 			"NOT(:a = #a)",
 			"(NOT(:a = #a))",
 		},
 		{
-			"a OR b AND c",
-			"(a OR (b AND c))",
+			"a = :v OR b = :v AND c = :v",
+			"((a = :v) OR ((b = :v) AND (c = :v)))",
 		},
 		{
-			":a AND :x < :y",
-			"(:a AND (:x < :y))",
+			":a = :b AND :x < :y",
+			"((:a = :b) AND (:x < :y))",
 		},
 		{
-			"attribute_exists(:b) AND begins_with(:b, #s) OR #c",
-			"((attribute_exists(:b) AND begins_with(:b, #s)) OR #c)",
+			"attribute_exists(:b) AND begins_with(:b, #s) OR attribute_exists(#c)",
+			"((attribute_exists(:b) AND begins_with(:b, #s)) OR attribute_exists(#c))",
 		},
 		{
 			":a = size(:s)",
@@ -190,8 +197,8 @@ func TestOperatorPrecedenceParsing(t *testing.T) {
 			"((NOT(:a > size(:s))) OR (size(:c) = :a))",
 		},
 		{
-			"a[0][0]",
-			"((a[0])[0])",
+			"a[0][0] = :v",
+			"(((a[0])[0]) = :v)",
 		},
 		{
 			":a IN (:b, :c)",
@@ -319,13 +326,46 @@ func testIdentifier(t *testing.T, exp Expression, value string) bool {
 	return true
 }
 
+// checkParserErrors fails the test when the parser reports an error for a text that a test
+// presents as valid. It also holds the parser to the syntax check: a text the parser accepts in a
+// unit test has to pass CheckSyntax too (the reverse of TestParserAcceptsWhatSyntaxCheckAccepts),
+// so the parser's tests do not drift to texts DynamoDB rejects. The kind is an update when the
+// text starts with a clause keyword and a condition otherwise.
 func checkParserErrors(t *testing.T, p *Parser) {
+	t.Helper()
+
+	checkParserErrorsOfKind(t, p, conditionOrUpdateKind(p.l.input))
+}
+
+// checkProjectionParserErrors is checkParserErrors for a projection expression.
+func checkProjectionParserErrors(t *testing.T, p *Parser) {
+	t.Helper()
+
+	checkParserErrorsOfKind(t, p, ProjectionSyntax)
+}
+
+func conditionOrUpdateKind(input string) SyntaxKind {
+	first, _, _ := strings.Cut(strings.TrimSpace(input), " ")
+	if updateClauses[strings.ToUpper(first)] {
+		return UpdateSyntax
+	}
+
+	return ConditionSyntax
+}
+
+func checkParserErrorsOfKind(t *testing.T, p *Parser, kind SyntaxKind) {
+	t.Helper()
+
 	if p.IsUnsupportedExpression() {
 		t.Errorf("parser error: %q", "unsupported feature")
 	}
 
 	errors := p.Errors()
 	if len(errors) == 0 {
+		if got := CheckSyntax(kind, p.l.input); got != "" {
+			t.Errorf("the parser accepts %q (kind %d), CheckSyntax reports %s", p.l.input, kind, got)
+		}
+
 		return
 	}
 

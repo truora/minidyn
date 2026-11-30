@@ -567,30 +567,55 @@ func (c *syntaxChecker) actions(clause string) {
 	}
 }
 
-// setValue reads an operand, or the sum or difference of two, the right side of a SET action.
+// setValue reads an operand, or the sum or difference of two, the right side of a SET action. A
+// parenthesized sum is the whole value, as in Local: no operator follows it, and a sum is not an
+// operand after an operator.
 func (c *syntaxChecker) setValue() {
-	c.setOperand()
+	isSum := c.setOperand(true)
 
 	if c.failed() || !c.curIsSymbol("+") && !c.curIsSymbol("-") {
 		return
 	}
 
-	c.next()
-	c.setOperand()
-}
-
-// setOperand is operand, where a parenthesized operand may be a sum.
-func (c *syntaxChecker) setOperand() {
-	if !c.curIsSymbol("(") {
-		c.operand()
+	if isSum {
+		c.fail()
 
 		return
 	}
 
 	c.next()
-	c.setValue()
+	c.setOperand(false)
+}
+
+// setOperand is operand, where a parenthesized operand may hold a sum when allowSum is set. It
+// reports whether it read such a sum.
+func (c *syntaxChecker) setOperand(allowSum bool) bool {
+	if !c.curIsSymbol("(") {
+		c.operand()
+
+		return false
+	}
+
+	c.next()
+
+	isSum := c.setOperand(allowSum)
+
+	if !c.failed() && (c.curIsSymbol("+") || c.curIsSymbol("-")) {
+		if !allowSum || isSum {
+			c.fail()
+
+			return false
+		}
+
+		isSum = true
+
+		c.next()
+		c.setOperand(false)
+	}
 
 	if !c.failed() {
 		c.expectSymbol(")")
 	}
+
+	return isSum
 }

@@ -17,7 +17,7 @@ func TestExtractPath_identifierAndAlias(t *testing.T) {
 	l := NewLexer("#n")
 	p := NewParser(l)
 	exprs := p.ParseProjectionExpression()
-	checkParserErrors(t, p)
+	checkProjectionParserErrors(t, p)
 
 	path, err := ExtractPath(exprs[0], env)
 	if err != nil {
@@ -38,7 +38,7 @@ func TestExtractPath_nested(t *testing.T) {
 	l := NewLexer("A.B[1]")
 	p := NewParser(l)
 	exprs := p.ParseProjectionExpression()
-	checkParserErrors(t, p)
+	checkProjectionParserErrors(t, p)
 
 	path, err := ExtractPath(exprs[0], env)
 	if err != nil {
@@ -153,7 +153,7 @@ func TestExtractPath_literalListIndexOutOfRange(t *testing.T) {
 	for _, index := range []string{"2147483648", "9223372036854775808", "99999999999999999999999"} {
 		p := NewParser(NewLexer("l[0]"))
 		exprs := p.ParseProjectionExpression()
-		checkParserErrors(t, p)
+		checkProjectionParserErrors(t, p)
 		forceListIndex(t, exprs, index)
 
 		_, err := ExtractPath(exprs[0], NewEnvironment())
@@ -167,7 +167,7 @@ func TestExtractPath_literalListIndexOutOfRange(t *testing.T) {
 	// The largest index is valid: no element can be there, but the path is addressable.
 	p := NewParser(NewLexer("l[2147483647]"))
 	exprs := p.ParseProjectionExpression()
-	checkParserErrors(t, p)
+	checkProjectionParserErrors(t, p)
 
 	path, err := ExtractPath(exprs[0], NewEnvironment())
 	if err != nil || path[1].Index != 2147483647 {
@@ -280,7 +280,7 @@ func TestRootAttributes(t *testing.T) {
 
 		p := NewParser(NewLexer("#n, a.b, c[1], a"))
 		exprs := p.ParseProjectionExpression()
-		checkParserErrors(t, p)
+		checkProjectionParserErrors(t, p)
 
 		if diff := cmp.Diff([]string{"real", "a", "c"}, RootAttributes(aliases, exprs...)); diff != "" {
 			t.Fatal(diff)

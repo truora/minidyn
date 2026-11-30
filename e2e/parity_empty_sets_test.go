@@ -363,8 +363,8 @@ func emptySetBatchGetCases() []struct {
 		{"101stKeyDuplicate", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(append(many(), ok("10"))...)}},
 		{"emptySetKeyThenBadNumberKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty(), bad())}},
 		{"badNumberKeyThenEmptySetKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(bad(), empty())}},
-		{"emptySetAndBadNumberInOneKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(numAV{"pk": fzN("abc"), "sk": esSS()})}},
-		{"emptySetInPkBadNumberInSk", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(numAV{"pk": esSS(), "sk": fzN("abc")})}},
+		// A key with a problem in each attribute is in TestE2E_EmptySetBatchGetKeyWireOrder: Local
+		// answers by the order of the attributes on the wire, which the SDK picks at random.
 		{"emptySetKey", map[string]dynamodbtypes.KeysAndAttributes{fuzzTable: keys(empty())}},
 	}
 }

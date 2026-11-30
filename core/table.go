@@ -56,6 +56,9 @@ type QueryInput struct {
 	// set together or not at all.
 	Segment       *int32
 	TotalSegments *int32
+	// LimitSet is true when the request sent a Limit. A Limit of 0 is then an error, as DynamoDB
+	// rejects it; without it, 0 means no limit. A negative Limit is an error either way.
+	LimitSet bool
 	// projection is ProjectionExpression, checked and parsed once by SearchData.
 	projection *interpreter.CheckedProjection
 }
@@ -1160,54 +1163,6 @@ func buildLSI(t *Table, lsiInput *types.LocalSecondaryIndex) (*index, error) {
 	return i, nil
 }
 
-func validateSearchInputMaps(input QueryInput) error {
-	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
-		return err
-	}
-
-	return validateItemValues(input.ExclusiveStartKey)
-}
-
-// validateSearchExpressionAttributeNames rejects up front any Query/Scan expression that
-// references an attribute name placeholder (#name) not declared in ExpressionAttributeNames.
-// DynamoDB validates this before scanning, so it must error even when the table is empty or
-// no item matches (when the per-item interpreter checks would never run).
-func validateSearchExpressionAttributeNames(input QueryInput) error {
-	checks := []interpreter.LabeledExpression{
-		{Label: "KeyConditionExpression", Expression: input.KeyConditionExpression},
-		{Label: "FilterExpression", Expression: input.FilterExpression},
-		{Label: "ProjectionExpression", Expression: input.ProjectionExpression},
-	}
-
-	if err := interpreter.ValidateExpressionAttributeNamesDeclared(input.Aliases, checks...); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
-	}
-
-	// A wrong operand count is rejected the same way, before any item is read.
-	for _, c := range checks[:2] {
-		if err := interpreter.ValidateFunctionOperandCounts(c.Label, c.Expression); err != nil {
-			return types.NewError("ValidationException", err.Error(), nil)
-		}
-	}
-
-	return nil
-}
-
-// validateSearchExpressionAttributeValues rejects up front any Query/Scan expression that
-// references a value placeholder (:value) missing from ExpressionAttributeValues. DynamoDB
-// validates this before reading any item, so it must error even when the table is empty or
-// no item matches. It reports the filter before the key condition.
-func validateSearchExpressionAttributeValues(input QueryInput) error {
-	err := interpreter.ValidateExpressionAttributeValuesDeclared(input.ExpressionAttributeValues,
-		interpreter.LabeledExpression{Label: "FilterExpression", Expression: input.FilterExpression},
-		interpreter.LabeledExpression{Label: "KeyConditionExpression", Expression: input.KeyConditionExpression},
-		// Front ends run write conditions through SearchData as a pre-check.
-		interpreter.LabeledExpression{Label: "ConditionExpression", Expression: derefString(input.ConditionExpression)},
-	)
-
-	return validationException(err)
-}
-
 // validationException wraps a placeholder validation error as DynamoDB's ValidationException.
 func validationException(err error) error {
 	if err == nil {
@@ -1917,56 +1872,24 @@ type SearchResult struct {
 
 // checkProjection validates the ProjectionExpression and keeps its parse for the items.
 func (in *QueryInput) checkProjection() error {
+	// Only "" is no projection: a blank one names nothing, which DynamoDB rejects as a syntax error.
+	if in.ProjectionExpression != "" && strings.TrimSpace(in.ProjectionExpression) == "" {
+		in.projection = nil
+
+		return types.NewError("ValidationException", "Invalid ProjectionExpression: Syntax error; empty expression", nil)
+	}
+
 	projection, err := checkProjection(in.ProjectionExpression, in.Aliases)
 	in.projection = projection
 
 	return err
 }
 
-// validateSearchRequest runs the checks DynamoDB makes of a Query or Scan before anything
-// that depends on the index, in its order: the item maps, the placeholders of the expressions
-// and ConsistentRead on a GSI. Local reports the latter right after the unknown index for a
-// Scan, ahead of the placeholders, and after them for a Query.
-func (t *Table) validateSearchRequest(input QueryInput) error {
-	if input.Scan {
-		if err := t.ValidateConsistentRead(input.Index, input.ConsistentRead); err != nil {
-			return err
-		}
-	}
-
-	if err := validateSearchInputMaps(input); err != nil {
-		return err
-	}
-
-	if err := validateSearchExpressionAttributeNames(input); err != nil {
-		return err
-	}
-
-	if err := validateSearchExpressionAttributeValues(input); err != nil {
-		return err
-	}
-
-	if !input.Scan {
-		return t.ValidateConsistentRead(input.Index, input.ConsistentRead)
-	}
-
-	return nil
-}
-
 // validateSearch runs the checks DynamoDB makes of a Query or Scan before it reads an item, in
 // its order. It keeps the parse of the ProjectionExpression in input and returns the segment of
 // a parallel Scan (nil for any other search).
 func (t *Table) validateSearch(input *QueryInput) (*segmentRange, error) {
-	if err := t.ValidateSearchIndex(input.Index); err != nil {
-		return nil, err
-	}
-
-	if err := t.validateSearchRequest(*input); err != nil {
-		return nil, err
-	}
-
-	// DynamoDB checks the projection's syntax and names before the key condition.
-	if err := input.checkProjection(); err != nil {
+	if err := t.validateSearchRequest(input); err != nil {
 		return nil, err
 	}
 
@@ -1975,7 +1898,11 @@ func (t *Table) validateSearch(input *QueryInput) (*segmentRange, error) {
 	}
 
 	// DynamoDB checks the start key right after the key condition, ahead of the index's projection
-	// and Select.
+	// and Select. Its values come first: a number it cannot store, a set with a duplicate member.
+	if err := validateItemValues(input.ExclusiveStartKey); err != nil {
+		return nil, err
+	}
+
 	if err := t.validateStartKey(*input); err != nil {
 		return nil, err
 	}

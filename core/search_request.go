@@ -1,0 +1,265 @@
+package core
+
+import (
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/truora/minidyn/interpreter"
+	"github.com/truora/minidyn/types"
+)
+
+// DynamoDB's texts for the request checks of a Query or Scan that need no item, probed against
+// DynamoDB Local (#242).
+const (
+	msgSearchLimit            = "Limit must be greater than or equal to 1"
+	msgNamesWithoutExpression = "ExpressionAttributeNames can only be specified when using expressions"
+	msgValuesWithoutExpr      = "ExpressionAttributeValues can only be specified when using expressions"
+	msgInvalidNameKey         = "ExpressionAttributeNames contains invalid key: Syntax error; key: "
+	msgInvalidValueKey        = "ExpressionAttributeValues contains invalid key: Syntax error; key: "
+	msgUnusedNames            = "Value provided in ExpressionAttributeNames unused in expressions: keys: "
+	msgUnusedValues           = "Value provided in ExpressionAttributeValues unused in expressions: keys: "
+	msgNoKeyCondition         = "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request."
+)
+
+var (
+	nameKeyPattern  = regexp.MustCompile(`^#[A-Za-z0-9_]+$`)
+	valueKeyPattern = regexp.MustCompile(`^:[A-Za-z0-9_]+$`)
+)
+
+// searchKeyCondition is the KeyConditionExpression a request has: a Scan has none, whatever a
+// caller left in the field.
+func (in QueryInput) searchKeyCondition() string {
+	if in.Scan {
+		return ""
+	}
+
+	return in.KeyConditionExpression
+}
+
+// validateSearchLimit rejects a Limit below 1. A Limit of 0 is the same as none for a caller that
+// does not set LimitSet, which is how a request that sent Limit: 0 differs from one without it.
+func validateSearchLimit(input QueryInput) error {
+	if input.Limit > 0 || (input.Limit == 0 && !input.LimitSet) {
+		return nil
+	}
+
+	return validationError(msgSearchLimit, "limit", strconv.FormatInt(input.Limit, 10))
+}
+
+// validateSearchPlaceholdersPresent rejects the names and the values of a request that has no
+// expression to use them, names first. ExpressionAttributeNames needs one of the filter, key
+// condition or projection; ExpressionAttributeValues needs the filter or the key condition (a
+// projection cannot use a value). Local words the values error by the expressions the operation
+// has.
+func validateSearchPlaceholdersPresent(input QueryInput) error {
+	keyCondition := input.searchKeyCondition()
+
+	if len(input.Aliases) > 0 && input.FilterExpression == "" && keyCondition == "" && input.ProjectionExpression == "" {
+		return validationError(msgNamesWithoutExpression, "keys", strings.Join(slices.Sorted(maps.Keys(input.Aliases)), ", "))
+	}
+
+	if len(input.ExpressionAttributeValues) > 0 && input.FilterExpression == "" && keyCondition == "" {
+		msg := msgValuesWithoutExpr
+		if !input.Scan {
+			msg = msgValuesWithoutExpr + ": FilterExpression and KeyConditionExpression are null"
+		}
+
+		return validationError(msg, "keys", strings.Join(slices.Sorted(maps.Keys(input.ExpressionAttributeValues)), ", "))
+	}
+
+	return nil
+}
+
+// validateSearchPlaceholderKeys rejects a key of ExpressionAttributeNames that is not # and a
+// name, then one of ExpressionAttributeValues that is not : and a name. Local reports the lowest
+// key; minidyn goes by the sorted keys (D1 level 3: Local's order is its hash order).
+func validateSearchPlaceholderKeys(input QueryInput) error {
+	if name, ok := lowestBadKey(input.Aliases, nameKeyPattern); ok {
+		return validationError(msgInvalidNameKey+strconv.Quote(name), "key", name)
+	}
+
+	if name, ok := lowestBadKey(input.ExpressionAttributeValues, valueKeyPattern); ok {
+		return validationError(msgInvalidValueKey+strconv.Quote(name), "key", name)
+	}
+
+	return nil
+}
+
+// lowestBadKey is the lowest key of m that pattern does not match. It does not sort the keys: a
+// valid request, the usual one, allocates nothing.
+func lowestBadKey[V any](m map[string]V, pattern *regexp.Regexp) (string, bool) {
+	lowest, found := "", false
+
+	for name := range m {
+		if !pattern.MatchString(name) && (!found || name < lowest) {
+			lowest, found = name, true
+		}
+	}
+
+	return lowest, found
+}
+
+// validateSearchExpressions checks the expressions of a Query or Scan one at a time, each in full,
+// in Local's order: the filter, then the projection (whose parse it keeps in input), then the key
+// condition of a Query. See interpreter.ValidateSearchExpression.
+func (t *Table) validateSearchExpressions(input *QueryInput) error {
+	if err := t.validateSearchExpression(interpreter.ExpressionTypeFilter, "FilterExpression", input); err != nil {
+		return err
+	}
+
+	if err := input.checkProjection(); err != nil {
+		return err
+	}
+
+	if !input.Scan {
+		if err := t.validateSearchExpression(interpreter.ExpressionTypeKey, "KeyConditionExpression", input); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateSearchExpression checks the filter or key condition of a search in full. An expression
+// that a native matcher handles is not DynamoDB syntax, so only its placeholders are checked.
+func (t *Table) validateSearchExpression(kind interpreter.ExpressionType, label string, input *QueryInput) error {
+	expression := input.FilterExpression
+	if kind == interpreter.ExpressionTypeKey {
+		expression = input.KeyConditionExpression
+	}
+
+	check := interpreter.ValidateSearchExpression
+	if t.UseNativeInterpreter && t.NativeInterpreter.HasMatcher(t.Name, expression, kind) {
+		check = interpreter.ValidateSearchPlaceholders
+	}
+
+	if err := check(label, expression, input.Aliases, input.ExpressionAttributeValues); err != nil {
+		return types.NewError("ValidationException", err.Error(), nil)
+	}
+
+	return nil
+}
+
+// validateSearchUnusedPlaceholders rejects the names, then the values, that no expression of a
+// valid request uses.
+func validateSearchUnusedPlaceholders(input QueryInput) error {
+	if len(input.Aliases) == 0 && len(input.ExpressionAttributeValues) == 0 {
+		return nil
+	}
+
+	// The projection can use a name but not a value, so it comes last, outside the first two.
+	exprs := [3]string{input.FilterExpression, input.searchKeyCondition(), input.ProjectionExpression}
+	names, values := interpreter.UnusedPlaceholders(input.Aliases, input.ExpressionAttributeValues, exprs[:], exprs[:2])
+
+	if len(names) > 0 {
+		return validationError(msgUnusedNames+"{"+strings.Join(names, ", ")+"}", "keys", strings.Join(names, ", "))
+	}
+
+	if len(values) > 0 {
+		return validationError(msgUnusedValues+"{"+strings.Join(values, ", ")+"}", "keys", strings.Join(values, ", "))
+	}
+
+	return nil
+}
+
+// validateSearchKeyConditionPresent rejects a Query without a KeyConditionExpression.
+func validateSearchKeyConditionPresent(input QueryInput) error {
+	if input.Scan || input.KeyConditionExpression != "" {
+		return nil
+	}
+
+	return validationError(msgNoKeyCondition)
+}
+
+// validateSearchRequest runs the checks DynamoDB makes of a Query or Scan before anything that
+// depends on the key schema or the start key, in Local's order (#242):
+//
+//   - a Query's Limit, then the index; a Scan's index, then ConsistentRead on a GSI;
+//   - names and values with no expression to use them, then, for a Scan, Limit;
+//   - the keys of the names and of the values, then the number values;
+//   - the filter, the projection and a Query's key condition, each in full before the next;
+//   - the names, then the values, no expression uses;
+//   - a Query's missing key condition, then ConsistentRead on a GSI.
+//
+// A request fails the same way on an empty table as on a full one.
+func (t *Table) validateSearchRequest(input *QueryInput) error {
+	if input.Scan {
+		return t.validateScanRequest(input)
+	}
+
+	return t.validateQueryRequest(input)
+}
+
+// validateQueryRequest is validateSearchRequest for a Query.
+func (t *Table) validateQueryRequest(input *QueryInput) error {
+	if err := validateSearchLimit(*input); err != nil {
+		return err
+	}
+
+	if err := t.ValidateSearchIndex(input.Index); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholdersPresent(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholderKeys(*input); err != nil {
+		return err
+	}
+
+	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+		return err
+	}
+
+	if err := t.validateSearchExpressions(input); err != nil {
+		return err
+	}
+
+	if err := validateSearchUnusedPlaceholders(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchKeyConditionPresent(*input); err != nil {
+		return err
+	}
+
+	return t.ValidateConsistentRead(input.Index, input.ConsistentRead)
+}
+
+// validateScanRequest is validateSearchRequest for a Scan. A Scan has no key condition: its
+// KeyConditionExpression is ignored in every check.
+func (t *Table) validateScanRequest(input *QueryInput) error {
+	if err := t.ValidateSearchIndex(input.Index); err != nil {
+		return err
+	}
+
+	if err := t.ValidateConsistentRead(input.Index, input.ConsistentRead); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholdersPresent(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchLimit(*input); err != nil {
+		return err
+	}
+
+	if err := validateSearchPlaceholderKeys(*input); err != nil {
+		return err
+	}
+
+	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+		return err
+	}
+
+	if err := t.validateSearchExpressions(input); err != nil {
+		return err
+	}
+
+	return validateSearchUnusedPlaceholders(*input)
+}

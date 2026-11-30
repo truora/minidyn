@@ -92,13 +92,13 @@ func TestSearchData_keyConditionSchema(t *testing.T) {
 
 			table := createKeyConditionTable(t)
 
-			_, err := table.SearchData(QueryInput{
+			_, err := table.SearchData(onlyUsedPlaceholders(QueryInput{
 				Index:                     tc.index,
 				KeyConditionExpression:    tc.expr,
 				Aliases:                   aliases,
 				ExpressionAttributeValues: values,
 				ScanIndexForward:          true,
-			})
+			}))
 
 			if tc.wantErr == "" {
 				c.NoError(err)
@@ -125,7 +125,7 @@ func TestSearchData_keyConditionSchemaTableWithoutRangeKey(t *testing.T) {
 
 	values := map[string]*types.Item{":a": {S: new("a")}, ":b": {S: new("b")}}
 
-	_, err := table.SearchData(QueryInput{KeyConditionExpression: "id = :a", ExpressionAttributeValues: values})
+	_, err := table.SearchData(QueryInput{KeyConditionExpression: "id = :a", ExpressionAttributeValues: map[string]*types.Item{":a": values[":a"]}})
 	c.NoError(err)
 
 	_, err = table.SearchData(QueryInput{KeyConditionExpression: "id = :a AND sk = :b", ExpressionAttributeValues: values})

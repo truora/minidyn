@@ -79,8 +79,9 @@ func esValues() []struct {
 	add("list/emptyNSThenBadNumberSet", numValList(numValNS(), numValNS("abc")))
 	add("list/badNumberSetThenEmptyNS", numValList(numValNS("abc"), numValNS()))
 	// The SDK drops a nil list element, so [emptySS, nil] is not sent as such here: it is covered
-	// by TestValidateItemAttributeValue_emptySetOrder in types, and null elements over the wire
-	// belong to #281.
+	// by TestValidateItemAttributeValue_emptySetOrder in types. #281 covers null set members now:
+	// see TestE2E_NullSetElements for the wire and the types unit test
+	// TestValidateItemAttributeValue_nullSetMembers.
 	add("list/emptySSThenNULL", numValList(esSS(), nul))
 	add("list/emptySSThenEmptyNS", numValList(esSS(), numValNS()))
 	add("list/emptyNSThenEmptySS", numValList(numValNS(), esSS()))

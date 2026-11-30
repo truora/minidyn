@@ -179,6 +179,15 @@ ADRs for the layers:
     not be empty"). The walk meets it in value order, like the numbers and
     the duplicate members (`types.ValidateItemMap`). A set is empty when its
     slice is non-nil, so the aws-v2 mapper keeps a nil BS empty, not nil;
+  - a null member of a String, Number or Binary Set (#281), which only raw JSON
+    can send: Local words the SS one ("An string set may not have a null string
+    as a member") and the NS one (a member that is not a number). A String
+    Set is checked for duplicates as a whole first, a Number Set member by
+    member. Local answers a BS one with an `InternalFailure` before any other
+    check, so minidyn (D1, level 3) rejects it with a `ValidationException`
+    ahead of every other problem of the value (`types.nilBinaryMember`); the
+    aws-v2 mapper gives a nil `[]byte` member as an empty one, as it goes over
+    the wire;
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the

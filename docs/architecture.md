@@ -179,6 +179,15 @@ ADRs for the layers:
     not be empty"). The walk meets it in value order, like the numbers and
     the duplicate members (`types.ValidateItemMap`). A set is empty when its
     slice is non-nil, so the aws-v2 mapper keeps a nil BS empty, not nil;
+  - a null member of a String, Number or Binary Set (#281), which only raw JSON
+    can send: Local words the SS one ("An string set may not have a null string
+    as a member") and the NS one (a member that is not a number). A String
+    Set is checked for duplicates as a whole first, a Number Set member by
+    member. Local answers a BS one with an `InternalFailure` before any other
+    check, so minidyn (D1, level 3) rejects it with a `ValidationException`
+    ahead of every other problem of the value (`types.nilBinaryMember`); the
+    aws-v2 mapper gives a nil `[]byte` member as an empty one, as it goes over
+    the wire;
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the
@@ -263,11 +272,26 @@ ADRs for the layers:
     (`Table.validateFilterProjected`), after the key condition and before
     `Select`; then a GSI Query or Scan's `ProjectionExpression`, which must
     only name attributes the GSI projects (`Table.validateIndexProjection`);
-  - empty S and B values in the key attributes of the table and of every
-    index (#163), then the types of the table's key attributes, then the
-    index keys, where one pass over the indexes (LSIs before GSIs, a hash key
-    before its range key) reports an empty value or a value of another type
-    than the index declares (#213, `Table.firstIndexKeyViolation`);
+  - the key attributes of an item or a key (#163, #213, #274), as Local walks
+    them: the table's hash key, then its range key, each missing (which ends
+    the walk and is reported where `GetKey` reports it), of another type than
+    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`);
+    then the index keys, where one pass over the indexes (LSIs before GSIs, a
+    hash key before its range key) reports an empty value, a value of another
+    type than the index declares or one over its size limit
+    (`Table.firstIndexKeyViolation`). A partition key is at most 2048 bytes and
+    a sort key at most 1024, for the table and every index: S counts UTF-8
+    bytes, B raw bytes (an N cannot reach either). A table key over the limit
+    is "Hash primary key values must be under 2048 bytes, and range primary key
+    values must be under 1024 bytes", an index key "Size limit exceeded". Inside
+    a `TransactWriteItems` the first is the `ValidationError` reason of its item
+    (as a key type mismatch is) and the second an error of the whole request.
+    A Query reads the size of a range key operand before its type and its empty
+    value, after the partition key's checks and the BETWEEN bounds: "Aggregated
+    size of all range keys has exceeded the size limit of 1024 bytes"; the
+    partition key of a Query and an `ExclusiveStartKey` have no size check. See
+    the divergences of #274 in `e2e/README.md` (a local index key in an
+    `UpdateItem`, and the backfill of `UpdateTable`);
   - `ReturnValues` and `ReturnValuesOnConditionCheckFailure`, including the
     nested shapes of `TransactWriteItems`;
   - `Select`;
@@ -624,7 +648,10 @@ ADRs for the layers:
     - every operation parses the mode (`capacity.ParseMode`) before it
       calls `core`;
     - it measures item sizes before and after the write through `capacity`
-      (`server/capacity.go`, `aws-v2/client/capacity.go`);
+      (`server/capacity.go`, `aws-v2/client/capacity.go`), and bills a
+      `Query` or `Scan` from the items `SearchData` read
+      (`SearchResult.ReadItems` and `FetchedItems`, asked for with
+      `QueryInput.TrackRead`) through `capacity.ForSearch`;
     - it never changes what `core` returns.
 - **Check:** does capacity logic appear in `core`? Does a `ReturnValues` rule
   appear in a front end?

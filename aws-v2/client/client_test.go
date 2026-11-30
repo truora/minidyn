@@ -3406,9 +3406,10 @@ func TestTransactWriteItems(t *testing.T) {
 				},
 			})
 
-			var apiErr smithy.APIError
-			c.True(errors.As(err, &apiErr))
-			c.Equal("ValidationException", apiErr.ErrorCode())
+			var canceled *dynamodbtypes.TransactionCanceledException
+			c.True(errors.As(err, &canceled))
+			c.Len(canceled.CancellationReasons, 1)
+			c.Equal("ValidationError", aws.ToString(canceled.CancellationReasons[0].Code))
 		})
 
 		t.Run("invalid expression", func(t *testing.T) {

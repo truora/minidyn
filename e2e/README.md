@@ -115,6 +115,16 @@ engine's behavior separately:
   item in the transaction" and does not say which a `ConditionCheck` is, so
   minidyn keeps its approximation: 2 x the write units of the key (2). The
   test asserts both numbers.
+- **`Scan` of a `KEYS_ONLY` or `INCLUDE` index**
+  (`TestE2E_ScanOnProjectingIndexBillsIndexEntry`). DynamoDB Local bills the
+  consumed capacity of a `Scan` of such an index (global or local) by the whole
+  table items: four items of about 5 KB give 2.5 units, where a `Query` of the
+  same index bills 0.5, the size of the entries. minidyn bills the entries in
+  both, as the
+  [GSI guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html#GSI.ThroughputConsiderations)
+  sizes an index read by "the sum of all projected attributes". The test
+  asserts each engine's number. Verifying the behavior against real DynamoDB is
+  tracked in #224.
 - **`UpdateItem` of a local index key to an N or B value under an S key**
   (`TestE2E_IndexKeyType_LSIUpdateDivergence`). DynamoDB Local stores the item
   (`SET l = :v` with an N or B value, on a local index whose range key `l` is
@@ -147,13 +157,34 @@ engine's behavior separately:
   creation. However, when the index becomes ACTIVE, the violating keys are not
   present in the index", and it lists a data type that does not match the
   index key schema and an empty String or Binary as violations (a key size
-  over the limit is the third; minidyn enforces no key size limits). The items
+  over the limit is the third, see the next entry). The items
   stay in the table, `DeleteItem` of one succeeds on both engines, and
   `UpdateItem` of another attribute of one is rejected on both, with the same
   text. The test
   asserts each engine's index contents. The empty-value case is a parity test
   (`EmptyValueIsSkipped`); the test covers an empty string, not an empty
   binary.
+- **A local index key over the size limit in an `UpdateItem`, and a key over the
+  limit when `UpdateTable` creates an index** (#274,
+  `TestE2E_KeySize_LocalUpdateDivergence`, `TestE2E_KeySize_BackfillDivergence`).
+  A partition key value is at most 2048 bytes and a sort key value at most 1024,
+  and the
+  [quotas page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html)
+  gives the same limits to the key attributes of an index. DynamoDB Local
+  rejects an oversized index key with "Size limit exceeded" in a `PutItem`, a
+  `BatchWriteItem`, a global index key and any `UpdateItem` of one, but takes an
+  `UpdateItem`, and a `TransactWriteItems` `Update`, that sets a local index
+  range key over 1024 bytes (the item is stored and the index returns it).
+  minidyn rejects it like the others: an error of the whole request, also inside
+  a transaction. When `UpdateTable` creates an index on a table with items, Local
+  also indexes an item whose new hash or range key is over the limit, while the
+  developer guide's
+  [Phases of index creation](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.OnlineOps.html)
+  lists a key size over the limit among the violations that leave an item out of
+  the index (see the previous entry). minidyn leaves it out, for S and B keys,
+  hash and range. The item stays in the table; a write that would put it in the
+  index is rejected on both engines with "Size limit exceeded" and a delete
+  succeeds. Both tests assert each engine's outcome.
 
 - **The on-demand limits of a table in an `UpdateTable` that does not mention
   them** (`TestE2E_UpdateTableKeepsOnDemandThroughput`). DynamoDB Local removes
@@ -214,6 +245,20 @@ engine's behavior separately:
   from the conditions DynamoDB gives them for, so the minidyn-only detail after
   ` | ` says what happened. The one-sided limit on `UpdateTable` is no longer
   one of these: the documentation allows it (see above).
+- **A null member of a Binary Set** (`TestE2E_NullBinarySetMember`). DynamoDB
+  Local rejects a null member of a String Set ("An string set may not have a
+  null string as a member") and of a Number Set ("A value provided cannot be
+  converted into a number") with a `ValidationException`, in a written item
+  and in the value of an expression, nested ones included
+  (`TestE2E_NullSetElements`). For a Binary Set it answers a 500
+  `InternalFailure`, and it does so before any other check of the request: a bad
+  number, an empty set or a duplicate member anywhere in the value, before or
+  after the null, gives the same 500. minidyn rejects it with a
+  `ValidationException` ("One or more parameter values were invalid: A binary
+  set may not have a null binary as a member"), a choice of ours since the
+  documentation names no error for it, and also ahead of every other problem of
+  the value. The test asserts each engine's answer. The SDK cannot send a null
+  member: the cases rewrite the request body on the wire.
 - **Capacity for a new global secondary index of an on-demand table**
   (`TestE2E_GlobalIndexCapacityOnDemandCreate`). DynamoDB Local accepts it:
   `CreateTable` stores the capacity (even `0`) and an `UpdateTable` that

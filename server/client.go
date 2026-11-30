@@ -646,6 +646,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 		Limit:                     int64(aws.ToInt32(input.Limit)),
 		LimitSet:                  input.Limit != nil,
 		ScanIndexForward:          aws.ToBool(input.ScanIndexForward),
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -662,10 +663,10 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 	}
 
 	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
+		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -707,6 +708,7 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 		Segment:                   input.Segment,
 		TotalSegments:             input.TotalSegments,
 		ScanIndexForward:          true,
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -723,10 +725,10 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 	}
 
 	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
+		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -1538,7 +1540,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 	read, kErr := table.GetItem(mapAttributeValueMapToTypes(check.Key), "", nil)
 	if kErr != nil {
-		return mapKnownError(kErr)
+		return newServerTransactionCancelledError(i, n, kErr)
 	}
 
 	stored := read.Stored

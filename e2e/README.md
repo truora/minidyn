@@ -58,8 +58,9 @@ engine's behavior separately:
   global secondary index whose range key is the table's sort key, Local
   omitted the key while items sharing that sort key were still unread, so a
   caller paging until `LastEvaluatedKey` is empty would miss them. The cost is one extra, empty page when a range ends
-  exactly at a page boundary. The default fuzz mode avoids the case (see
-  `fuzz_gen_test.go`).
+  exactly at a page boundary. The single-call fuzz Query avoids the case (see
+  `fuzz_gen_test.go`); the fuzzer's paging walk (`fuzz_paging_test.go`) covers it
+  by comparing whole walks, allowing only this difference.
   The same key is rejected by Local when used as an `ExclusiveStartKey` on a
   table (`TestE2E_StartKeyValidation/TableRangePredicateAtBound`), but Local
   never hands it out. minidyn accepts it and returns an empty page, so a paging
@@ -223,6 +224,17 @@ engine's behavior separately:
   the text minidyn gives on both calls, leaving no table or index behind. A
   provisioned table needs at least 1 on each side of an index's capacity, as
   Local says, on `CreateTable` and on `UpdateTable`.
+- **Order of the checks of one key's attributes**
+  (`TestE2E_EmptySetBatchGetKeyWireOrder`). DynamoDB Local checks the
+  attributes of a key in the order they come on the wire, so a `BatchGetItem`
+  key with a bad number in one attribute and an empty set in the other gets the
+  problem of whichever attribute is written first. The Go SDK writes a map in
+  random order, so a plain case gave Local's answer at random (it failed 1 run
+  in 20). minidyn reads the key as a map and checks its attributes in
+  alphabetical order of attribute name, and the documentation names no order. The test sends the key in a
+  fixed order with a body-rewriting transport: with the hash key first both
+  engines agree, with the sort key first Local reports the sort key's problem
+  and minidyn still the hash key's. It asserts each engine's answer.
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped
@@ -278,6 +290,20 @@ each other. `Query` uses them in `<`, `<=`, `>`, `>=`, `=`, `BETWEEN` and
 `begins_with` (S and B) conditions, in both directions, with `Limit` and
 `ExclusiveStartKey`. It fails at the first response or final table state
 that differs, printing the seed, the requests so far and a reproduce command.
+
+A "page until empty" operation (`fuzz_paging_test.go`) walks a `Query` of the
+table, a local index or the GSI, or a `Scan` of any of them, with `Limit` 1 to 3
+and a random sort key condition or filter, passing each `LastEvaluatedKey` back
+until there is none. For each engine the pages must obey `Limit`, the walk must
+end and the union of the pages must equal the unpaged result; across engines the
+unions must match, and so must every page where the order is defined (a table
+`Query`). Elsewhere the items are compared as sets, but the number of pages and
+the attribute names of each page's `LastEvaluatedKey` must still match. The only
+page differences accepted are those of #153 (see "Intentional divergences"): a
+full last page of a `Query` with a sort key condition that ends on the range
+bound, with a key in minidyn and none in Local, followed by one empty page in
+minidyn; and, on an index, Local ending early and losing items that share the
+index key of its last item.
 
 ```bash
 go run ./tools/run-e2e TestE2E_Fuzz                       # default: 8 seeds x 40 ops

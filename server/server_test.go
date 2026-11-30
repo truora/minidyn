@@ -1097,7 +1097,8 @@ func TestServerDescribeTableIncludesGSIStatus(t *testing.T) {
 
 func TestServerSetIndexActivationDelayReportsGSIStatusTransition(t *testing.T) {
 	srv := NewServer()
-	srv.SetIndexActivationDelay(5 * time.Millisecond)
+	// An hour never elapses during the test, so CREATING does not depend on timing.
+	srv.SetIndexActivationDelay(time.Hour)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
@@ -1107,7 +1108,8 @@ func TestServerSetIndexActivationDelayReportsGSIStatusTransition(t *testing.T) {
 
 	require.Equal(t, ddbtypes.IndexStatusCreating, describeServerGlobalSecondaryIndexStatus(t, cli, "pokemons", "delayed-index"))
 
-	time.Sleep(10 * time.Millisecond)
+	// Removing the delay activates existing indexes at once.
+	srv.SetIndexActivationDelay(0)
 
 	require.Equal(t, ddbtypes.IndexStatusActive, describeServerGlobalSecondaryIndexStatus(t, cli, "pokemons", "delayed-index"))
 }

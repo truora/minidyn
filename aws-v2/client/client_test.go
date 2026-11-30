@@ -596,13 +596,15 @@ func TestSetIndexActivationDelayReportsGSIStatusTransition(t *testing.T) {
 	c := require.New(t)
 	client := NewClient()
 
-	SetIndexActivationDelay(client, 5*time.Millisecond)
+	// An hour never elapses during the test, so CREATING does not depend on timing.
+	SetIndexActivationDelay(client, time.Hour)
 	c.NoError(ensurePokemonTable(client))
 	createTestGlobalSecondaryIndex(t, client, "delayed-index")
 
 	c.Equal(dynamodbtypes.IndexStatusCreating, describeGlobalSecondaryIndexStatus(t, client, "delayed-index"))
 
-	time.Sleep(10 * time.Millisecond)
+	// Removing the delay activates existing indexes at once.
+	SetIndexActivationDelay(client, 0)
 
 	c.Equal(dynamodbtypes.IndexStatusActive, describeGlobalSecondaryIndexStatus(t, client, "delayed-index"))
 }

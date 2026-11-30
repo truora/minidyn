@@ -158,6 +158,14 @@ func (fd *Client) failureErrFor(table, index string) error {
 	return fd.tableFailureErrs[failureKey(table, "")]
 }
 
+// tableOnlyFailureErr returns the table-scoped failure armed for the whole
+// table, ignoring the global failure. CreateTable, UpdateTable, DeleteTable and
+// DescribeTable use it so that a global failure armed before the tables are
+// created does not break the setup (#300). Callers must hold fd.mu.
+func (fd *Client) tableOnlyFailureErr(table string) error {
+	return fd.tableFailureErrs[failureKey(table, "")]
+}
+
 // setUnprocessedMatcher installs a predicate that marks matching sub-requests of a
 // batch operation on tableName as unprocessed. A nil match clears the predicate for
 // that table.
@@ -273,6 +281,11 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	defer fd.mu.Unlock()
 
 	tableName := aws.ToString(input.TableName)
+
+	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	if _, ok := fd.tables[tableName]; ok {
 		return nil, &types.ResourceInUseException{Message: aws.String("Cannot create preexisting table")}
 	}
@@ -316,6 +329,10 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := fd.getTable(tableName)
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -341,6 +358,10 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	table, ok := fd.tables[tableName]
 	if !ok {
 		return nil, &types.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
@@ -360,6 +381,10 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := fd.getTable(tableName)
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -376,6 +401,11 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error) {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
+
+	// ListTables names no table, so it fails under the global failure only (#300).
+	if ferr := fd.forceFailureErr; ferr != nil {
+		return nil, ferr
+	}
 
 	names, last, err := core.ListTableNames(fd.tables, aws.ToString(input.ExclusiveStartTableName), input.Limit)
 	if err != nil {

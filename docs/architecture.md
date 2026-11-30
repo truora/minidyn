@@ -673,6 +673,15 @@ ADRs for the layers:
 - **Order:** in the single-item operations, an emulated failure is checked
   after `ReturnConsumedCapacity` is parsed, and before expression validation
   and the table lookup.
+- **Table operations (#300):** `CreateTable`, `UpdateTable`, `DeleteTable`
+  and `DescribeTable` fail only with `EmulateFailureForTable` on the whole
+  table (an index-scoped one does not apply), never with the global
+  `EmulateFailure`: callers arm a global failure before creating tables. They
+  check it first, before their own validation, the preexisting-table check and
+  the table lookup. `ListTables` names no table, so it fails under the global
+  failure only. A failed call changes nothing. This is a minidyn-only feature: DynamoDB Local cannot be made to
+  fail, so there is no parity case.
+  [ADR](adr/2026-11-28-check-emulated-failures-first-in-table-operations.md).
 - **Batches and transactions (#275):** these check, in order, the input shape,
   `ReturnConsumedCapacity`, the emulated failure, then each request or item.
   `TransactWriteItems` has no structural shape check yet (#291).

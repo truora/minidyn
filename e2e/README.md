@@ -223,6 +223,17 @@ engine's behavior separately:
   the text minidyn gives on both calls, leaving no table or index behind. A
   provisioned table needs at least 1 on each side of an index's capacity, as
   Local says, on `CreateTable` and on `UpdateTable`.
+- **Order of the checks of one key's attributes**
+  (`TestE2E_EmptySetBatchGetKeyWireOrder`). DynamoDB Local checks the
+  attributes of a key in the order they come on the wire, so a `BatchGetItem`
+  key with a bad number in one attribute and an empty set in the other gets the
+  problem of whichever attribute is written first. The Go SDK writes a map in
+  random order, so a plain case gave Local's answer at random (it failed 1 run
+  in 20). minidyn reads the key as a map and checks its attributes in
+  alphabetical order of attribute name, and the documentation names no order. The test sends the key in a
+  fixed order with a body-rewriting transport: with the hash key first both
+  engines agree, with the sort key first Local reports the sort key's problem
+  and minidyn still the hash key's. It asserts each engine's answer.
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

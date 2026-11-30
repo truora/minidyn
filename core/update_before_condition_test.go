@@ -117,6 +117,7 @@ func TestValidateWriteValuesReportsTheUpdateExpressionNumberFirst(t *testing.T) 
 	const want = "for key :zbad"
 
 	op := WriteValues{
+		Operations:  1,
 		Expression:  map[string]*types.Item{":zbad": nItem("not-a-number"), ":abad": nItem("not-a-number")},
 		Expressions: []string{"SET n = :zbad", "n = :abad"},
 	}

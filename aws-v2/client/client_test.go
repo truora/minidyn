@@ -4094,3 +4094,24 @@ func TestSetInterpreterRejectsNilNative(t *testing.T) {
 		c.SetInterpreter((*interpreter.Native)(nil))
 	})
 }
+
+// An item that sets several operations still names a table in each of them: a failure armed for
+// the table of the second one wins over the shape error of the item (D13).
+func TestEmulateFailureForTableTransactWriteSecondOperation(t *testing.T) {
+	c := require.New(t)
+	client := NewClient()
+
+	c.NoError(ensurePokemonTable(client))
+
+	EmulateFailureForTable(client, tableName, FailureConditionInternalServerError)
+
+	key := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: "1"}}
+
+	_, err := client.TransactWriteItems(context.Background(), &dynamodb.TransactWriteItemsInput{
+		TransactItems: []dynamodbtypes.TransactWriteItem{{
+			Put:    &dynamodbtypes.Put{TableName: aws.String("other"), Item: key},
+			Delete: &dynamodbtypes.Delete{TableName: aws.String(tableName), Key: key},
+		}},
+	})
+	c.EqualError(err, "InternalServerError: emulated error")
+}

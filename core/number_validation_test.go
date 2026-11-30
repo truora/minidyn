@@ -515,20 +515,20 @@ func TestValidateWriteValues(t *testing.T) {
 	t.Parallel()
 
 	require.NoError(t, ValidateWriteValues(nil))
-	require.NoError(t, ValidateWriteValues([]WriteValues{{Item: numKey("1")}, {Expression: map[string]*types.Item{":v": nItem("1")}}}))
+	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Item: numKey("1")}, {Operations: 1, Expression: map[string]*types.Item{":v": nItem("1")}}}))
 
 	err := ValidateWriteValues([]WriteValues{
-		{Item: numKey("1")},
-		{Expression: map[string]*types.Item{":v": nItem("abc")}, Item: numItem(nItem("1e126"))},
+		{Operations: 1, Item: numKey("1")},
+		{Operations: 1, Expression: map[string]*types.Item{":v": nItem("abc")}, Item: numItem(nItem("1e126"))},
 	})
 	requireNumberError(t, err, msgEAV+msgInvalidNumber)
 
 	err = ValidateWriteValues([]WriteValues{
-		{Item: numItem(nItem("1e126")), Expression: map[string]*types.Item{":v": nItem("1")}},
-		{Expression: map[string]*types.Item{":v": nItem("abc")}},
+		{Operations: 1, Item: numItem(nItem("1e126")), Expression: map[string]*types.Item{":v": nItem("1")}},
+		{Operations: 1, Expression: map[string]*types.Item{":v": nItem("abc")}},
 	})
 	requireNumberError(t, err, msgOverflow)
 
-	err = ValidateWriteValues([]WriteValues{{Item: numKey(digits39)}})
+	err = ValidateWriteValues([]WriteValues{{Operations: 1, Item: numKey(digits39)}})
 	requireNumberError(t, err, msgPrecision)
 }

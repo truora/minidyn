@@ -3717,3 +3717,30 @@ func TestServerWriteItemKeyBeforeExpressions(t *testing.T) {
 		require.ErrorContains(t, err, "ResourceNotFoundException")
 	})
 }
+
+// An item that sets several operations still names a table in each of them: a failure armed for
+// the table of the second one wins over the shape error of the item (D13).
+func TestServerEmulateFailureForTableTransactWriteSecondOperation(t *testing.T) {
+	s := NewServer()
+
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+
+	cli := newTestDynamoClient(t, ts.URL)
+
+	makeBasicTable(t, cli, "pokemons", "id")
+	s.EmulateFailureForTable("pokemons", FailureConditionInternalServerError)
+
+	key := map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "1"}}
+
+	_, err := cli.TransactWriteItems(context.Background(), &dynamodb.TransactWriteItemsInput{
+		TransactItems: []ddbtypes.TransactWriteItem{{
+			Put:    &ddbtypes.Put{TableName: aws.String("other"), Item: key},
+			Delete: &ddbtypes.Delete{TableName: aws.String("pokemons"), Key: key},
+		}},
+	})
+
+	var internal *ddbtypes.InternalServerError
+
+	require.ErrorAs(t, err, &internal)
+}

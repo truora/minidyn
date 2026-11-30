@@ -631,7 +631,10 @@ ADRs for the layers:
     - every operation parses the mode (`capacity.ParseMode`) before it
       calls `core`;
     - it measures item sizes before and after the write through `capacity`
-      (`server/capacity.go`, `aws-v2/client/capacity.go`);
+      (`server/capacity.go`, `aws-v2/client/capacity.go`), and bills a
+      `Query` or `Scan` from the items `SearchData` read
+      (`SearchResult.ReadItems` and `FetchedItems`, asked for with
+      `QueryInput.TrackRead`) through `capacity.ForSearch`;
     - it never changes what `core` returns.
 - **Check:** does capacity logic appear in `core`? Does a `ReturnValues` rule
   appear in a front end?

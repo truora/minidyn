@@ -2089,3 +2089,22 @@ func TestEvalPathReadsErrorFromEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateShapeError(t *testing.T) {
+	parse := func(text string) *UpdateStatement {
+		return NewUpdateParser(NewLexer(text)).ParseUpdateExpression()
+	}
+
+	tests := map[string]string{
+		"SET a = :v": "",
+		"SET":        "SET expression must have at least one action",
+		"REMOVE":     "REMOVE expression must have at least one action",
+		"a = :v":     "invalid update expression: a",
+	}
+
+	for text, want := range tests {
+		if got := UpdateShapeError(parse(text)); got != want {
+			t.Errorf("UpdateShapeError(%q) = %q, want %q", text, got, want)
+		}
+	}
+}

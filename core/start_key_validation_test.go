@@ -414,18 +414,79 @@ func TestSearchData_startKeyOnScan(t *testing.T) {
 	})
 }
 
-// An empty ExclusiveStartKey is no start key: the front ends cannot tell it from an absent one.
-func TestSearchData_emptyStartKeyIsAbsent(t *testing.T) {
+// A nil ExclusiveStartKey is no start key, but an empty map is one with no attributes, which
+// DynamoDB Local rejects as invalid (#277): the front ends hand it over as it came.
+func TestSearchData_emptyStartKey(t *testing.T) {
 	table := skTable(t)
 
-	for _, start := range []skItem{nil, {}} {
-		in := skTableQuery("pk = :p")
-		in.ExclusiveStartKey = start
+	for _, in := range []QueryInput{skTableQuery("pk = :p"), {Scan: true}} {
 		in.ScanIndexForward = true
 
 		res, err := table.SearchData(in)
 		require.NoError(t, err)
-		require.Len(t, res.Items, 3)
+		require.NotEmpty(t, res.Items)
+	}
+
+	scan := QueryInput{Scan: true}
+	segment := QueryInput{Scan: true, Segment: new(int32(0)), TotalSegments: new(int32(2))}
+
+	runSkCases(t, table, []skCase{
+		{"query on the table", skTableQuery("pk = :p"), skItem{}, skInvalidMsg},
+		{"query on the table with a range", skTableQuery("pk = :p AND sk > :s", skItem{":s": skS("a")}), skItem{}, skInvalidMsg},
+		{"query on a GSI", skGSIQuery("g = :p"), skItem{}, skInvalidMsg},
+		{"query on an LSI", skLSIQuery("pk = :p"), skItem{}, skInvalidMsg},
+		{"scan on the table", scan, skItem{}, skInvalidMsg},
+		{"scan on a GSI", QueryInput{Scan: true, Index: "by-g"}, skItem{}, skInvalidMsg},
+		{"scan on an LSI", QueryInput{Scan: true, Index: "by-l"}, skItem{}, skInvalidMsg},
+		{"parallel scan", segment, skItem{}, skInvalidMsg},
+	})
+}
+
+// The empty start key is reported where DynamoDB Local reports any other bad start key: after
+// the request's expressions, the key condition and the index, before the filter's key
+// attributes, Select and the segment (probed in e2e/parity_start_key_empty_test.go).
+func TestSearchData_emptyStartKeyOrder(t *testing.T) {
+	table := skTable(t)
+	zero, two := new(int32(0)), new(int32(2))
+
+	cases := []struct {
+		name string
+		in   QueryInput
+		want string
+	}{
+		{"after a missing key condition value", skQuery("", "pk = :p", nil), "Invalid KeyConditionExpression: An expression attribute value used in expression is not defined; attribute value: :p"},
+		{"after an undeclared projection name", func() QueryInput {
+			in := skTableQuery("pk = :p")
+			in.ProjectionExpression = "#n"
+
+			return in
+		}(), "Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #n"},
+		{"before a filter on a key attribute", func() QueryInput {
+			in := skTableQuery("pk = :p")
+			in.FilterExpression = "sk = :p"
+
+			return in
+		}(), skInvalidMsg},
+		{"before Select", func() QueryInput {
+			in := skTableQuery("pk = :p")
+			in.Select = "ALL_PROJECTED_ATTRIBUTES"
+
+			return in
+		}(), skInvalidMsg},
+		{"before a Segment without TotalSegments", QueryInput{Scan: true, Segment: zero}, skInvalidMsg},
+		{"before a TotalSegments without Segment", QueryInput{Scan: true, TotalSegments: two}, skInvalidMsg},
+		{"before a Segment out of range", QueryInput{Scan: true, Segment: two, TotalSegments: two}, skInvalidMsg},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.in
+			in.ExclusiveStartKey = skItem{}
+
+			_, err := table.SearchData(in)
+			require.Error(t, err)
+			require.Equal(t, tc.want, skMessage(err))
+		})
 	}
 }
 

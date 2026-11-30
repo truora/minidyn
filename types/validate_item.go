@@ -32,37 +32,78 @@ func ValidateItemAttributeValue(av *Item) error {
 // ValidateItemMap runs ValidateItemAttributeValue on every value in m, naming each attribute in
 // the path of a number error. A nil value is rejected as DynamoDB rejects a null
 // AttributeValue. Nil or empty maps are valid.
+//
+// When several attributes are invalid, the one reported is the one with the lowest name, so the
+// answer does not depend on the order of the map. Which one DynamoDB Local reports among several
+// invalid attributes of an item has not been verified: it is unstable for expression values (see
+// ValidateExpressionAttributeValues), and the lowest name is minidyn's own choice.
 func ValidateItemMap(m map[string]*Item) error {
-	return validateEntries(m, func(_ string, ve *ValueError) error { return ve })
+	return validateEntries(m, nil, func(_ string, ve *ValueError) error { return ve })
 }
 
 // ValidateExpressionAttributeValues is ValidateItemMap for the values of an expression. A
 // problem is worded the way DynamoDB Local words it for a placeholder:
 // "ExpressionAttributeValues contains invalid value: <text> for key :v". A placeholder that is
 // itself null has no attribute to name, so its text is the bare one.
-func ValidateExpressionAttributeValues(m map[string]*Item) error {
-	return validateEntries(m, func(key string, ve *ValueError) error {
+//
+// The values are checked in a fixed order: first the keys first lists that m holds, then the
+// others by name, so the one reported does not depend on the order of the map. first is called
+// only when a value is invalid, so a valid request does not pay for the list; it may be nil.
+func ValidateExpressionAttributeValues(m map[string]*Item, first func() []string) error {
+	return validateEntries(m, first, func(key string, ve *ValueError) error {
 		return &expressionValueError{value: ve, key: key}
 	})
 }
 
-// validateEntries validates each value of m, and returns what wrap makes of the first problem.
-func validateEntries(m map[string]*Item, wrap func(name string, ve *ValueError) error) error {
-	for name, v := range m {
-		var ve *ValueError
+// validateEntries validates the values of m and returns what wrap makes of the first problem: the
+// one of the first key of first() that has one, else the one of the lowest name among the others,
+// so the one reported does not depend on the order of the map. first is called only when there is
+// a problem.
+func validateEntries(m map[string]*Item, first func() []string, wrap func(name string, ve *ValueError) error) error {
+	var (
+		failed  string
+		failure *ValueError
+	)
 
-		if v == nil {
-			ve = &ValueError{kind: kindNullValue, attribute: name, top: true}
-		} else if ve = validateValue(v); ve != nil {
-			ve.prependKey(name)
+	for name, v := range m {
+		if failure != nil && name > failed {
+			continue
 		}
 
-		if ve != nil {
-			return wrap(name, ve)
+		if ve := entryError(name, v); ve != nil {
+			failed, failure = name, ve
 		}
 	}
 
-	return nil
+	if failure == nil {
+		return nil
+	}
+
+	if first != nil {
+		for _, name := range first() {
+			if v, ok := m[name]; ok {
+				if ve := entryError(name, v); ve != nil {
+					return wrap(name, ve)
+				}
+			}
+		}
+	}
+
+	return wrap(failed, failure)
+}
+
+// entryError is the problem with the value of one entry of a map, nil when there is none.
+func entryError(name string, v *Item) *ValueError {
+	if v == nil {
+		return &ValueError{kind: kindNullValue, attribute: name, top: true}
+	}
+
+	ve := validateValue(v)
+	if ve != nil {
+		ve.prependKey(name)
+	}
+
+	return ve
 }
 
 type valueErrorKind int

@@ -527,3 +527,16 @@ func TestLanguageProject_listElements(t *testing.T) {
 		})
 	}
 }
+
+// A whitespace-only condition is present, so it is a syntax error, as DynamoDB Local reports it
+// (#296).
+func TestLanguageMatch_blankConditionIsSyntaxError(t *testing.T) {
+	t.Parallel()
+
+	_, err := (&Language{}).Match(MatchInput{
+		Expression: "   ", ExpressionType: ExpressionTypeConditional, Item: map[string]*types.Item{},
+	})
+	if err == nil || err.Error() != "Invalid ConditionExpression: Syntax error" {
+		t.Fatalf("Match error = %v", err)
+	}
+}

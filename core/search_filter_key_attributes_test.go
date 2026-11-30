@@ -62,7 +62,7 @@ func TestSearchDataQueryFilterRejectsKeyAttributes(t *testing.T) {
 				maps.Copy(input.Aliases, tt.aliases)
 				input.ExpressionAttributeValues[":v"] = &types.Item{S: new("x")}
 
-				_, err := table.SearchData(input)
+				_, err := table.SearchData(onlyUsedPlaceholders(input))
 
 				if tt.wantErr == "" {
 					require.NoError(t, err)
@@ -202,7 +202,7 @@ func TestSearchDataQueryFilterRejectsGSIRangeKey(t *testing.T) {
 				}
 
 				g := "g"
-				_, err := table.SearchData(QueryInput{
+				_, err := table.SearchData(onlyUsedPlaceholders(QueryInput{
 					Index:                  "gkr",
 					KeyConditionExpression: "g = :k",
 					FilterExpression:       tt.filter,
@@ -211,7 +211,7 @@ func TestSearchDataQueryFilterRejectsGSIRangeKey(t *testing.T) {
 						":k": {S: &g}, ":v": {S: new("x")},
 					},
 					ScanIndexForward: true,
-				})
+				}))
 
 				if tt.wantErr == "" {
 					require.NoError(t, err)

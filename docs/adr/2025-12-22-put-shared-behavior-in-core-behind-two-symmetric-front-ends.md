@@ -96,6 +96,10 @@ consumed capacity and the test knobs in the front ends; this ADR defers to
 them. Where the `ReturnConsumedCapacity` parse runs relative to `core` is the
 order question tracked in #243.
 
+**Update 2026-11-29 (#242):** Query and Scan are not part of Gap (#243) any more: their
+front ends no longer run the unused-names pre-check or call `ValidateSearchIndex` and
+`ValidateConsistentRead`; `core` does, in Local's order. The writes are still part of it.
+
 ## References
 
 - `docs/architecture.md` (D2, section 1)

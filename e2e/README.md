@@ -58,8 +58,9 @@ engine's behavior separately:
   global secondary index whose range key is the table's sort key, Local
   omitted the key while items sharing that sort key were still unread, so a
   caller paging until `LastEvaluatedKey` is empty would miss them. The cost is one extra, empty page when a range ends
-  exactly at a page boundary. The default fuzz mode avoids the case (see
-  `fuzz_gen_test.go`).
+  exactly at a page boundary. The single-call fuzz Query avoids the case (see
+  `fuzz_gen_test.go`); the fuzzer's paging walk (`fuzz_paging_test.go`) covers it
+  by comparing whole walks, allowing only this difference.
   The same key is rejected by Local when used as an `ExclusiveStartKey` on a
   table (`TestE2E_StartKeyValidation/TableRangePredicateAtBound`), but Local
   never hands it out. minidyn accepts it and returns an empty page, so a paging
@@ -114,6 +115,16 @@ engine's behavior separately:
   item in the transaction" and does not say which a `ConditionCheck` is, so
   minidyn keeps its approximation: 2 x the write units of the key (2). The
   test asserts both numbers.
+- **`Scan` of a `KEYS_ONLY` or `INCLUDE` index**
+  (`TestE2E_ScanOnProjectingIndexBillsIndexEntry`). DynamoDB Local bills the
+  consumed capacity of a `Scan` of such an index (global or local) by the whole
+  table items: four items of about 5 KB give 2.5 units, where a `Query` of the
+  same index bills 0.5, the size of the entries. minidyn bills the entries in
+  both, as the
+  [GSI guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html#GSI.ThroughputConsiderations)
+  sizes an index read by "the sum of all projected attributes". The test
+  asserts each engine's number. Verifying the behavior against real DynamoDB is
+  tracked in #224.
 - **`UpdateItem` of a local index key to an N or B value under an S key**
   (`TestE2E_IndexKeyType_LSIUpdateDivergence`). DynamoDB Local stores the item
   (`SET l = :v` with an N or B value, on a local index whose range key `l` is
@@ -146,13 +157,34 @@ engine's behavior separately:
   creation. However, when the index becomes ACTIVE, the violating keys are not
   present in the index", and it lists a data type that does not match the
   index key schema and an empty String or Binary as violations (a key size
-  over the limit is the third; minidyn enforces no key size limits). The items
+  over the limit is the third, see the next entry). The items
   stay in the table, `DeleteItem` of one succeeds on both engines, and
   `UpdateItem` of another attribute of one is rejected on both, with the same
   text. The test
   asserts each engine's index contents. The empty-value case is a parity test
   (`EmptyValueIsSkipped`); the test covers an empty string, not an empty
   binary.
+- **A local index key over the size limit in an `UpdateItem`, and a key over the
+  limit when `UpdateTable` creates an index** (#274,
+  `TestE2E_KeySize_LocalUpdateDivergence`, `TestE2E_KeySize_BackfillDivergence`).
+  A partition key value is at most 2048 bytes and a sort key value at most 1024,
+  and the
+  [quotas page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html)
+  gives the same limits to the key attributes of an index. DynamoDB Local
+  rejects an oversized index key with "Size limit exceeded" in a `PutItem`, a
+  `BatchWriteItem`, a global index key and any `UpdateItem` of one, but takes an
+  `UpdateItem`, and a `TransactWriteItems` `Update`, that sets a local index
+  range key over 1024 bytes (the item is stored and the index returns it).
+  minidyn rejects it like the others: an error of the whole request, also inside
+  a transaction. When `UpdateTable` creates an index on a table with items, Local
+  also indexes an item whose new hash or range key is over the limit, while the
+  developer guide's
+  [Phases of index creation](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.OnlineOps.html)
+  lists a key size over the limit among the violations that leave an item out of
+  the index (see the previous entry). minidyn leaves it out, for S and B keys,
+  hash and range. The item stays in the table; a write that would put it in the
+  index is rejected on both engines with "Size limit exceeded" and a delete
+  succeeds. Both tests assert each engine's outcome.
 
 - **The on-demand limits of a table in an `UpdateTable` that does not mention
   them** (`TestE2E_UpdateTableKeepsOnDemandThroughput`). DynamoDB Local removes
@@ -213,6 +245,20 @@ engine's behavior separately:
   from the conditions DynamoDB gives them for, so the minidyn-only detail after
   ` | ` says what happened. The one-sided limit on `UpdateTable` is no longer
   one of these: the documentation allows it (see above).
+- **A null member of a Binary Set** (`TestE2E_NullBinarySetMember`). DynamoDB
+  Local rejects a null member of a String Set ("An string set may not have a
+  null string as a member") and of a Number Set ("A value provided cannot be
+  converted into a number") with a `ValidationException`, in a written item
+  and in the value of an expression, nested ones included
+  (`TestE2E_NullSetElements`). For a Binary Set it answers a 500
+  `InternalFailure`, and it does so before any other check of the request: a bad
+  number, an empty set or a duplicate member anywhere in the value, before or
+  after the null, gives the same 500. minidyn rejects it with a
+  `ValidationException` ("One or more parameter values were invalid: A binary
+  set may not have a null binary as a member"), a choice of ours since the
+  documentation names no error for it, and also ahead of every other problem of
+  the value. The test asserts each engine's answer. The SDK cannot send a null
+  member: the cases rewrite the request body on the wire.
 - **Capacity for a new global secondary index of an on-demand table**
   (`TestE2E_GlobalIndexCapacityOnDemandCreate`). DynamoDB Local accepts it:
   `CreateTable` stores the capacity (even `0`) and an `UpdateTable` that
@@ -223,6 +269,32 @@ engine's behavior separately:
   the text minidyn gives on both calls, leaving no table or index behind. A
   provisioned table needs at least 1 on each side of an index's capacity, as
   Local says, on `CreateTable` and on `UpdateTable`.
+- **Order of the checks of one key's attributes**
+  (`TestE2E_EmptySetBatchGetKeyWireOrder`). DynamoDB Local checks the
+  attributes of a key in the order they come on the wire, so a `BatchGetItem`
+  key with a bad number in one attribute and an empty set in the other gets the
+  problem of whichever attribute is written first. The Go SDK writes a map in
+  random order, so a plain case gave Local's answer at random (it failed 1 run
+  in 20). minidyn reads the key as a map and checks its attributes in
+  alphabetical order of attribute name, and the documentation names no order. The test sends the key in a
+  fixed order with a body-rewriting transport: with the hash key first both
+  engines agree, with the sort key first Local reports the sort key's problem
+  and minidyn still the hash key's. It asserts each engine's answer.
+- **Order of several nested key paths on indexes of one kind**
+  (`TestE2E_ValidationOrder_NestedKeyIndexOrderDivergence`). A map lookup or
+  list index on a key attribute of the table or of any index is rejected naming
+  the first key attribute in an order: the table's hash and range key, the keys
+  of the local indexes, then those of the global ones, a hash key before its
+  range key. Both engines agree on that, and on the order between groups
+  (`TestE2E_ValidationOrder_NestedKeyIndexOrder`). Within a kind, DynamoDB Local
+  follows the iteration order of a Java `HashMap` of the index names (a
+  `GSI` named `ix2` is reported before `ix1`, and `idxB` before `idxA`, whatever
+  the order they were declared in; names with the same hash code keep it), an
+  implementation detail the documentation does not describe. minidyn uses the
+  order of the names. The only difference is which key a request that nests
+  several of them reports first; either way it is rejected with the same text.
+  The test asserts each engine's order for tables that have several indexes of
+  one kind. Verifying the behavior against real DynamoDB is tracked in #224.
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped
@@ -278,6 +350,20 @@ each other. `Query` uses them in `<`, `<=`, `>`, `>=`, `=`, `BETWEEN` and
 `begins_with` (S and B) conditions, in both directions, with `Limit` and
 `ExclusiveStartKey`. It fails at the first response or final table state
 that differs, printing the seed, the requests so far and a reproduce command.
+
+A "page until empty" operation (`fuzz_paging_test.go`) walks a `Query` of the
+table, a local index or the GSI, or a `Scan` of any of them, with `Limit` 1 to 3
+and a random sort key condition or filter, passing each `LastEvaluatedKey` back
+until there is none. For each engine the pages must obey `Limit`, the walk must
+end and the union of the pages must equal the unpaged result; across engines the
+unions must match, and so must every page where the order is defined (a table
+`Query`). Elsewhere the items are compared as sets, but the number of pages and
+the attribute names of each page's `LastEvaluatedKey` must still match. The only
+page differences accepted are those of #153 (see "Intentional divergences"): a
+full last page of a `Query` with a sort key condition that ends on the range
+bound, with a key in minidyn and none in Local, followed by one empty page in
+minidyn; and, on an index, Local ending early and losing items that share the
+index key of its last item.
 
 ```bash
 go run ./tools/run-e2e TestE2E_Fuzz                       # default: 8 seeds x 40 ops

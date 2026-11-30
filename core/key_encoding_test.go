@@ -351,7 +351,7 @@ func TestSearchRejectsExclusiveStartKeyWithInvalidNumber(t *testing.T) {
 		})
 		requireValidationException(t, err, want)
 
-		_, err = table.SearchData(QueryInput{ExclusiveStartKey: start, ScanIndexForward: true})
+		_, err = table.SearchData(QueryInput{Scan: true, ExclusiveStartKey: start, ScanIndexForward: true})
 		requireValidationException(t, err, want)
 	}
 }

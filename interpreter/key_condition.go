@@ -103,31 +103,51 @@ type keyCondition struct {
 // resolve "#name" references. The first violation is returned as a *KeyConditionError;
 // syntax errors return nil, as evaluating the condition reports them.
 func ValidateKeyCondition(expr string, aliases map[string]string, hashKey, rangeKey string) error {
-	parsed := parseCondition(expr)
-	if len(parsed.errs) != 0 || parsed.conditional == nil || parsed.conditional.Expression == nil {
-		return nil
+	conds, err := validateKeyConditionShape(expr, aliases)
+	if err != nil || conds == nil {
+		return err
 	}
 
-	conds, err := collectKeyConditions(parsed.conditional.Expression, aliases, nil)
+	return checkKeySchema(conds, hashKey, rangeKey)
+}
+
+// ValidateKeyConditionShape checks what ValidateKeyCondition does of a key condition without
+// the key schema: its operators, operands and the conditions per attribute. DynamoDB reports
+// these before ConsistentRead on a global index, and the key schema after it (#316).
+func ValidateKeyConditionShape(expr string, aliases map[string]string) error {
+	_, err := validateKeyConditionShape(expr, aliases)
+
+	return err
+}
+
+// validateKeyConditionShape returns the conditions of expr, nil for one that is empty or does
+// not parse.
+func validateKeyConditionShape(expr string, aliases map[string]string) ([]keyCondition, error) {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil || parsed.conditional.Expression == nil {
+		return nil, nil
+	}
+
+	conds, err := collectKeyConditions(parsed.conditional.Expression, aliases, nil, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	seen := make(map[string]bool, len(conds))
 
 	for _, c := range conds {
 		if seen[c.attribute] {
-			return &KeyConditionError{Message: keyConditionOnePerKey, Detail: []string{"attribute", c.attribute}}
+			return nil, &KeyConditionError{Message: keyConditionOnePerKey, Detail: []string{"attribute", c.attribute}}
 		}
 
 		seen[c.attribute] = true
 	}
 
 	if len(conds) > 2 {
-		return &KeyConditionError{Message: keyConditionTooLong}
+		return nil, &KeyConditionError{Message: keyConditionTooLong}
 	}
 
-	return checkKeySchema(conds, hashKey, rangeKey)
+	return conds, nil
 }
 
 func checkKeySchema(conds []keyCondition, hashKey, rangeKey string) error {
@@ -168,19 +188,30 @@ func keySchemaDetail(hashKey, rangeKey string) string {
 
 // collectKeyConditions flattens the top-level AND operands of e into conds, rejecting any
 // operand that is not a key condition operator.
-func collectKeyConditions(e language.Expression, aliases map[string]string, conds []keyCondition) ([]keyCondition, error) {
+//
+// With failOnDuplicate a second condition on one attribute is rejected as soon as it is
+// reached, as DynamoDB does, ahead of whatever is wrong with the conditions after it (#316).
+func collectKeyConditions(e language.Expression, aliases map[string]string, conds []keyCondition, failOnDuplicate bool) ([]keyCondition, error) {
 	if n, ok := e.(*language.InfixExpression); ok && strings.EqualFold(n.Operator, "AND") {
-		left, err := collectKeyConditions(n.Left, aliases, conds)
+		left, err := collectKeyConditions(n.Left, aliases, conds, failOnDuplicate)
 		if err != nil {
 			return nil, err
 		}
 
-		return collectKeyConditions(n.Right, aliases, left)
+		return collectKeyConditions(n.Right, aliases, left, failOnDuplicate)
 	}
 
 	c, err := keyConditionOf(e, aliases)
 	if err != nil {
 		return nil, err
+	}
+
+	if failOnDuplicate {
+		for _, prev := range conds {
+			if prev.attribute == c.attribute {
+				return nil, &KeyConditionError{Message: keyConditionOnePerKey, Detail: []string{"attribute", c.attribute}}
+			}
+		}
 	}
 
 	return append(conds, c), nil
@@ -244,7 +275,7 @@ func KeyConditionPlaceholders(expr string, aliases map[string]string) map[string
 		return nil
 	}
 
-	conds, err := collectKeyConditions(parsed.conditional.Expression, aliases, nil)
+	conds, err := collectKeyConditions(parsed.conditional.Expression, aliases, nil, false)
 	if err != nil {
 		return nil
 	}
@@ -259,6 +290,7 @@ func KeyConditionPlaceholders(expr string, aliases map[string]string) map[string
 
 const (
 	keyConditionNested      = "KeyConditionExpressions cannot contain nested operations"
+	keyConditionNestedAttr  = "KeyConditionExpressions cannot have conditions on nested attributes"
 	keyConditionNoAttribute = "Invalid condition in KeyConditionExpression: No key attribute specified"
 	keyConditionManyNames   = "Invalid condition in KeyConditionExpression: Multiple attribute names used in one condition"
 )
@@ -289,7 +321,7 @@ func comparisonCondition(op string, n *language.InfixExpression, aliases map[str
 // firstOperandCondition builds the condition of a function or BETWEEN whose first operand
 // is the attribute and whose remaining operands must be value placeholders.
 func firstOperandCondition(op string, first language.Expression, rest []language.Expression, aliases map[string]string) (keyCondition, error) {
-	if err := rejectNested(append([]language.Expression{first}, rest...)); err != nil {
+	if err := rejectNested([]language.Expression{first}); err != nil {
 		return keyCondition{}, err
 	}
 
@@ -298,8 +330,18 @@ func firstOperandCondition(op string, first language.Expression, rest []language
 		return keyCondition{}, &KeyConditionError{Message: "Invalid condition in KeyConditionExpression: " + op + " operator must have the key attribute as its first operand"}
 	}
 
+	// A map lookup or list index among the other operands is one more attribute name, not a
+	// nested path, to DynamoDB (#316).
 	for _, o := range rest {
-		if attributeName(o, aliases) != "" {
+		if _, ok := o.(*language.IndexExpression); !ok {
+			if err := rejectNested([]language.Expression{o}); err != nil {
+				return keyCondition{}, err
+			}
+		}
+	}
+
+	for _, o := range rest {
+		if _, ok := o.(*language.IndexExpression); ok || attributeName(o, aliases) != "" {
 			return keyCondition{}, &KeyConditionError{Message: keyConditionManyNames}
 		}
 	}
@@ -307,11 +349,15 @@ func firstOperandCondition(op string, first language.Expression, rest []language
 	return keyCondition{attribute: attr, operator: op, values: placeholders(rest...)}, nil
 }
 
-// rejectNested reports an operand that is neither an attribute name nor a value placeholder,
-// such as size(sk).
+// rejectNested reports an operand that is neither an attribute name nor a value placeholder:
+// a map lookup or list index (a.x, a[0], #316) or an operation such as size(sk).
 func rejectNested(operands []language.Expression) error {
 	for _, o := range operands {
-		if _, ok := o.(*language.Identifier); !ok {
+		switch o.(type) {
+		case *language.Identifier:
+		case *language.IndexExpression:
+			return &KeyConditionError{Message: keyConditionNestedAttr}
+		default:
 			return &KeyConditionError{Message: keyConditionNested}
 		}
 	}

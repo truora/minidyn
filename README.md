@@ -199,8 +199,9 @@ item := map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS
 put := &dynamodb.PutItemInput{TableName: aws.String("pokemons"), Item: item}
 
 // Global failure: every item operation (PutItem, GetItem, UpdateItem,
-// DeleteItem, Query, Scan, the batches and the transactions) returns the
-// emulated error until cleared.
+// DeleteItem, Query, Scan, the batches and the transactions) and ListTables
+// returns the emulated error until cleared. CreateTable, UpdateTable,
+// DeleteTable and DescribeTable ignore it; see EmulateFailureForTable.
 client.EmulateFailure(c, client.FailureConditionInternalServerError)
 
 _, err := c.PutItem(ctx, put)
@@ -290,14 +291,22 @@ Behavior:
 * A global `EmulateFailure` **and** a table-scoped `EmulateFailureForTable` **hard-fail
   the whole** `BatchWriteItem`/`BatchGetItem` call (matching DynamoDB returning a 500),
   not just the affected items.
+* `CreateTable`, `UpdateTable`, `DeleteTable` and `DescribeTable` fail only with
+  `EmulateFailureForTable`, never with the global `EmulateFailure`, so you can arm
+  a global failure before creating tables. They check the failure first, before
+  their own validation and the table lookup, so they return the emulated error
+  even for a table that does not exist (or, for `CreateTable`, one that already
+  exists). An index-scoped failure does not apply to them. `ListTables` names no
+  table, so it fails under the global `EmulateFailure` only.
 * `EmulateUnprocessedItems` is the only way to get partial `UnprocessedItems`/
   `UnprocessedKeys`. It applies to batch operations only — single-item `PutItem`,
   `GetItem`, and `DeleteItem` are unaffected.
 * A predicate runs while the client lock is held, so it **must not call the client**
   (or the `*Server`); doing so deadlocks.
 * Failure conditions and predicates are **sticky** until cleared
-  (`FailureConditionNone`, a `nil` predicate, or `ClearUnprocessedItems`). A global
-  failure overrides a table-scoped one.
+  (`FailureConditionNone`, a `nil` predicate, or `ClearUnprocessedItems`). For the item
+  operations, the batches and the transactions a global failure overrides a
+  table-scoped one; the table operations above ignore the global failure.
 
 The HTTP server exposes the same controls as methods on the `*Server` you pass to
 `httptest.NewServer`:

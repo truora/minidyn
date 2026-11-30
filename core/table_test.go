@@ -590,7 +590,7 @@ func TestSearchData(t *testing.T) {
 	newTable, err := createPokemonTable()
 	c.NoError(err)
 
-	queryInput := QueryInput{}
+	queryInput := QueryInput{Scan: true}
 
 	result, lastItem, err := searchData(newTable, queryInput)
 	c.NoError(err)
@@ -612,8 +612,9 @@ func TestSearchData(t *testing.T) {
 	c.NoError(err)
 
 	queryInput = QueryInput{
+		KeyConditionExpression: "id = :id",
 		ExpressionAttributeValues: map[string]*types.Item{
-			":id": {S: new("001")},
+			":id": {S: new("002")},
 		},
 	}
 
@@ -622,9 +623,9 @@ func TestSearchData(t *testing.T) {
 	c.Equal([]map[string]*types.Item{}, result)
 	c.Nil(lastItem)
 
+	queryInput.ExpressionAttributeValues[":id"] = &types.Item{S: new("001")}
 	queryInput.Aliases = input.ExpressionAttributeNames
 	queryInput.Limit = 1
-	queryInput.ConditionExpression = input.ConditionExpression
 	queryInput.ScanIndexForward = true
 
 	newIndex := index{
@@ -653,6 +654,18 @@ func TestSearchData(t *testing.T) {
 	c.Nil(lastItem)
 
 	newIndex.Clear()
+
+	// A Scan filter that matches nothing returns no items.
+	result, _, err = searchData(newTable, QueryInput{
+		Scan:             true,
+		FilterExpression: "#n = :n",
+		Aliases:          map[string]string{"#n": "name"},
+		ExpressionAttributeValues: map[string]*types.Item{
+			":n": {S: new("Charmander")},
+		},
+	})
+	c.NoError(err)
+	c.Empty(result)
 }
 
 func TestPut_duplicateSetValidationException(t *testing.T) {
@@ -686,6 +699,8 @@ func TestSearchData_duplicateExpressionAttributeValues(t *testing.T) {
 
 	a, b := "d", "d"
 	_, err = newTable.SearchData(QueryInput{
+		Scan:             true,
+		FilterExpression: "a = :v",
 		ExpressionAttributeValues: map[string]*types.Item{
 			":v": {SS: []*string{&a, &b}},
 		},
@@ -711,7 +726,13 @@ func TestSearchData_queryDuplicateExpressionAttributeValueText(t *testing.T) {
 	want := "ExpressionAttributeValues contains invalid value: One or more parameter values were invalid: Input collection [d, d] contains duplicates for key :v"
 
 	for _, scan := range []bool{false, true} {
-		_, err = newTable.SearchData(QueryInput{Scan: scan, ExpressionAttributeValues: values})
+		in := QueryInput{Scan: scan, FilterExpression: "a = :v", ExpressionAttributeValues: values}
+		if !scan {
+			in.FilterExpression = ""
+			in.KeyConditionExpression = "id = :v"
+		}
+
+		_, err = newTable.SearchData(in)
 		c.Equal(want, messageOf(c, err))
 	}
 }

@@ -133,13 +133,37 @@ ADRs for the layers:
   On `main` these checks are up front:
   - the `IndexName` of a Query or Scan (#241): after the table itself and
     before the placeholders, the key condition, `Select` and
-    `ConsistentRead`, and ahead of the front ends' pre-check of the
-    expression attributes (`Table.ValidateSearchIndex`). Local checks the
-    Query `Limit` (#242) before the index;
+    `ConsistentRead` (`Table.ValidateSearchIndex`). Local checks the Query
+    `Limit` (#242) before the index, and a Scan's after it;
   - `ConsistentRead: true` on a GSI of a Query or Scan (#247), which Local
     rejects: a Scan right after the unknown index, ahead of its placeholders;
-    a Query after its placeholders and before the projection, key condition,
-    `Select` and start key (`Table.ValidateConsistentRead`);
+    a Query after its unused names and values and a missing key condition,
+    and before the key condition's shape, `Select` and start key
+    (`Table.ValidateConsistentRead`);
+  - the whole request of a Query or Scan (#242, `Table.validateSearchRequest`,
+    `core/search_request.go`), in Local's order, on an empty table as on a full
+    one. A Query: `Limit` (below 1, a `Limit` of 0 included: `QueryInput.LimitSet`
+    tells it from none), the index, names and values with no expression to
+    use them (names first; the values error lists `FilterExpression and
+    KeyConditionExpression are null` for a Query), the key of each name and
+    then of each value (`#` or `:` and letters, digits, `_`), the number values,
+    then each expression in full, one at a time: the `FilterExpression`, the
+    `ProjectionExpression`, the `KeyConditionExpression`. Each is checked in
+    this order: syntax (a list index that is not a literal comes with it), a
+    literal list index above the range, the operand count of a function, then the
+    first placeholder the request does not declare, an undeclared `#name` or an
+    undefined `:value`, whichever comes first in the text
+    (`interpreter.ValidateSearchExpression`). They are followed by the unused
+    names and then the unused values (a placeholder is a token of an
+    expression, not a substring), a missing `KeyConditionExpression`
+    (`Either the KeyConditions or KeyConditionExpression parameter must be
+    specified in the request.`), ConsistentRead on a GSI, and then the checks
+    that follow below. A Scan: the index, ConsistentRead on a GSI, names and
+    values with no expression, `Limit`, then the same as a Query without the
+    key condition. An expression that a native matcher handles (D6) is not parsed;
+    only its placeholders are checked. Not covered: an empty expression string
+    and an empty `ExpressionAttributeNames` or `ExpressionAttributeValues`
+    map, which Local rejects and the front ends cannot tell from none;
   - the N values DynamoDB cannot store (#226, #273): not a number, out of range, or
     over 38 digits, in any item, key, set member or expression value
     (`types.ValidateItemMap`, `types.ValidateExpressionAttributeValues`, which
@@ -155,6 +179,15 @@ ADRs for the layers:
     not be empty"). The walk meets it in value order, like the numbers and
     the duplicate members (`types.ValidateItemMap`). A set is empty when its
     slice is non-nil, so the aws-v2 mapper keeps a nil BS empty, not nil;
+  - a null member of a String, Number or Binary Set (#281), which only raw JSON
+    can send: Local words the SS one ("An string set may not have a null string
+    as a member") and the NS one (a member that is not a number). A String
+    Set is checked for duplicates as a whole first, a Number Set member by
+    member. Local answers a BS one with an `InternalFailure` before any other
+    check, so minidyn (D1, level 3) rejects it with a `ValidationException`
+    ahead of every other problem of the value (`types.nilBinaryMember`); the
+    aws-v2 mapper gives a nil `[]byte` member as an empty one, as it goes over
+    the wire;
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the
@@ -162,19 +195,18 @@ ADRs for the layers:
     unused names and values (`interpreter.HasInvalidListIndex`). A syntax error
     elsewhere in the same text comes before the range error. See
     [`docs/adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md`](adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md);
-  - undeclared `#names`, then undefined `:values` (#190). For a Query or Scan,
-    across all of its expressions an undeclared name comes before an undefined
-    value, and a FilterExpression comes before a KeyConditionExpression for
-    undefined values. A write is different (#296): DynamoDB validates its
-    UpdateExpression in full before it looks at the ConditionExpression
-    (`interpreter.ValidateExpressionsInOrder`, used by `Table.Update`, `Put` and
-    `Delete`, and so by a `TransactWriteItems` item): its syntax (the list index
-    rules above, a bare `SET`), its list index range, its undeclared names, its
-    undefined values, then the same four for the condition. So an undefined
-    value in the update beats a syntax error, a range error or an undeclared
-    name in the condition, and the update's syntax error is reported before the
-    condition is evaluated against the item. An undeclared name or an undefined
-    value comes before an unused name or value, which the front ends report last
+  - undeclared `#names`, then undefined `:values` (#190). A Query or Scan
+    checks its expressions one at a time instead (see the request of a Query or
+    Scan above). A write validates its UpdateExpression in full before it looks
+    at the ConditionExpression (`interpreter.ValidateExpressionsInOrder`, #296,
+    used by `Table.Update`, `Put` and `Delete`, and so by a `TransactWriteItems`
+    item): its syntax (the list index rules above, a bare `SET`), its list index
+    range, its undeclared names, its undefined values, its function operand
+    counts, then the condition. So an undefined value in the update beats a
+    syntax error, a range error or an undeclared name in the condition, and the
+    update's syntax error is reported before the condition is evaluated against
+    the item. An undeclared name or an undefined value comes before an unused
+    name or value, which the front ends report last
     (`validateExpressionAttributes`);
   - function operand counts;
   - the `ProjectionExpression` of a `GetItem` (its syntax, then undeclared
@@ -213,7 +245,24 @@ ADRs for the layers:
     the walk ends at, which Local rejects but minidyn hands out (#153). An empty map
     is not none: Local rejects it as invalid, so both front ends hand it to core (#277);
   - the `ProjectionExpression` of a Query or Scan (its syntax, then undeclared
-    `#names`), before the key condition, then a Query's `FilterExpression`,
+    `#names`), before the key condition, then a map lookup or list index on a
+    key attribute (`pk.x`, `pk[0]`) of the table or of any of its indexes, read
+    or not, in the filter, the projection and a Query's key condition, in that
+    order (#316, `Table.validateNestedKeyPaths`), after the syntax error of any
+    of the expressions (a key condition that does not parse wins over a nested
+    key path in the filter, a filter that does not parse over one in the
+    projection): for a Query ahead of `ConsistentRead` on a GSI and of the key
+    condition's key schema, for a Scan after its
+    `Select`, start key and segment. The key named is the first of the table's
+    hash and range key, the local indexes' keys, then the global ones', each kind
+    by index name ascending, a hash key before its range key. Local walks a Java
+    `HashMap` of the index names within a kind, so with several nested keys on
+    indexes of one kind it can name another first: an intentional divergence
+    (D1 level 3, `e2e/README.md`, #224). A nested path on an attribute that is
+    not a key, in a Query's key condition, is `KeyConditionExpressions cannot
+    have conditions on nested attributes`; the key condition's operators,
+    operands and conditions per key are checked ahead of `ConsistentRead` on a
+    GSI and its key schema after it. Then a Query's `FilterExpression`,
     which cannot name a key attribute of the table or index it reads (#255:
     the first in key schema order, hash then range; on a GSI the table's keys
     are plain attributes; a Scan has no such rule;
@@ -223,11 +272,26 @@ ADRs for the layers:
     (`Table.validateFilterProjected`), after the key condition and before
     `Select`; then a GSI Query or Scan's `ProjectionExpression`, which must
     only name attributes the GSI projects (`Table.validateIndexProjection`);
-  - empty S and B values in the key attributes of the table and of every
-    index (#163), then the types of the table's key attributes, then the
-    index keys, where one pass over the indexes (LSIs before GSIs, a hash key
-    before its range key) reports an empty value or a value of another type
-    than the index declares (#213, `Table.firstIndexKeyViolation`);
+  - the key attributes of an item or a key (#163, #213, #274), as Local walks
+    them: the table's hash key, then its range key, each missing (which ends
+    the walk and is reported where `GetKey` reports it), of another type than
+    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`);
+    then the index keys, where one pass over the indexes (LSIs before GSIs, a
+    hash key before its range key) reports an empty value, a value of another
+    type than the index declares or one over its size limit
+    (`Table.firstIndexKeyViolation`). A partition key is at most 2048 bytes and
+    a sort key at most 1024, for the table and every index: S counts UTF-8
+    bytes, B raw bytes (an N cannot reach either). A table key over the limit
+    is "Hash primary key values must be under 2048 bytes, and range primary key
+    values must be under 1024 bytes", an index key "Size limit exceeded". Inside
+    a `TransactWriteItems` the first is the `ValidationError` reason of its item
+    (as a key type mismatch is) and the second an error of the whole request.
+    A Query reads the size of a range key operand before its type and its empty
+    value, after the partition key's checks and the BETWEEN bounds: "Aggregated
+    size of all range keys has exceeded the size limit of 1024 bytes"; the
+    partition key of a Query and an `ExclusiveStartKey` have no size check. See
+    the divergences of #274 in `e2e/README.md` (a local index key in an
+    `UpdateItem`, and the backfill of `UpdateTable`);
   - `ReturnValues` and `ReturnValuesOnConditionCheckFailure`, including the
     nested shapes of `TransactWriteItems`;
   - `Select`;
@@ -239,13 +303,14 @@ ADRs for the layers:
     `ExclusiveStartKey` of another segment is rejected. Local's assignment is not
     reproducible (D1, level 3): the parity cases compare the union of the segments.
 
-  The code is at `core/table.go`, in `validateSearch*`, `validateWriteExpressions`,
+  The code is at `core/table.go`, in `validateSearch`, `validateWriteExpressions`,
+  `core/search_request.go` (`validateSearchRequest` and its steps),
   `validateKeyCondition*` and `ValidateNoneOrAllOldReturnValues`, and in
   `core/select.go` and `core/segment.go`. A write's expressions are checked through
   `interpreter.ValidateExpressionsInOrder` (#296), and the front ends' pre-check of
   unused names and values lets an undeclared name win through
   `interpreter.HasUndeclaredExpressionAttributeNames`. A Query or Scan checks its
-  placeholders through `interpreter.ValidateExpressionPlaceholders`.
+  expressions through `interpreter.ValidateSearchExpression` (#242).
 
   For a request with several problems, the order is pinned by
   `e2e/parity_validation_order_test.go` against DynamoDB Local. For example,
@@ -262,15 +327,14 @@ ADRs for the layers:
     table settings, as Local does;
   - `CreateTable` (`Table.AddIndexes`) checks each LSI completely (name, shape,
     key attributes) before any GSI.
-- **Gap (#243):** the front ends call `Table.ValidateSearchIndex` before their
-  own pre-check of unused names and values, because Local reports a missing
-  table and an unknown index before them. For a Scan they also call
-  `Table.ValidateConsistentRead` before that pre-check, for the same reason:
-  Local reports ConsistentRead on a GSI right after the unknown index. This is a stopgap until #243 moves
-  that pre-check into `core`, where `SearchData` already orders it. The same
-  pre-check carries the front ends' skips for a list index DynamoDB rejects
-  (`interpreter.HasInvalidListIndex`) and for an undefined value
-  (`hasUndefinedValue`), so #243 removes them all together.
+- **Gap (#243):** the front ends of the write operations run their own
+  pre-check of unused names and values before `core`, where Local reports a
+  missing table and the checks of `core` first. #243 moves that pre-check into
+  `core`. Query and
+  Scan have no pre-check any more (#242): `SearchData` orders every check. The
+  pre-check of the writes carries the front ends' skips for a list index
+  DynamoDB rejects (`interpreter.HasInvalidListIndex`) and for an undefined
+  value (`hasUndefinedValue`), so #243 removes them all together.
 - **Why:** with per-item checks, the same bad request passes on an empty table
   and fails on a full one, and the error depends on the data.
 - **Check:** is a new validation reachable on an empty table? Does a unit test
@@ -584,7 +648,10 @@ ADRs for the layers:
     - every operation parses the mode (`capacity.ParseMode`) before it
       calls `core`;
     - it measures item sizes before and after the write through `capacity`
-      (`server/capacity.go`, `aws-v2/client/capacity.go`);
+      (`server/capacity.go`, `aws-v2/client/capacity.go`), and bills a
+      `Query` or `Scan` from the items `SearchData` read
+      (`SearchResult.ReadItems` and `FetchedItems`, asked for with
+      `QueryInput.TrackRead`) through `capacity.ForSearch`;
     - it never changes what `core` returns.
 - **Check:** does capacity logic appear in `core`? Does a `ReturnValues` rule
   appear in a front end?
@@ -606,6 +673,15 @@ ADRs for the layers:
 - **Order:** in the single-item operations, an emulated failure is checked
   after `ReturnConsumedCapacity` is parsed, and before expression validation
   and the table lookup.
+- **Table operations (#300):** `CreateTable`, `UpdateTable`, `DeleteTable`
+  and `DescribeTable` fail only with `EmulateFailureForTable` on the whole
+  table (an index-scoped one does not apply), never with the global
+  `EmulateFailure`: callers arm a global failure before creating tables. They
+  check it first, before their own validation, the preexisting-table check and
+  the table lookup. `ListTables` names no table, so it fails under the global
+  failure only. A failed call changes nothing. This is a minidyn-only feature: DynamoDB Local cannot be made to
+  fail, so there is no parity case.
+  [ADR](adr/2026-11-28-check-emulated-failures-first-in-table-operations.md).
 - **Batches and transactions (#275):** these check, in order, the input shape,
   `ReturnConsumedCapacity`, the emulated failure, then each request or item.
   For `TransactWriteItems` the input shape is the item count (#291): null,

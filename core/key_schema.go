@@ -21,8 +21,9 @@ type keySchema struct {
 }
 
 // validatePrimaryKeyMap ensures Key-shaped maps (GetItem, DeleteItem, UpdateItem)
-// contain exactly the hash key and, when applicable, the range key attribute names.
-func (ks keySchema) validatePrimaryKeyMap(key map[string]*types.Item) error {
+// contain exactly the hash key and, when applicable, the range key attribute names, then checks
+// the values of the key attributes (see firstPrimaryKeyViolation). attrs holds the declared types.
+func (ks keySchema) validatePrimaryKeyMap(attrs map[string]string, key map[string]*types.Item) error {
 	if ks.Secondary {
 		return nil
 	}
@@ -37,18 +38,20 @@ func (ks keySchema) validatePrimaryKeyMap(key map[string]*types.Item) error {
 			types.Detail("expected keys", strconv.Itoa(want), "got keys", strconv.Itoa(len(key))))
 	}
 
-	if _, ok := key[ks.HashKey]; !ok {
-		return fmt.Errorf("%w%s", errMissingField, types.Detail("missing", "hash key"))
+	// A key attribute is checked for being there as the walk reaches it: an oversized hash key is
+	// reported before a range key that is missing.
+	missing, err := ks.firstPrimaryKeyViolation(attrs, key)
+	if err != nil {
+		return err
 	}
 
-	if ks.RangeKey != "" {
-		if _, ok := key[ks.RangeKey]; !ok {
-			return fmt.Errorf("%w%s", errMissingField, types.Detail("missing", "range key"))
+	if missing != "" {
+		role := "hash key"
+		if missing == ks.RangeKey {
+			role = "range key"
 		}
-	}
 
-	if attr, kind := ks.emptyKeyAttr(key); attr != "" {
-		return emptyKeyError(kind, PrimaryIndexName, attr)
+		return fmt.Errorf("%w%s", errMissingField, types.Detail("missing", role))
 	}
 
 	return nil
@@ -213,38 +216,6 @@ func emptyKeyError(kind, indexName, attr string) error {
 	return errors.New(emptyKeyValuePrefix + secondaryKeyText + text + " IndexName: " + indexName + ", IndexKey: " + attr)
 }
 
-// emptyKeyAttr reports the first key attribute of ks (hash, then range) that is an empty
-// value in item, with the kind of the value. attr is "" when there is none.
-func (ks keySchema) emptyKeyAttr(item map[string]*types.Item) (attr, kind string) {
-	for _, attr := range []string{ks.HashKey, ks.RangeKey} {
-		if attr == "" {
-			continue
-		}
-
-		if kind := emptyValueKind(item[attr]); kind != "" {
-			return attr, kind
-		}
-	}
-
-	return "", ""
-}
-
-// declaredEmptyKeyAttr is emptyKeyAttr for an item put: a value is empty only when it has the
-// type attrs declares for its attribute, since one of another type is a type mismatch.
-func (ks keySchema) declaredEmptyKeyAttr(attrs map[string]string, item map[string]*types.Item) (attr, kind string) {
-	for _, attr := range []string{ks.HashKey, ks.RangeKey} {
-		if attr == "" {
-			continue
-		}
-
-		if kind := emptyValueKind(item[attr]); kind != "" && wrongTypeName(item[attr], attrs[attr]) == "" {
-			return attr, kind
-		}
-	}
-
-	return "", ""
-}
-
 // wrongTypeName is the type of it when it differs from the declared type want, and "" when it
 // is the declared one, has no recognizable type or the attribute has no declared type.
 func wrongTypeName(it *types.Item, want string) string {
@@ -256,21 +227,96 @@ func wrongTypeName(it *types.Item, want string) string {
 	return actual
 }
 
-// primaryTypeMismatch reports the first primary key attribute (hash, then range) of item whose
-// type differs from the declared one. A missing attribute is left to GetKey.
-func (ks keySchema) primaryTypeMismatch(attrs map[string]string, item map[string]*types.Item) error {
+// DynamoDB limits the value of a partition key to 2048 bytes and of a sort key to 1024, for the
+// table and for every index (#274). An S counts its UTF-8 bytes and a B its raw bytes; an N is at
+// most 38 digits, far from either limit.
+const (
+	maxHashKeyBytes  = 2048
+	maxRangeKeyBytes = 1024
+
+	// primaryKeySizeText is Local's text for a table key attribute over its limit. Both limits are
+	// in it whichever attribute is over, and a value of exactly the limit is accepted.
+	primaryKeySizeText = "Hash primary key values must be under 2048 bytes, and range primary key values must be under 1024 bytes"
+	// indexKeySizeText is Local's text for an index key attribute over its limit.
+	indexKeySizeText = "One or more parameter values were invalid: Size limit exceeded"
+	// rangeKeyConditionSizeText is Local's text for a Query whose range key operand is over 1024
+	// bytes, on the table or on an index.
+	rangeKeyConditionSizeText = "One or more parameter values were invalid: Aggregated size of all range keys has exceeded the size limit of 1024 bytes"
+)
+
+var (
+	// ErrPrimaryKeySize when a primary key attribute value is over its size limit. Inside a
+	// transaction DynamoDB reports it as the ValidationError cancellation reason of the item.
+	ErrPrimaryKeySize = errors.New(primaryKeySizeText) //nolint:stylecheck,staticcheck,ST1005 // consistent with AWS SDK errors
+
+	// ErrIndexKeySize when an index key attribute value is over its size limit. Inside a
+	// transaction it is an error of the whole request.
+	ErrIndexKeySize = errors.New(indexKeySizeText) //nolint:stylecheck,staticcheck,ST1005 // consistent with AWS SDK errors
+)
+
+// keySizeLimit is the most bytes a key attribute value can have: hash for a partition key.
+func keySizeLimit(hash bool) int {
+	if hash {
+		return maxHashKeyBytes
+	}
+
+	return maxRangeKeyBytes
+}
+
+// keyBytes is the size DynamoDB measures a key value by: the UTF-8 bytes of an S and the bytes
+// of a B. It is 0 for any other value.
+func keyBytes(it *types.Item) int {
+	switch {
+	case it == nil:
+		return 0
+	case it.S != nil:
+		return len(*it.S)
+	}
+
+	return len(it.B)
+}
+
+func primaryKeySizeError(attr string, size, limit int) error {
+	return fmt.Errorf("%w%s", ErrPrimaryKeySize,
+		types.Detail("field", attr, "size", strconv.Itoa(size), "limit", strconv.Itoa(limit)))
+}
+
+// firstPrimaryKeyViolation walks the key attributes of key, the hash key then the range key, as
+// DynamoDB Local does, and reports the first problem of an attribute: its type, an empty value,
+// then its size. A value of another type than the table declares is a type mismatch, and an empty
+// or oversized value is only one when it has the declared type. It reaches an attribute only
+// when the ones before it are fine, so an oversized hash key comes before a range key that is
+// empty, of another type or missing (#274).
+//
+// A missing attribute ends the walk: missing is its name, and the attributes after it are not
+// looked at. The caller reports it where DynamoDB does, after the checks on the attributes that
+// came before it. When the walk finds nothing, both are zero.
+func (ks keySchema) firstPrimaryKeyViolation(attrs map[string]string, key map[string]*types.Item) (missing string, err error) {
 	for _, attr := range []string{ks.HashKey, ks.RangeKey} {
 		if attr == "" {
 			continue
 		}
 
-		if actual := wrongTypeName(item[attr], attrs[attr]); actual != "" {
-			return fmt.Errorf("%w%s", ErrKeyTypeMismatch,
+		value, ok := key[attr]
+		if !ok {
+			return attr, nil
+		}
+
+		if actual := wrongTypeName(value, attrs[attr]); actual != "" {
+			return "", fmt.Errorf("%w%s", ErrKeyTypeMismatch,
 				types.Detail("field", attr, "expected", attrs[attr], "actual", actual))
+		}
+
+		if kind := emptyValueKind(value); kind != "" {
+			return "", emptyKeyError(kind, PrimaryIndexName, attr)
+		}
+
+		if size := keyBytes(value); size > keySizeLimit(attr == ks.HashKey) {
+			return "", primaryKeySizeError(attr, size, keySizeLimit(attr == ks.HashKey))
 		}
 	}
 
-	return nil
+	return "", nil
 }
 
 // indexKeyTypeError is the error for the index key attribute v, which holds a value of another
@@ -284,4 +330,33 @@ func indexKeyTypeError(v indexKeyViolation, want string) error {
 
 	return fmt.Errorf("%w%s", cause,
 		types.Detail("index", v.index, "attribute", v.attr, "expected", want, "actual", v.actual))
+}
+
+// indexKeySizeError is the error for the index key attribute v, whose value is over the size limit.
+func indexKeySizeError(v indexKeyViolation) error {
+	return fmt.Errorf("%w%s", ErrIndexKeySize,
+		types.Detail("index", v.index, "attribute", v.attr, "size", strconv.Itoa(v.size), "limit", strconv.Itoa(v.limit)))
+}
+
+// hasEmptyOrOversizedKey reports whether item has, in a key attribute of ks, an empty S or B
+// value or a value of the declared type over the size limit: the violations DynamoDB leaves an
+// item out of a new index for.
+func (ks keySchema) hasEmptyOrOversizedKey(attrs map[string]string, item map[string]*types.Item) bool {
+	for _, attr := range []string{ks.HashKey, ks.RangeKey} {
+		if attr == "" {
+			continue
+		}
+
+		value := item[attr]
+
+		if emptyValueKind(value) != "" {
+			return true
+		}
+
+		if wrongTypeName(value, attrs[attr]) == "" && keyBytes(value) > keySizeLimit(attr == ks.HashKey) {
+			return true
+		}
+	}
+
+	return false
 }

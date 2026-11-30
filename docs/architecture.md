@@ -179,6 +179,15 @@ ADRs for the layers:
     not be empty"). The walk meets it in value order, like the numbers and
     the duplicate members (`types.ValidateItemMap`). A set is empty when its
     slice is non-nil, so the aws-v2 mapper keeps a nil BS empty, not nil;
+  - a null member of a String, Number or Binary Set (#281), which only raw JSON
+    can send: Local words the SS one ("An string set may not have a null string
+    as a member") and the NS one (a member that is not a number). A String
+    Set is checked for duplicates as a whole first, a Number Set member by
+    member. Local answers a BS one with an `InternalFailure` before any other
+    check, so minidyn (D1, level 3) rejects it with a `ValidationException`
+    ahead of every other problem of the value (`types.nilBinaryMember`); the
+    aws-v2 mapper gives a nil `[]byte` member as an empty one, as it goes over
+    the wire;
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the
@@ -236,7 +245,24 @@ ADRs for the layers:
     the walk ends at, which Local rejects but minidyn hands out (#153). An empty map
     is not none: Local rejects it as invalid, so both front ends hand it to core (#277);
   - the `ProjectionExpression` of a Query or Scan (its syntax, then undeclared
-    `#names`), before the key condition, then a Query's `FilterExpression`,
+    `#names`), before the key condition, then a map lookup or list index on a
+    key attribute (`pk.x`, `pk[0]`) of the table or of any of its indexes, read
+    or not, in the filter, the projection and a Query's key condition, in that
+    order (#316, `Table.validateNestedKeyPaths`), after the syntax error of any
+    of the expressions (a key condition that does not parse wins over a nested
+    key path in the filter, a filter that does not parse over one in the
+    projection): for a Query ahead of `ConsistentRead` on a GSI and of the key
+    condition's key schema, for a Scan after its
+    `Select`, start key and segment. The key named is the first of the table's
+    hash and range key, the local indexes' keys, then the global ones', each kind
+    by index name ascending, a hash key before its range key. Local walks a Java
+    `HashMap` of the index names within a kind, so with several nested keys on
+    indexes of one kind it can name another first: an intentional divergence
+    (D1 level 3, `e2e/README.md`, #224). A nested path on an attribute that is
+    not a key, in a Query's key condition, is `KeyConditionExpressions cannot
+    have conditions on nested attributes`; the key condition's operators,
+    operands and conditions per key are checked ahead of `ConsistentRead` on a
+    GSI and its key schema after it. Then a Query's `FilterExpression`,
     which cannot name a key attribute of the table or index it reads (#255:
     the first in key schema order, hash then range; on a GSI the table's keys
     are plain attributes; a Scan has no such rule;
@@ -246,11 +272,26 @@ ADRs for the layers:
     (`Table.validateFilterProjected`), after the key condition and before
     `Select`; then a GSI Query or Scan's `ProjectionExpression`, which must
     only name attributes the GSI projects (`Table.validateIndexProjection`);
-  - empty S and B values in the key attributes of the table and of every
-    index (#163), then the types of the table's key attributes, then the
-    index keys, where one pass over the indexes (LSIs before GSIs, a hash key
-    before its range key) reports an empty value or a value of another type
-    than the index declares (#213, `Table.firstIndexKeyViolation`);
+  - the key attributes of an item or a key (#163, #213, #274), as Local walks
+    them: the table's hash key, then its range key, each missing (which ends
+    the walk and is reported where `GetKey` reports it), of another type than
+    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`);
+    then the index keys, where one pass over the indexes (LSIs before GSIs, a
+    hash key before its range key) reports an empty value, a value of another
+    type than the index declares or one over its size limit
+    (`Table.firstIndexKeyViolation`). A partition key is at most 2048 bytes and
+    a sort key at most 1024, for the table and every index: S counts UTF-8
+    bytes, B raw bytes (an N cannot reach either). A table key over the limit
+    is "Hash primary key values must be under 2048 bytes, and range primary key
+    values must be under 1024 bytes", an index key "Size limit exceeded". Inside
+    a `TransactWriteItems` the first is the `ValidationError` reason of its item
+    (as a key type mismatch is) and the second an error of the whole request.
+    A Query reads the size of a range key operand before its type and its empty
+    value, after the partition key's checks and the BETWEEN bounds: "Aggregated
+    size of all range keys has exceeded the size limit of 1024 bytes"; the
+    partition key of a Query and an `ExclusiveStartKey` have no size check. See
+    the divergences of #274 in `e2e/README.md` (a local index key in an
+    `UpdateItem`, and the backfill of `UpdateTable`);
   - `ReturnValues` and `ReturnValuesOnConditionCheckFailure`, including the
     nested shapes of `TransactWriteItems`;
   - `Select`;
@@ -619,7 +660,10 @@ ADRs for the layers:
     - every operation parses the mode (`capacity.ParseMode`) before it
       calls `core`;
     - it measures item sizes before and after the write through `capacity`
-      (`server/capacity.go`, `aws-v2/client/capacity.go`);
+      (`server/capacity.go`, `aws-v2/client/capacity.go`), and bills a
+      `Query` or `Scan` from the items `SearchData` read
+      (`SearchResult.ReadItems` and `FetchedItems`, asked for with
+      `QueryInput.TrackRead`) through `capacity.ForSearch`;
     - it never changes what `core` returns.
 - **Check:** does capacity logic appear in `core`? Does a `ReturnValues` rule
   appear in a front end?
@@ -641,9 +685,23 @@ ADRs for the layers:
 - **Order:** in the single-item operations, an emulated failure is checked
   after `ReturnConsumedCapacity` is parsed, and before expression validation
   and the table lookup.
+- **Table operations (#300):** `CreateTable`, `UpdateTable`, `DeleteTable`
+  and `DescribeTable` fail only with `EmulateFailureForTable` on the whole
+  table (an index-scoped one does not apply), never with the global
+  `EmulateFailure`: callers arm a global failure before creating tables. They
+  check it first, before their own validation, the preexisting-table check and
+  the table lookup. `ListTables` names no table, so it fails under the global
+  failure only. A failed call changes nothing. This is a minidyn-only feature: DynamoDB Local cannot be made to
+  fail, so there is no parity case.
+  [ADR](adr/2026-11-28-check-emulated-failures-first-in-table-operations.md).
 - **Batches and transactions (#275):** these check, in order, the input shape,
   `ReturnConsumedCapacity`, the emulated failure, then each request or item.
-  `TransactWriteItems` has no structural shape check yet (#291).
+  For `TransactWriteItems` the input shape is the item count (#291): null,
+  empty, or over 100 (`core.ValidateTransactWriteCount`). That an item sets
+  exactly one operation is checked with the numbers, item by item in request
+  order (`core.ValidateWriteValues`), after the emulated failure, because
+  Local reports an invalid number in an earlier item before the shape of a
+  later one. Both come before the table lookup.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.

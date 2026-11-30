@@ -90,6 +90,14 @@ func (c *Client) failureErrFor(table, index string) error {
 	return c.tableFailureErrs[failureKey(table, "")]
 }
 
+// tableOnlyFailureErr returns the table-scoped failure armed for the whole
+// table, ignoring the global failure. CreateTable, UpdateTable, DeleteTable and
+// DescribeTable use it so that a global failure armed before the tables are
+// created does not break the setup (#300). Callers must hold c.mu.
+func (c *Client) tableOnlyFailureErr(table string) error {
+	return c.tableFailureErrs[failureKey(table, "")]
+}
+
 // setUnprocessedMatcher installs a predicate that marks matching sub-requests of a
 // batch operation on tableName as unprocessed. A nil match clears the predicate for
 // that table.
@@ -192,6 +200,11 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	defer c.mu.Unlock()
 
 	tableName := aws.ToString(input.TableName)
+
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	if _, ok := c.tables[tableName]; ok {
 		return nil, &ddbtypes.ResourceInUseException{Message: aws.String("Cannot create preexisting table")}
 	}
@@ -238,6 +251,10 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	table, ok := c.tables[tableName]
 	if !ok {
 		return nil, &ddbtypes.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
@@ -263,6 +280,10 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := c.getTable(tableName)
 	if err != nil {
 		return nil, err
@@ -285,6 +306,10 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 
 	tableName := aws.ToString(input.TableName)
 
+	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
+		return nil, ferr
+	}
+
 	table, err := c.getTable(tableName)
 	if err != nil {
 		return nil, err
@@ -297,6 +322,11 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 func (c *Client) ListTables(ctx context.Context, input *ListTablesInput) (*ListTablesOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// ListTables names no table, so it fails under the global failure only (#300).
+	if ferr := c.forceFailureErr; ferr != nil {
+		return nil, ferr
+	}
 
 	names, last, err := core.ListTableNames(c.tables, aws.ToString(input.ExclusiveStartTableName), input.Limit)
 	if err != nil {
@@ -652,6 +682,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 		Limit:                     int64(aws.ToInt32(input.Limit)),
 		LimitSet:                  input.Limit != nil,
 		ScanIndexForward:          aws.ToBool(input.ScanIndexForward),
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -668,10 +699,10 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 	}
 
 	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
+		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -713,6 +744,7 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 		Segment:                   input.Segment,
 		TotalSegments:             input.TotalSegments,
 		ScanIndexForward:          true,
+		TrackRead:                 mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -729,10 +761,10 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 	}
 
 	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
+		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
 			mode,
 			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			capacity.SumSize(res.Items), aws.ToBool(input.ConsistentRead),
+			res, aws.ToBool(input.ConsistentRead),
 		))
 	}
 
@@ -1093,16 +1125,41 @@ func transactWriteItemTarget(item TransactWriteItem) (table string, key map[stri
 	return "", nil, capacity.WritePut, false
 }
 
-// transactWriteTableNames lists the table of every item of a transaction, skipping items
-// without one.
+// transactWriteOperationTables lists the table of every operation an item sets, not only the
+// first: an item with several is invalid, but a failure armed for the table of any of them
+// still comes first (D13).
+func transactWriteOperationTables(item TransactWriteItem) []string {
+	var names []string
+
+	if item.Put != nil {
+		names = append(names, aws.ToString(item.Put.TableName))
+	}
+
+	if item.Update != nil {
+		names = append(names, aws.ToString(item.Update.TableName))
+	}
+
+	if item.Delete != nil {
+		names = append(names, aws.ToString(item.Delete.TableName))
+	}
+
+	if item.ConditionCheck != nil {
+		names = append(names, aws.ToString(item.ConditionCheck.TableName))
+	}
+
+	return names
+}
+
+// transactWriteTableNames lists the table of every operation of every item of a transaction,
+// skipping the ones without a name.
 func transactWriteTableNames(items []TransactWriteItem) []string {
 	names := make([]string, 0, len(items))
 
 	for _, item := range items {
-		name, _, _, _ := transactWriteItemTarget(item)
-
-		if name != "" {
-			names = append(names, name)
+		for _, name := range transactWriteOperationTables(item) {
+			if name != "" {
+				names = append(names, name)
+			}
 		}
 	}
 
@@ -1157,9 +1214,15 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// The order is the batches' (D13): ReturnConsumedCapacity, the emulated failure, then each
-	// item. A ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level
-	// check, as in the single-item operations. There is no structural shape check yet (#291).
+	// The order is the batches' (D13): the item count, ReturnConsumedCapacity, the emulated
+	// failure, then each item. That pass checks the numbers and that the item sets exactly one
+	// operation together, in request order, as DynamoDB Local does (#291). A
+	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
+	// the single-item operations.
+	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
+		return nil, mapKnownError(err)
+	}
+
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
 		return nil, mapKnownError(modeErr)
@@ -1169,7 +1232,8 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		return nil, emulation.failErr
 	}
 
-	// DynamoDB Local reports an invalid number anywhere in the request before any other problem.
+	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
+	// item by item, before any other problem.
 	if err := core.ValidateWriteValues(transactWriteValues(input.TransactItems)); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -1230,29 +1294,45 @@ func transactWriteValues(items []TransactWriteItem) []core.WriteValues {
 	ops := make([]core.WriteValues, 0, len(items))
 
 	for _, item := range items {
+		op := core.WriteValues{Operations: transactOperationCount(item)}
+
+		// An item that sets several operations (or none) is invalid whatever they hold: no values
+		// are mapped for it.
+		if op.Operations != 1 {
+			ops = append(ops, op)
+
+			continue
+		}
+
 		switch {
 		case item.Put != nil:
-			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.Put.Item),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Put.Item)
 		case item.Update != nil:
-			ops = append(ops, core.WriteValues{
-				Expression:  mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues),
-				Expressions: []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)},
-				Item:        mapAttributeValueMapToTypes(item.Update.Key),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Update.Key)
+			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
 		case item.Delete != nil:
-			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.Delete.Key),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Delete.Key)
 		case item.ConditionCheck != nil:
-			ops = append(ops, core.WriteValues{
-				Expression: mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues), Item: mapAttributeValueMapToTypes(item.ConditionCheck.Key),
-			})
+			op.Expression, op.Item = mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.ConditionCheck.Key)
 		}
+
+		ops = append(ops, op)
 	}
 
 	return ops
+}
+
+// transactOperationCount is how many of Put, Update, Delete and ConditionCheck the item sets.
+func transactOperationCount(item TransactWriteItem) int {
+	count := 0
+
+	for _, set := range []bool{item.Put != nil, item.Update != nil, item.Delete != nil, item.ConditionCheck != nil} {
+		if set {
+			count++
+		}
+	}
+
+	return count
 }
 
 // validateTransactReturnValuesOnConditionCheckFailure rejects the whole transaction, before any
@@ -1451,10 +1531,9 @@ func (c *Client) runTransactItem(i, n int, item TransactWriteItem) error {
 		return c.runTransactUpdate(i, n, item.Update)
 	case item.Delete != nil:
 		return c.runTransactDelete(i, n, item.Delete)
-	case item.ConditionCheck != nil:
-		return c.runTransactConditionCheck(i, n, item.ConditionCheck)
+	// ValidateWriteValues guarantees exactly one operation, so this is the ConditionCheck.
 	default:
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: "transaction item must include one of Put, Update, Delete, or ConditionCheck"}
+		return c.runTransactConditionCheck(i, n, item.ConditionCheck)
 	}
 }
 
@@ -1544,7 +1623,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 	read, kErr := table.GetItem(mapAttributeValueMapToTypes(check.Key), "", nil)
 	if kErr != nil {
-		return mapKnownError(kErr)
+		return newServerTransactionCancelledError(i, n, kErr)
 	}
 
 	stored := read.Stored

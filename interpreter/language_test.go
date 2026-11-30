@@ -378,6 +378,67 @@ func TestFilterRootAttributes(t *testing.T) {
 	}
 }
 
+func TestFilterNestedRootAttributes(t *testing.T) {
+	t.Parallel()
+
+	aliases := map[string]string{"#n": "real"}
+
+	if diff := cmp.Diff([]string{"real", "b"}, FilterNestedRootAttributes("#n.x = :v AND a = :v AND b[0] > :w", aliases)); diff != "" {
+		t.Fatal(diff)
+	}
+
+	if got := FilterNestedRootAttributes("a = :v", aliases); got != nil {
+		t.Fatalf("got %v, want none", got)
+	}
+
+	// An expression that does not parse reads none: the syntax error is reported elsewhere.
+	if got := FilterNestedRootAttributes("a.b = ", aliases); got != nil {
+		t.Fatalf("got %v, want none", got)
+	}
+
+	if got := FilterNestedRootAttributes("", aliases); got != nil {
+		t.Fatalf("got %v, want none", got)
+	}
+}
+
+func TestKeyConditionNestedRootAttributes(t *testing.T) {
+	t.Parallel()
+
+	aliases := map[string]string{"#n": "real"}
+
+	roots, ok := KeyConditionNestedRootAttributes("#n.x = :p AND sk[0] > :s", aliases)
+	if !ok {
+		t.Fatal("a key condition that parses must report ok")
+	}
+
+	if diff := cmp.Diff([]string{"real", "sk"}, roots); diff != "" {
+		t.Fatal(diff)
+	}
+
+	roots, ok = KeyConditionNestedRootAttributes("pk = :p AND begins_with(sk, :s)", aliases)
+	if !ok || roots != nil {
+		t.Fatalf("got %v, %v, want no roots", roots, ok)
+	}
+
+	// An expression that does not parse reports !ok: its syntax error comes before the check.
+	if _, ok = KeyConditionNestedRootAttributes("pk = ", aliases); ok {
+		t.Fatal("a key condition that does not parse must not report ok")
+	}
+}
+
+func TestCheckedProjectionNestedRootAttributes(t *testing.T) {
+	t.Parallel()
+
+	checked, err := CheckProjection("#n, a.b, a[0], c, #n.x", map[string]string{"#n": "real"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff([]string{"a", "real"}, checked.NestedRootAttributes()); diff != "" {
+		t.Fatal(diff)
+	}
+}
+
 func TestCheckedProjectionRootAttributes(t *testing.T) {
 	t.Parallel()
 

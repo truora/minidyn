@@ -68,29 +68,44 @@ func (e *syntaxErrorAtToken) Error() string {
 
 func (e *syntaxErrorAtToken) Unwrap() error { return ErrSyntaxError }
 
-// listIndexRangeError is the error for a literal list index above DynamoDB's range. It is not a
-// syntax error in DynamoDB's words, but it maps to the same ValidationException, so it unwraps
-// to ErrSyntaxError like the other expression errors.
-type listIndexRangeError struct {
+// expressionMessageError is an error of an expression that DynamoDB words in its own text, such
+// as a literal list index above the range or an update clause used twice. It is not a syntax error
+// in DynamoDB's words, but it maps to the same ValidationException, so it unwraps to
+// ErrSyntaxError like the other expression errors.
+type expressionMessageError struct {
 	expressionType string
 	message        string
 }
 
-func (e *listIndexRangeError) Error() string {
+func (e *expressionMessageError) Error() string {
 	return "Invalid " + e.expressionType + ": " + e.message
 }
 
-func (e *listIndexRangeError) Unwrap() error { return ErrSyntaxError }
+func (e *expressionMessageError) Unwrap() error { return ErrSyntaxError }
 
-// listIndexError returns the error of the first list index DynamoDB rejects before it checks any
-// placeholder. A syntax error (a token that is not a literal, or a leading zero) in any
-// expression comes first, as DynamoDB finds those while parsing; then a literal above the range,
+// emptyExpressionMessage is DynamoDB's error for an expression that is the empty string.
+const emptyExpressionMessage = "The expression can not be empty;"
+
+// parseError is the error of an expression that did not parse: DynamoDB's syntax error with the
+// token and its context, or, for the text the parser rejects without one, its own words.
+func parseError(label, detail string, errs []string) error {
+	if detail != "" {
+		return &syntaxErrorAtToken{expressionType: label, detail: detail}
+	}
+
+	return &syntaxErrorAtToken{expressionType: label, detail: strings.TrimPrefix(strings.Join(errs, "; "), syntaxErrorPrefix)}
+}
+
+// listIndexError returns the error of the first syntax error, or list index above the range, that
+// DynamoDB rejects before it checks any placeholder. A syntax error (a list index that is not a
+// literal is one) in any expression comes first, as DynamoDB finds those while parsing; then a
+// literal above the range,
 // which it reports once the expression parsed. When that expression has a syntax error elsewhere,
 // that error is the one DynamoDB reports, so it is returned: the error the parse of the same text
 // gives, which no undefined placeholder or evaluation can come before.
 func listIndexError(exprs []LabeledExpression) error {
 	for _, e := range exprs {
-		if detail := exprScan(e.Expression).IndexSyntax; detail != "" {
+		if detail := syntaxDetailOf(e); detail != "" {
 			return &syntaxErrorAtToken{expressionType: e.Label, detail: detail}
 		}
 	}
@@ -109,15 +124,33 @@ func listIndexError(exprs []LabeledExpression) error {
 			continue
 		}
 
-		return &listIndexRangeError{expressionType: e.Label, message: message}
+		return &expressionMessageError{expressionType: e.Label, message: message}
 	}
 
 	return nil
 }
 
+// syntaxDetailOf returns the detail of the first syntax error of e, parsed with the grammar of its
+// kind, or "". The parses are cached. A native updater's text has no DynamoDB syntax to check.
+func syntaxDetailOf(e LabeledExpression) string {
+	if e.SkipSyntax || e.Expression == "" {
+		return ""
+	}
+
+	switch e.Label {
+	case "UpdateExpression":
+		return parseUpdate(e.Expression).syntaxDetail
+	case "ProjectionExpression":
+		return parseProjection(e.Expression).syntaxDetail
+	default:
+		return parseCondition(e.Expression).syntaxDetail
+	}
+}
+
 // indexRangeOf returns the range error of e's literal list indexes, parsed with the grammar of
-// its kind, or the error of the parse when the expression has another syntax error. The parses
-// are cached.
+// its kind, or the error of the update when it has a clause twice, which DynamoDB reports once the
+// text parsed too. A syntax error is not here: listIndexError returns it first. The parses are
+// cached.
 func indexRangeOf(e LabeledExpression) (message string, parseErr error) {
 	switch e.Label {
 	case "UpdateExpression":
@@ -128,19 +161,9 @@ func indexRangeOf(e LabeledExpression) (message string, parseErr error) {
 
 		return pu.indexRange, nil
 	case "ProjectionExpression":
-		pp := parseProjection(e.Expression)
-		if len(pp.errs) != 0 {
-			return "", projectionParseError(pp)
-		}
-
-		return pp.indexRange, nil
+		return parseProjection(e.Expression).indexRange, nil
 	default:
-		pc := parseCondition(e.Expression)
-		if len(pc.errs) != 0 {
-			return "", conditionParseError(pc, e.Label)
-		}
-
-		return pc.indexRange, nil
+		return parseCondition(e.Expression).indexRange, nil
 	}
 }
 
@@ -298,25 +321,16 @@ func ValidateSearchExpression(label, expression string, aliases map[string]strin
 	parsed := parseCondition(expression)
 
 	if len(parsed.errs) != 0 {
-		if parsed.indexSyntax != "" {
-			return &syntaxErrorAtToken{expressionType: label, detail: parsed.indexSyntax}
-		}
-
-		detail := strings.Join(parsed.errs, "; ")
-
-		// The parser words some errors as "Syntax error; ...": the prefix is not said twice.
-		detail = strings.TrimPrefix(detail, ErrSyntaxError.Error()+"; ")
-
-		return fmt.Errorf("Invalid %s: %w; %s", label, ErrSyntaxError, detail) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+		return conditionParseError(parsed, label)
 	}
 
-	// Only "" is no expression: a blank one parses to nothing and is a syntax error.
+	// Only "" is no expression, and it was returned above: a blank one is a syntax error.
 	if parsed.conditional == nil || parsed.conditional.Expression == nil {
-		return fmt.Errorf("Invalid %s: %w; empty expression", label, ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+		return &expressionMessageError{expressionType: label, message: emptyExpressionMessage}
 	}
 
 	if parsed.indexRange != "" {
-		return &listIndexRangeError{expressionType: label, message: parsed.indexRange}
+		return &expressionMessageError{expressionType: label, message: parsed.indexRange}
 	}
 
 	if parsed.operandErr != nil {
@@ -380,11 +394,7 @@ func validateExpressionSyntax(e LabeledExpression) error {
 	}
 
 	// Only an empty expression is absent: DynamoDB Local reads a whitespace-only one as text
-	// and reports a syntax error.
-	if strings.TrimSpace(e.Expression) == "" {
-		return fmt.Errorf("Invalid %s: %w", e.Label, ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
-	}
-
+	// and reports a syntax error, as it does for a bare SET.
 	pu := parseUpdate(e.Expression)
 
 	// An unsupported feature too: it is the update's error, so it comes before the condition's.
@@ -394,13 +404,7 @@ func validateExpressionSyntax(e LabeledExpression) error {
 	}
 
 	if pu.indexRange != "" {
-		return &listIndexRangeError{expressionType: e.Label, message: pu.indexRange}
-	}
-
-	// A statement that is not an update with an action, such as a bare SET: Update reports the
-	// same text once it evaluates.
-	if msg := language.UpdateShapeError(pu.stmt); msg != "" {
-		return errors.New(msg)
+		return &expressionMessageError{expressionType: e.Label, message: pu.indexRange}
 	}
 
 	return nil

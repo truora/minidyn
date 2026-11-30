@@ -3,6 +3,7 @@ package language
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Parser represent the interpreter parser
@@ -21,9 +22,9 @@ type Parser struct {
 	// kept out of errors because DynamoDB reports it only when the text has no syntax error.
 	indexRange string
 
-	// indexSyntax is the detail of the list index syntax error when it is the first error of
-	// the parse, which is the one DynamoDB reports; empty when the first error is another one.
-	indexSyntax string
+	// duplicateClause is DynamoDB's text for the first update clause (SET, REMOVE, ADD or
+	// DELETE) that appears more than once, which it reports once the whole text parsed.
+	duplicateClause string
 
 	// updateClauseHeaders tracks SET/ADD/REMOVE/DELETE clause headers for the
 	// current ParseUpdateExpression (each keyword at most once, per DynamoDB).
@@ -154,10 +155,6 @@ func (p *Parser) checkListIndex() {
 	syntax, rangeErr := classifyListIndexToken(p.curToken, p.l.input[p.prevStart:end])
 
 	if syntax != "" {
-		if len(p.errors) == 0 {
-			p.indexSyntax = syntax
-		}
-
 		p.errors = append(p.errors, "Syntax error; "+syntax)
 	}
 
@@ -166,10 +163,9 @@ func (p *Parser) checkListIndex() {
 	}
 }
 
-// IndexSyntaxError returns the detail ("token: ..., near: ...") of the syntax error of a list
-// index when it is the first error of the parse, as DynamoDB reports only the first, or "".
-func (p *Parser) IndexSyntaxError() string {
-	return p.indexSyntax
+// DuplicateClauseError returns DynamoDB's error for an update clause that appears twice, or "".
+func (p *Parser) DuplicateClauseError() string {
+	return p.duplicateClause
 }
 
 // IndexRangeError returns the error DynamoDB reports for the first literal list index above
@@ -221,13 +217,6 @@ func (p *Parser) ParseProjectionExpression() []Expression {
 // ParseConditionalExpression tokenizes a ConditionalExpression
 func (p *Parser) ParseConditionalExpression() *ConditionalExpression {
 	stmt := &ConditionalExpression{Token: p.curToken}
-
-	if p.curToken.Type == IDENT && p.peekToken.Type == EOF {
-		msg := fmt.Sprintf("Syntax error; token: <EOF>, near: %q", p.curToken.Literal)
-		p.errors = append(p.errors, msg)
-
-		return stmt
-	}
 
 	for p.curToken.Type != EOF {
 		stmt.Expression = p.parseExpression(precedenceValueLowset)
@@ -348,15 +337,17 @@ func (p *Parser) parseBetweenExpression(left Expression) Expression {
 		Range: [2]Expression{},
 	}
 
+	// A bound is an operand, a path or a call too, not an expression with an operator: the AND
+	// between the bounds ends the first one.
 	p.nextToken()
-	expression.Range[0] = p.parseIdentifier()
+	expression.Range[0] = p.parseExpression(precedenceValueOperators)
 
 	if !p.expectPeek(AND) {
 		return nil
 	}
 
 	p.nextToken()
-	expression.Range[1] = p.parseIdentifier()
+	expression.Range[1] = p.parseExpression(precedenceValueOperators)
 
 	return expression
 }
@@ -464,6 +455,11 @@ func (p *Parser) parseActions(token Token) []Expression {
 	if p.updateClauseHeaders[token.Type] {
 		msg := fmt.Sprintf("duplicate update clause keyword: %s", token.Literal)
 		p.errors = append(p.errors, msg)
+
+		if p.duplicateClause == "" {
+			p.duplicateClause = fmt.Sprintf("The %q section can only be used once in an update expression;",
+				strings.ToUpper(token.Literal))
+		}
 
 		return nil
 	}

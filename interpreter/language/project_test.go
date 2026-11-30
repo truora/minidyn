@@ -332,7 +332,7 @@ func TestNestedRootAttributes(t *testing.T) {
 
 		p := NewParser(NewLexer("#n, a.b, c[1], d, d.e"))
 		exprs := p.ParseProjectionExpression()
-		checkParserErrors(t, p)
+		checkProjectionParserErrors(t, p)
 
 		if diff := cmp.Diff([]string{"a", "c", "d"}, NestedRootAttributes(aliases, exprs...)); diff != "" {
 			t.Fatal(diff)

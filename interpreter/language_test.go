@@ -228,7 +228,7 @@ func TestLanguageUpdate(t *testing.T) {
 					},
 				},
 			},
-			expectedErrMsg: "SET expression must have at least one action",
+			expectedErrMsg: `Invalid UpdateExpression: Syntax error; token: "<EOF>", near: "SET"`,
 		},
 		{
 			name: "remove top-level attributes",
@@ -597,7 +597,7 @@ func TestLanguageMatch_blankConditionIsSyntaxError(t *testing.T) {
 	_, err := (&Language{}).Match(MatchInput{
 		Expression: "   ", ExpressionType: ExpressionTypeConditional, Item: map[string]*types.Item{},
 	})
-	if err == nil || err.Error() != "Invalid ConditionExpression: Syntax error" {
+	if err == nil || err.Error() != `Invalid ConditionExpression: Syntax error; token: "<EOF>", near: "   "` {
 		t.Fatalf("Match error = %v", err)
 	}
 }

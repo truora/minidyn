@@ -300,6 +300,10 @@ func (n *Null) ToDynamoDB() types.Item {
 // Error is the representation of errors
 type Error struct {
 	Message string
+	// Bare is true when Message is DynamoDB's own text for an error of the expression, without
+	// the "Invalid <Expression>: " label that names the expression it is in. The caller knows
+	// that expression, and adds the label.
+	Bare bool
 }
 
 // Type returns the object type

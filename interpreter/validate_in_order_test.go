@@ -46,7 +46,7 @@ func TestValidateExpressionsInOrder(t *testing.T) {
 		"arity before condition syntax":          {[]LabeledExpression{update("SET n = if_not_exists(n)"), condition("l[:i] = :v")}, arity},
 		"arity before condition name":            {[]LabeledExpression{update("SET n = if_not_exists(n)"), condition("attribute_exists(#cn)")}, arity},
 		"nothing wrong":                          {[]LabeledExpression{update("SET a = :v"), condition("a = :v")}, "-"},
-		"generic update syntax before condition": {[]LabeledExpression{update("SET"), condition("a = :uv")}, "SET expression must have at least one action"},
+		"generic update syntax before condition": {[]LabeledExpression{update("SET"), condition("a = :uv")}, `Invalid UpdateExpression: Syntax error; token: "<EOF>", near: "SET"`},
 	}
 
 	for tn, tt := range tests {
@@ -93,7 +93,7 @@ func TestValidateExpressionsInOrder_blankUpdate(t *testing.T) {
 	require.NoError(t, ValidateExpressionsInOrder(nil, nil, LabeledExpression{Label: "UpdateExpression"}))
 
 	err := ValidateExpressionsInOrder(nil, nil, LabeledExpression{Label: "UpdateExpression", Expression: "   "})
-	require.ErrorIs(t, err, ErrSyntaxError)
+	require.EqualError(t, err, `Invalid UpdateExpression: Syntax error; token: "<EOF>", near: "   "`)
 }
 
 // A native updater's text is free-form: its syntax is not checked, its placeholders still are.

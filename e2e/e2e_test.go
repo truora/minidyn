@@ -57,21 +57,13 @@ const sdkErrDetailSeparator = " | "
 // normalizeSDKErrorString makes minidyn and DynamoDB Local operation errors comparable by
 // stripping request IDs, minidyn-only debug detail (everything from the last " | "),
 // DynamoDB-Local-specific validation suffixes and the order of the GSI not-project list. DynamoDB's own text, including any ";" part,
-// is compared in full, with one exception: the text after "Syntax error" is cut because
-// minidyn's parse errors do not report the token and context like DynamoDB yet (#188).
+// is compared in full, syntax errors with their token and context included (#188).
 func normalizeSDKErrorString(s string) string {
 	s = sdkErrRequestIDRE.ReplaceAllString(s, "RequestID: , ")
 	s = strings.TrimSpace(s)
 
 	if i := strings.LastIndex(s, sdkErrDetailSeparator); i >= 0 {
 		s = strings.TrimSpace(s[:i])
-	}
-
-	// TODO(#188): remove once parse errors report the token and context like DynamoDB.
-	// The invalid ExpressionAttributeNames/Values key message is not a parse error and has
-	// DynamoDB's exact "; key: ..." text, so it is compared in full.
-	if i := strings.Index(s, "Syntax error;"); i >= 0 && !strings.Contains(s, "contains invalid key") {
-		s = strings.TrimSpace(s[:i+len("Syntax error")])
 	}
 
 	s = sdkErrUnusedExprAttrNamesKeysRE.ReplaceAllString(s,

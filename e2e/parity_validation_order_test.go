@@ -1041,13 +1041,12 @@ func TestE2E_ValidationOrder_FilterKeyAttributes(t *testing.T) {
 
 // A value placeholder as the first operand of begins_with, with size() as the other, is rejected
 // by DynamoDB Local with "Incorrect operand type for operator or function", ahead of any nested
-// path in the filter or the projection; minidyn says the key attribute must be the first operand
-// (#316 moved that check before the one on the other operands). Its parse error text waits on
-// #188. "sk BETWEEN :p AND size(x)" is pinned with the other key conditions above.
+// path in the filter or the projection (#188). "sk BETWEEN :p AND size(x)" is pinned with the
+// other key conditions above.
 func TestE2E_ValidationOrder_BeginsWithValueFirstSize(t *testing.T) {
 	for _, idx := range []string{"", "gko"} {
 		t.Run("Index"+idx, func(t *testing.T) {
-			RunE2EKnown(t, "#188", func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
 
@@ -1168,10 +1167,9 @@ func (r ubcRequest) placeholders() (map[string]string, ekItem) {
 	return names, values
 }
 
-// answers runs the request as an UpdateItem and as a TransactWriteItems Update. minidyn's own
-// syntax errors do not carry the "Invalid <X>Expression: " label yet (#188), so a request with
-// one of them (a bare SET gives "SET expression must have at least one action") is compared by
-// being a syntax error.
+// answers runs the request as an UpdateItem and as a TransactWriteItems Update. A syntax error is
+// compared in full, with the "Invalid UpdateExpression:" or "Invalid ConditionExpression:" label
+// that shows which expression was reported, and the token and context (#188).
 func (r ubcRequest) answers(ctx context.Context, cl *dynamodb.Client) string {
 	key := ekItem{"pk": ekS("a"), "sk": ekS("1")}
 	names, values := r.placeholders()
@@ -1190,21 +1188,7 @@ func (r ubcRequest) answers(ctx context.Context, cl *dynamodb.Client) string {
 		}}},
 	})
 
-	// The "Invalid UpdateExpression:" / "Invalid ConditionExpression:" label cannot be compared
-	// until #188 adds labels to minidyn's syntax errors: DynamoDB Local always labels them, so a
-	// syntax error is collapsed to the bare "Syntax error" and the pair does not prove which
-	// expression was reported.
-	generic := strings.Contains(r.u.name, "Syntax") || strings.Contains(r.c.name, "Syntax")
-	answer := func(err error) string {
-		s := fuzzErrString(err)
-		if generic && (strings.Contains(s, "Syntax error") || strings.Contains(s, "expression must have at least one action")) {
-			return "Syntax error"
-		}
-
-		return s
-	}
-
-	return fmt.Sprintf("%s\n  UpdateItem: %s\n  Transact:   %s\n", r.name, answer(uerr), answer(terr))
+	return fmt.Sprintf("%s\n  UpdateItem: %s\n  Transact:   %s\n", r.name, fuzzErrString(uerr), fuzzErrString(terr))
 }
 
 func TestE2E_ValidationOrder_UpdateBeforeCondition(t *testing.T) {
@@ -1367,8 +1351,8 @@ func searchVals(kv ...string) map[string]dynamodbtypes.AttributeValue {
 // full (filter, projection, key condition), the unused names and values, a missing key condition,
 // ConsistentRead on a GSI and the checks of the key condition's shape. A Scan checks ConsistentRead
 // on a GSI right after the index, then the names and values without an expression, and then Limit.
-// Texts of a syntax error differ from Local's after "Syntax error" (#188): the comparison cuts them,
-// the position still has to match.
+// A syntax error is compared in full, with its token and context (#188), so the position and the
+// text both have to match.
 func searchErrCases() []searchErrCase {
 	const (
 		limit      = "Limit must be greater than or equal to 1"

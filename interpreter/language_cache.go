@@ -25,8 +25,8 @@ type parsedCondition struct {
 	operandErr *language.OperandCountError
 	// indexRange is the error for the first literal list index above DynamoDB's range, or "".
 	indexRange string
-	// indexSyntax is the detail of the list index syntax error that is the first error, or "".
-	indexSyntax string
+	// syntaxDetail is the detail (`token: "=", near: "= ="`) of the first syntax error, or "".
+	syntaxDetail string
 }
 
 // conditionCache maps expression text to its parsed form. Parsing depends only on the text,
@@ -83,6 +83,19 @@ func cachedPlaceholders() int {
 	return len(placeholderCache.m)
 }
 
+// syntaxErrorPrefix starts the message of a syntax error that carries DynamoDB's token and context.
+const syntaxErrorPrefix = "Syntax error; "
+
+// checkSyntax is language.CheckSyntax for a text that is an expression: the empty text is no
+// expression, which the callers treat before they parse it.
+func checkSyntax(kind language.SyntaxKind, expr string) string {
+	if expr == "" {
+		return ""
+	}
+
+	return language.CheckSyntax(kind, expr)
+}
+
 // parseCondition returns the parsed form of expr, parsing it on first use.
 func parseCondition(expr string) *parsedCondition {
 	conditionCache.mu.Lock()
@@ -92,14 +105,19 @@ func parseCondition(expr string) *parsedCondition {
 		return pc
 	}
 
-	p := language.NewParser(language.NewLexer(expr))
-	pc := &parsedCondition{
-		conditional: p.ParseConditionalExpression(),
-		errs:        p.Errors(),
-	}
-	pc.indexRange = p.IndexRangeError()
-	pc.indexSyntax = p.IndexSyntaxError()
+	pc := &parsedCondition{}
 	pc.names, pc.values = exprPlaceholders(expr)
+
+	if detail := checkSyntax(language.ConditionSyntax, expr); detail != "" {
+		pc.conditional = &language.ConditionalExpression{}
+		pc.syntaxDetail = detail
+		pc.errs = []string{syntaxErrorPrefix + detail}
+	} else {
+		p := language.NewParser(language.NewLexer(expr))
+		pc.conditional = p.ParseConditionalExpression()
+		pc.errs = p.Errors()
+		pc.indexRange = p.IndexRangeError()
+	}
 
 	if len(pc.errs) == 0 && pc.conditional != nil {
 		pc.operandErr = language.FindOperandCountError(pc.conditional)
@@ -124,12 +142,14 @@ func cachedConditions() int {
 
 // parsedUpdate is an update expression parsed once, like parsedCondition.
 type parsedUpdate struct {
-	stmt        *language.UpdateStatement
-	errs        []string
-	unsupported bool
-	operandErr  *language.OperandCountError
-	indexRange  string
-	indexSyntax string
+	stmt         *language.UpdateStatement
+	errs         []string
+	unsupported  bool
+	operandErr   *language.OperandCountError
+	indexRange   string
+	syntaxDetail string
+	// sectionErr is DynamoDB's text for an update clause that appears twice, or "".
+	sectionErr string
 }
 
 // updateCache maps update expression text to its parsed form, bounded by maxParsedExpressions.
@@ -147,10 +167,20 @@ func parseUpdate(expr string) *parsedUpdate {
 		return pu
 	}
 
-	p := language.NewUpdateParser(language.NewLexer(expr))
-	pu := &parsedUpdate{stmt: p.ParseUpdateExpression(), errs: p.Errors(), unsupported: p.IsUnsupportedExpression()}
-	pu.indexRange = p.IndexRangeError()
-	pu.indexSyntax = p.IndexSyntaxError()
+	pu := &parsedUpdate{}
+
+	if detail := checkSyntax(language.UpdateSyntax, expr); detail != "" {
+		pu.stmt = &language.UpdateStatement{}
+		pu.syntaxDetail = detail
+		pu.errs = []string{syntaxErrorPrefix + detail}
+	} else {
+		p := language.NewUpdateParser(language.NewLexer(expr))
+		pu.stmt = p.ParseUpdateExpression()
+		pu.errs = p.Errors()
+		pu.unsupported = p.IsUnsupportedExpression()
+		pu.indexRange = p.IndexRangeError()
+		pu.sectionErr = p.DuplicateClauseError()
+	}
 
 	if len(pu.errs) == 0 && pu.stmt != nil {
 		pu.operandErr = language.FindOperandCountError(pu.stmt)
@@ -197,10 +227,10 @@ func validateDeclaredValues(expressionType string, placeholders []string, values
 
 // parsedProjection is a projection expression parsed once, like parsedCondition.
 type parsedProjection struct {
-	exprs       []language.Expression
-	errs        []string
-	indexRange  string
-	indexSyntax string
+	exprs        []language.Expression
+	errs         []string
+	indexRange   string
+	syntaxDetail string
 }
 
 // projectionCache maps projection expression text to its parsed form, bounded by
@@ -219,10 +249,17 @@ func parseProjection(expr string) *parsedProjection {
 		return pp
 	}
 
-	p := language.NewParser(language.NewLexer(expr))
-	pp := &parsedProjection{exprs: p.ParseProjectionExpression(), errs: p.Errors()}
-	pp.indexRange = p.IndexRangeError()
-	pp.indexSyntax = p.IndexSyntaxError()
+	pp := &parsedProjection{}
+
+	if detail := checkSyntax(language.ProjectionSyntax, expr); detail != "" {
+		pp.syntaxDetail = detail
+		pp.errs = []string{syntaxErrorPrefix + detail}
+	} else {
+		p := language.NewParser(language.NewLexer(expr))
+		pp.exprs = p.ParseProjectionExpression()
+		pp.errs = p.Errors()
+		pp.indexRange = p.IndexRangeError()
+	}
 
 	if len(projectionCache.m) >= maxParsedExpressions {
 		clear(projectionCache.m)

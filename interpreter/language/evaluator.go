@@ -76,6 +76,12 @@ func newError(format string, a ...any) *Error {
 	return &Error{Message: fmt.Sprintf(format, a...)}
 }
 
+// newBareError is an error with DynamoDB's own text, which the caller labels with the expression
+// it came from (Error.Bare).
+func newBareError(format string, a ...any) *Error {
+	return &Error{Message: fmt.Sprintf(format, a...), Bare: true}
+}
+
 // newMissingOperandError is DynamoDB's error for an update operand that does not resolve,
 // with minidyn detail naming it.
 func newMissingOperandError(detail ...string) *Error {
@@ -190,6 +196,11 @@ func evalConditional(n *ConditionalExpression, env *Environment) Object {
 	}
 
 	if obj.Type() != ObjectTypeBoolean {
+		// A call that is not a condition, such as size(a), is a call used in a way DynamoDB rejects.
+		if call, ok := n.Expression.(*CallExpression); ok {
+			return newBareError("The function is not allowed to be used this way in an expression; function: %s", call.Function.String())
+		}
+
 		return newError("a condition must evaluate to a BOOL, %q evaluates to %q", n.String(), obj.Type())
 	}
 
@@ -514,7 +525,7 @@ func evalIdentifier(node *Identifier, env *Environment, toplevel bool) Object {
 	attributeName := strings.ToUpper(node.Token.Literal)
 
 	if toplevel && IsReservedWord(attributeName) {
-		return newError("reserved word %s found in expression", attributeName)
+		return newBareError("Attribute name is a reserved keyword; reserved keyword: %s", node.Token.Literal)
 	}
 
 	val := env.Get(node.Value)
@@ -942,7 +953,7 @@ func evalFunctionCall(node *CallExpression, env *Environment) Object {
 	}
 
 	if funcObj.ForUpdate {
-		return newError("the function is not allowed in a condition expression; function: %s", funcObj.Name)
+		return newBareError("The function is not allowed in a condition expression; function: %s", funcObj.Name)
 	}
 
 	if err := operandCountError(funcObj, len(node.Arguments)); err != nil {
@@ -1001,7 +1012,7 @@ func evalUpdateFunctionCall(node *CallExpression, env *Environment) Object {
 	}
 
 	if !funcObj.ForUpdate {
-		return newError("the function is not allowed in an update expression; function: %s", funcObj.Name)
+		return newBareError("The function is not allowed in an update expression; function: %s", funcObj.Name)
 	}
 
 	if err := operandCountError(funcObj, len(node.Arguments)); err != nil {
@@ -1124,7 +1135,7 @@ func evalFunctionCallIdentifer(node *CallExpression, env *Environment) Object {
 
 	fn, ok := functions[name]
 	if !ok {
-		return newError("invalid function name; function: %s", name)
+		return newBareError("Invalid function name; function: %s", name)
 	}
 
 	return fn

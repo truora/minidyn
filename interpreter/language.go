@@ -28,28 +28,16 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 	conditional := parsed.conditional
 
 	if len(parsed.errs) != 0 {
-		if parsed.indexSyntax != "" {
-			return false, &syntaxErrorAtToken{expressionType: matchExpressionLabel(input.ExpressionType), detail: parsed.indexSyntax}
-		}
-
 		return false, conditionParseError(parsed, matchExpressionLabel(input.ExpressionType))
 	}
 
 	if parsed.indexRange != "" {
-		return false, &listIndexRangeError{expressionType: matchExpressionLabel(input.ExpressionType), message: parsed.indexRange}
+		return false, &expressionMessageError{expressionType: matchExpressionLabel(input.ExpressionType), message: parsed.indexRange}
 	}
 
+	// Only "" is no expression: a blank one is a syntax error, found above.
 	if conditional.Expression == nil {
-		if input.ExpressionType == ExpressionTypeKey {
-			return false, fmt.Errorf("Invalid KeyConditionExpression: %w; empty expression", ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
-		}
-
-		// Only a whitespace-only condition is present: Local reports it as a syntax error.
-		if input.ExpressionType == ExpressionTypeConditional && input.Expression != "" {
-			return false, fmt.Errorf("Invalid %s: %w", matchExpressionLabel(input.ExpressionType), ErrSyntaxError) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
-		}
-
-		return false, fmt.Errorf("%w: empty expression", ErrSyntaxError)
+		return false, &expressionMessageError{expressionType: matchExpressionLabel(input.ExpressionType), message: emptyExpressionMessage}
 	}
 
 	if err := validateDeclaredNames(matchExpressionLabel(input.ExpressionType), parsed.names, input.Aliases); err != nil {
@@ -92,6 +80,10 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 	}
 
 	if result.Type() == language.ObjectTypeError {
+		if err := bareEvaluationError(matchExpressionLabel(input.ExpressionType), result); err != nil {
+			return false, err
+		}
+
 		if input.ExpressionType == ExpressionTypeKey {
 			return false, fmt.Errorf("Invalid KeyConditionExpression: %w; %s", ErrSyntaxError, result.Inspect()) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
 		}
@@ -100,6 +92,16 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 	}
 
 	return result == language.TRUE, nil
+}
+
+// bareEvaluationError is the error of an evaluation that failed with DynamoDB's own text, labeled
+// with the expression it was found in, or nil for any other result.
+func bareEvaluationError(label string, result language.Object) error {
+	if errObj, ok := result.(*language.Error); ok && errObj.Bare {
+		return &expressionMessageError{expressionType: label, message: errObj.Message}
+	}
+
+	return nil
 }
 
 // matchExpressionLabel maps a MatchInput expression type to its DynamoDB expression label
@@ -118,38 +120,25 @@ func matchExpressionLabel(t ExpressionType) string {
 // conditionParseError is the error of a condition, filter or key condition expression that did
 // not parse, for the Match of the same text.
 func conditionParseError(parsed *parsedCondition, label string) error {
-	if parsed.indexSyntax != "" {
-		return &syntaxErrorAtToken{expressionType: label, detail: parsed.indexSyntax}
-	}
-
-	if label == "KeyConditionExpression" {
-		return fmt.Errorf("Invalid KeyConditionExpression: %w; %s", ErrSyntaxError, strings.Join(parsed.errs, "; ")) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
-	}
-
-	return fmt.Errorf("%w: %s", ErrSyntaxError, strings.Join(parsed.errs, "\n"))
+	return parseError(label, parsed.syntaxDetail, parsed.errs)
 }
 
 // projectionParseError is the error of a projection expression that did not parse.
 func projectionParseError(pp *parsedProjection) error {
-	if pp.indexSyntax != "" {
-		return &syntaxErrorAtToken{expressionType: "ProjectionExpression", detail: pp.indexSyntax}
-	}
-
-	return fmt.Errorf("Invalid ProjectionExpression: %w; %s", ErrSyntaxError, strings.Join(pp.errs, "\n")) //nolint:stylecheck,staticcheck,ST1005 // consistent with AWS SDK errors
+	return parseError("ProjectionExpression", pp.syntaxDetail, pp.errs)
 }
 
 // updateParseError is the error of an update expression that did not parse.
 func updateParseError(pu *parsedUpdate) error {
-	if pu.indexSyntax != "" {
-		return &syntaxErrorAtToken{expressionType: "UpdateExpression", detail: pu.indexSyntax}
+	if pu.syntaxDetail == "" && pu.sectionErr != "" {
+		return &expressionMessageError{expressionType: "UpdateExpression", message: pu.sectionErr}
 	}
 
-	errType := ErrSyntaxError
-	if pu.unsupported {
-		errType = ErrUnsupportedFeature
+	if pu.syntaxDetail == "" && pu.unsupported {
+		return fmt.Errorf("%w: %s", ErrUnsupportedFeature, strings.Join(pu.errs, "\n"))
 	}
 
-	return fmt.Errorf("%w: %s", errType, strings.Join(pu.errs, "\n"))
+	return parseError("UpdateExpression", pu.syntaxDetail, pu.errs)
 }
 
 // CheckedProjection is a projection expression that passed CheckProjection, ready for
@@ -171,7 +160,7 @@ func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection
 	}
 
 	if pp.indexRange != "" {
-		return nil, &listIndexRangeError{expressionType: "ProjectionExpression", message: pp.indexRange}
+		return nil, &expressionMessageError{expressionType: "ProjectionExpression", message: pp.indexRange}
 	}
 
 	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "ProjectionExpression", Expression: expr}); err != nil {
@@ -266,6 +255,10 @@ func (li *Language) ProjectChecked(checked *CheckedProjection, itemIn map[string
 		}
 
 		if result.Type() == language.ObjectTypeError {
+			if err := bareEvaluationError("ProjectionExpression", result); err != nil {
+				return nil, err
+			}
+
 			return nil, fmt.Errorf("%w: %s", ErrSyntaxError, result.Inspect())
 		}
 
@@ -316,7 +309,7 @@ func (li *Language) Update(input UpdateInput) error {
 	}
 
 	if pu.indexRange != "" {
-		return &listIndexRangeError{expressionType: "UpdateExpression", message: pu.indexRange}
+		return &expressionMessageError{expressionType: "UpdateExpression", message: pu.indexRange}
 	}
 
 	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "UpdateExpression", Expression: input.Expression}); err != nil {
@@ -353,6 +346,10 @@ func (li *Language) Update(input UpdateInput) error {
 	result := language.EvalUpdate(update, env)
 
 	if result.Type() == language.ObjectTypeError {
+		if err := bareEvaluationError("UpdateExpression", result); err != nil {
+			return err
+		}
+
 		if errObj, ok := result.(*language.Error); ok {
 			return errors.New(errObj.Message)
 		}

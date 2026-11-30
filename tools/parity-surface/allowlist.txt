@@ -37,7 +37,9 @@ operation ExecuteTransaction
 operation DescribeTimeToLive
 operation UpdateTimeToLive
 
-# not emulated: bulk operations, added by the aws-sdk bump in #231 (#253)
+# not emulated: bulk operations (#253)
+#
+# added by the aws-sdk bump in #231
 operation CancelBulkOperation
 operation DescribeBulkOperation
 operation ListBulkOperations
@@ -78,9 +80,11 @@ operation UntagResource
 # not emulated: transaction idempotency
 request TransactWriteItemsInput.ClientRequestToken
 
-# out of scope: backups, global tables, streams, exports/imports, resource
-# policies, SSE, table class, replicas, warm throughput, contributor insights,
-# autoscaling, vector indexes
+# out of scope: backups, global tables, exports/imports, resource policies,
+# Kinesis streaming destinations, contributor insights, replica autoscaling
+#
+# also out of scope, as request and response fields: streams, SSE, table class,
+# replicas, warm throughput, vector indexes
 operation CreateBackup
 operation CreateGlobalTable
 operation DeleteBackup

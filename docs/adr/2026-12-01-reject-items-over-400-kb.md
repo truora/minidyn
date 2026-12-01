@@ -37,6 +37,14 @@ DynamoDB-JSON copy, no base64), so sizing a 400 KB item allocates nothing. The
 Put of a `TransactWriteItems` is sized once, by `ValidateWriteValues`;
 `Table.PutInTransaction` does not size it again.
 
+The value bound to an expression placeholder is sized as Local does
+(`validateExpressionValuesSize`, #320): only a top-level list or map, as an item (a list
+counts its elements, a map its names and values, no overhead of their own), over 409600
+bytes gives "ExpressionAttributeValues contains invalid value: Item size has exceeded the
+maximum allowed size for key :v". A string, a binary and a set are not checked. It runs
+before the numbers and sets of the values. Which of several invalid values Local reports
+is not stable (#341).
+
 The first check of Local's update is not reproduced: only the second, which is the
 property the issue asks for (the resulting item). The difference shows only when an
 update's own values are over 400 KB, and only in three places: a failing condition,
@@ -48,9 +56,7 @@ The alternatives were considered and rejected:
 
 - **Reproduce the first check.** It sums the target names and the values of the SET
   and ADD actions, but the rule for operands of functions (`if_not_exists`,
-  `list_append`), for `DELETE` (not counted) and for a map value (a different message,
-  "ExpressionAttributeValues contains invalid value: Item size has exceeded the
-  maximum allowed size for key :v") was probed only in part. Copying it would encode
+  `list_append`) and for `DELETE` (not counted) was probed only in part. Copying it would encode
   guesses about a rule that no document states, for an input no real caller sends.
 - **Size only the item stored.** It would leave Put-family errors with another text
   and position than Local's.

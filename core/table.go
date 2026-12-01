@@ -3179,6 +3179,11 @@ func validateItemValues(m map[string]*types.Item) error {
 // expression before those of the next; with no expression, or for the placeholders they do not
 // name, the one with the lowest name (DynamoDB Local's own choice is not stable).
 func validateExpressionValues(m map[string]*types.Item, exprs ...string) error {
+	// Local sizes the lists and maps before it looks at the numbers and the sets (#320).
+	if err := validateExpressionValuesSize(m); err != nil {
+		return err
+	}
+
 	if err := types.ValidateExpressionAttributeValues(m, func() []string { return interpreter.ExpressionValuePlaceholders(exprs...) }); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}

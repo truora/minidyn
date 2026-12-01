@@ -370,3 +370,56 @@ func TestPutInTransactionDoesNotSizeTheItemAgain(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, table.Data, 1)
 }
+
+// The value bound to an expression placeholder is size-checked by DynamoDB Local only when it is a
+// list or a map, and as an item: a list counts the sizes of its elements with no overhead of its
+// own, a map the names and the values; nested lists and maps use the item rules. A string, a binary
+// and a set are not checked, and the check comes before the numbers and the empty sets. Over 409600 bytes is "ExpressionAttributeValues contains invalid
+// value: Item size has exceeded the maximum allowed size for key :v".
+func TestValidateExpressionValuesSize(t *testing.T) {
+	const want = "ExpressionAttributeValues contains invalid value: " + putItemSizeMsg + " for key :v"
+
+	list := func(elems ...*types.Item) *types.Item { return &types.Item{L: elems} }
+	mp := func(m map[string]*types.Item) *types.Item { return &types.Item{M: m} }
+
+	cases := []struct {
+		name  string
+		value *types.Item
+		over  bool
+	}{
+		{"list at the limit", list(sizedS(maxItemBytes)), false},
+		{"list over", list(sizedS(maxItemBytes + 1)), true},
+		{"list of binary over", list(sizedB(maxItemBytes + 1)), true},
+		{"map at the limit", mp(map[string]*types.Item{"k": sizedS(maxItemBytes - 1)}), false},
+		{"map over", mp(map[string]*types.Item{"k": sizedS(maxItemBytes)}), true},
+		{"map with a longer name at the limit", mp(map[string]*types.Item{"kkkkk": sizedS(maxItemBytes - 5)}), false},
+		{"map with a longer name over", mp(map[string]*types.Item{"kkkkk": sizedS(maxItemBytes - 4)}), true},
+		{"nested list at the limit", list(list(sizedS(maxItemBytes - 4))), false},
+		{"nested list over", list(list(sizedS(maxItemBytes - 3))), true},
+		{"list with a number at the limit", list(&types.Item{N: new("12")}, sizedS(maxItemBytes-2)), false},
+		{"list with a number over", list(&types.Item{N: new("12")}, sizedS(maxItemBytes-1)), true},
+		{"string over is not checked", sizedS(maxItemBytes + 1), false},
+		{"binary over is not checked", sizedB(maxItemBytes + 1), false},
+		{"string set over is not checked", &types.Item{SS: []*string{sizedS(maxItemBytes + 1).S}}, false},
+		{"binary set over is not checked", &types.Item{BS: [][]byte{make([]byte, maxItemBytes+1)}}, false},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateExpressionValues(map[string]*types.Item{":v": tt.value})
+			if !tt.over {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorContains(t, err, want)
+		})
+	}
+
+	// the size comes before the numbers and the empty sets, in any value
+	big := list(sizedS(maxItemBytes + 1))
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {N: new("abc")}}), "Item size has exceeded the maximum allowed size for key :z")
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {SS: []*string{}}}), "Item size has exceeded the maximum allowed size for key :z")
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": {M: map[string]*types.Item{"k": sizedS(maxItemBytes), "j": {N: new("abc")}}}}), "Item size has exceeded")
+}

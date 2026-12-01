@@ -80,3 +80,17 @@ func TestItemSize_EveryType(t *testing.T) {
 		})
 	}
 }
+
+// A list bound to an expression placeholder is the sum of its elements, with no overhead.
+func TestListContentSize(t *testing.T) {
+	list := []*types.Item{{S: new("ab")}, {N: new("12")}, {L: []*types.Item{{S: new("x")}}}, nil}
+
+	// 2 + 2 + (3 + 1 + 1) + 1
+	if got := ListContentSize(list); got != 10 {
+		t.Fatalf("ListContentSize = %d, want 10", got)
+	}
+
+	if got := ListContentSize(nil); got != 0 {
+		t.Fatalf("ListContentSize(nil) = %d, want 0", got)
+	}
+}

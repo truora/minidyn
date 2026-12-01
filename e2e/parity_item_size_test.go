@@ -197,10 +197,10 @@ func TestE2E_ItemSize_Put(t *testing.T) {
 		{"NameCounts", isPut(ksItemOf(ekItem{"n": ksS(isAtLimit), "m": ekS("")}), nil)},
 		{"NonKeyAttributeOverGsiKeys", isPut(ksItemOf(ekItem{"g": ekS("g"), "gs": ekS("s"), "n": ksS(isAtLimit)}), nil)},
 
-		// the numbers and sets of the item come first; the size comes before everything else
-		{"OverInvalidNumber", isPut(tooBig(ekItem{"x": voN("abc")}), nil)},
-		{"InvalidNumberAfterOver", isPut(tooBig(ekItem{"zz": voN("abc")}), nil)},
-		{"OverEmptySet", isPut(tooBig(ekItem{"x": &dynamodbtypes.AttributeValueMemberSS{Value: []string{}}}), nil)},
+		// the numbers and sets of the item come first; the size comes before everything else. Which
+		// of a bad number, or an empty set, and an oversized item Local reports is not stable (the
+		// cases "OverInvalidNumber", "InvalidNumberAfterOver" and "OverEmptySet" failed
+		// intermittently, #341), so they are not asserted.
 		{"OverInvalidReturnValues", isPut(tooBig(nil), func(in *dynamodb.PutItemInput) { in.ReturnValues = dynamodbtypes.ReturnValueAllNew })},
 		{"OverHashOverLimit", isPut(tooBig(ekItem{"pk": ksS(2049)}), nil)},
 		{"OverRangeOverLimit", isPut(tooBig(ekItem{"sk": ksS(1025)}), nil)},
@@ -490,5 +490,102 @@ func TestE2E_ItemSize_LongAttributeNameDivergence(t *testing.T) {
 				require.ErrorContains(t, err, "Item size has exceeded the maximum allowed size")
 			}
 		})
+	}
+}
+
+// The value bound to an expression placeholder is size-checked by DynamoDB Local only when it is a
+// list or a map, sized as an item (a list is the sum of its elements, a map the names and values, no
+// overhead of their own), and over 409600 bytes it is "ExpressionAttributeValues contains invalid
+// value: Item size has exceeded the maximum allowed size for key :v". A string, a binary and a set
+// are not checked. It comes before the numbers and empty sets of every value. A Scan reports the
+// syntax of its expression and its unused values first; a PutItem and an UpdateItem report the size
+// first, which minidyn does not reproduce (those cases are Scan only). Which of several invalid
+// values is reported is not stable in Local (#341): the same request with a bad number in one
+// value and an oversized list in another got either error from run to run, so no case has two.
+func TestE2E_ItemSize_ExpressionValues(t *testing.T) {
+	list := func(elems ...dynamodbtypes.AttributeValue) dynamodbtypes.AttributeValue {
+		return &dynamodbtypes.AttributeValueMemberL{Value: elems}
+	}
+	mp := func(m ekItem) dynamodbtypes.AttributeValue { return &dynamodbtypes.AttributeValueMemberM{Value: m} }
+	tbl := aws.String(emptyKeyTable)
+	key := ekItem{"pk": ekS("a"), "sk": ekS("1")}
+
+	scan := func(vals ekItem, cond string) func(ctx context.Context, c *dynamodb.Client) error {
+		return func(ctx context.Context, c *dynamodb.Client) error {
+			_, err := c.Scan(ctx, &dynamodb.ScanInput{TableName: tbl, FilterExpression: aws.String(cond), ExpressionAttributeValues: vals})
+
+			return err
+		}
+	}
+	put := func(vals ekItem, cond string) func(ctx context.Context, c *dynamodb.Client) error {
+		return isPut(ksItemOf(nil), func(in *dynamodb.PutItemInput) {
+			in.ConditionExpression, in.ExpressionAttributeValues = aws.String(cond), vals
+		})
+	}
+	update := func(vals ekItem, cond string) func(ctx context.Context, c *dynamodb.Client) error {
+		return isUpdate(key, "SET z = :a", vals, func(in *dynamodb.UpdateItemInput) { in.ConditionExpression = aws.String(cond) })
+	}
+
+	type valueCase struct {
+		name string
+		vals ekItem
+		cond string
+	}
+
+	cases := []valueCase{
+		{"ListAtLimit", ekItem{":b": list(ksS(isLimit))}, "x = :b"},
+		{"ListOver", ekItem{":b": list(ksS(isLimit + 1))}, "x = :b"},
+		{"ListOfBinaryAtLimit", ekItem{":b": list(ksB(isLimit))}, "x = :b"},
+		{"ListOfBinaryOver", ekItem{":b": list(ksB(isLimit + 1))}, "x = :b"},
+		{"MapAtLimit", ekItem{":b": mp(ekItem{"k": ksS(isLimit - 1)})}, "x = :b"},
+		{"MapOver", ekItem{":b": mp(ekItem{"k": ksS(isLimit)})}, "x = :b"},
+		{"MapLongNameAtLimit", ekItem{":b": mp(ekItem{"kkkkk": ksS(isLimit - 5)})}, "x = :b"},
+		{"MapLongNameOver", ekItem{":b": mp(ekItem{"kkkkk": ksS(isLimit - 4)})}, "x = :b"},
+		{"NestedListAtLimit", ekItem{":b": list(list(ksS(isLimit - 4)))}, "x = :b"},
+		{"NestedListOver", ekItem{":b": list(list(ksS(isLimit - 3)))}, "x = :b"},
+		{"ListWithNumberAtLimit", ekItem{":b": list(voN("12"), ksS(isLimit-2))}, "x = :b"},
+		{"ListWithNumberOver", ekItem{":b": list(voN("12"), ksS(isLimit-1))}, "x = :b"},
+		{"LongKeyName", ekItem{":bbbbbbbbbb": list(ksS(isLimit + 1))}, "x = :bbbbbbbbbb"},
+
+		// a string, a binary and a set are not checked
+		{"StringOver", ekItem{":b": ksS(isLimit + 1)}, "x = :b"},
+		{"BinaryOver", ekItem{":b": ksB(isLimit + 1)}, "x = :b"},
+		{"StringSetOver", ekItem{":b": &dynamodbtypes.AttributeValueMemberSS{Value: []string{strings.Repeat("a", isLimit+1)}}}, "x = :b"},
+		{"BinarySetOver", ekItem{":b": &dynamodbtypes.AttributeValueMemberBS{Value: [][]byte{make([]byte, isLimit+1)}}}, "x = :b"},
+
+		// the size comes before the numbers and the empty sets, within a value
+		{"BadNumberInsideOver", ekItem{":b": mp(ekItem{"k": ksS(isLimit), "j": voN("abc")})}, "x = :b"},
+
+		// a Scan reports the syntax of the expression and its unused values before the size
+		{"OverUnusedValue", ekItem{":b": ksS(1), ":z": list(ksS(isLimit + 1))}, "x = :b"},
+		{"OverSyntaxError", ekItem{":b": list(ksS(isLimit + 1))}, "x = "},
+		{"OverUndefinedValue", ekItem{":b": list(ksS(isLimit + 1))}, "x = :b AND y = :u"},
+	}
+
+	scanOnly := map[string]bool{"OverUnusedValue": true, "OverSyntaxError": true, "OverUndefinedValue": true}
+
+	var tests []ikCase
+
+	for _, c := range cases {
+		tests = append(tests, ikCase{"Scan" + c.name, scan(c.vals, c.cond)})
+
+		if scanOnly[c.name] {
+			continue
+		}
+
+		tests = append(tests, ikCase{"Put" + c.name, put(c.vals, c.cond)})
+
+		if _, ok := c.vals[":a"]; !ok {
+			vals := ekItem{":a": ekS("x")}
+			for k, v := range c.vals {
+				vals[k] = v
+			}
+
+			tests = append(tests, ikCase{"Update" + c.name, update(vals, c.cond)})
+		}
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
 	}
 }

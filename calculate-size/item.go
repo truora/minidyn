@@ -101,3 +101,14 @@ func mapSize(m map[string]*types.Item) int {
 
 	return total
 }
+
+// ListContentSize is the sum of the sizes of the elements of a list, with no overhead for the list
+// or for its elements: how DynamoDB Local sizes a list bound to an expression placeholder (#320).
+func ListContentSize(l []*types.Item) int {
+	total := 0
+	for _, el := range l {
+		total += valueSize(el)
+	}
+
+	return total
+}

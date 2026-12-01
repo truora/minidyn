@@ -50,3 +50,45 @@ func validateUpdatedItemSize(item map[string]*types.Item) error {
 
 	return nil
 }
+
+// validateExpressionValuesSize rejects a list or a map bound to an expression placeholder whose
+// size is over the limit (#320). DynamoDB Local sizes only those two, as an item: a list counts
+// its elements and a map its names and values, with no overhead of its own, and a string, a binary
+// or a set is not sized. It runs before the numbers and the empty sets of every value. When several
+// values are over, the lowest name is reported; which one Local reports is not stable (#341).
+func validateExpressionValuesSize(m map[string]*types.Item) error {
+	var (
+		failed string
+		size   int
+	)
+
+	for name, v := range m {
+		if v == nil || (failed != "" && name > failed) {
+			continue
+		}
+
+		if n := placeholderValueSize(v); n > itemSizeLimit {
+			failed, size = name, n
+		}
+	}
+
+	if failed == "" {
+		return nil
+	}
+
+	return validationError("ExpressionAttributeValues contains invalid value: "+itemSizeText+" for key "+failed,
+		"size", strconv.Itoa(size), "limit", strconv.Itoa(itemSizeLimit))
+}
+
+// placeholderValueSize is the size Local gives a placeholder value, 0 for the types it does not
+// size.
+func placeholderValueSize(v *types.Item) int {
+	switch {
+	case v.L != nil:
+		return docsize.ListContentSize(v.L)
+	case v.M != nil:
+		return docsize.ItemSize(v.M)
+	default:
+		return 0
+	}
+}

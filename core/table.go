@@ -2898,6 +2898,9 @@ type WriteValues struct {
 	Expressions []string
 	// Item is the Item of a Put and the Key of an Update, a Delete and a ConditionCheck.
 	Item map[string]*types.Item
+	// Put is true when the item is a Put, whose Item is sized (#320). The Key of the other
+	// operations is not.
+	Put bool
 }
 
 // ValidateTransactWriteCount rejects a TransactWriteItems request whose item list is null (null
@@ -2988,6 +2991,13 @@ func ValidateWriteValues(ops []WriteValues) error {
 		if err := validateItemValues(op.Item); err != nil {
 			return err
 		}
+
+		// An item over 400 KB is an error of the whole request, not a cancellation (#320).
+		if op.Put {
+			if err := validateItemSize(op.Item); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil
@@ -3010,6 +3020,13 @@ func validateBatchValues(names []string, requests map[string][]WriteRequest) err
 
 			if err := validateItemValues(values); err != nil {
 				return err
+			}
+
+			// Each put is sized after its numbers, before the keys of any request (#320).
+			if req.Put != nil {
+				if err := validateItemSize(req.Put); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -3220,6 +3237,11 @@ func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) {
 	// DynamoDB reports the numbers of the item before RVOCCF, and RVOCCF before the numbers of the
 	// condition values.
 	if err := validateItemValues(input.Item); err != nil {
+		return nil, err
+	}
+
+	// DynamoDB reports an item over 400 KB right after its numbers and sets (#320).
+	if err := validateItemSize(input.Item); err != nil {
 		return nil, err
 	}
 
@@ -3491,6 +3513,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		Attributes: input.ExpressionAttributeValues,
 		Aliases:    input.ExpressionAttributeNames,
 	})
+	// The size of the result comes after the update has run, and before its index keys (#320).
+	if err == nil {
+		err = validateUpdatedItemSize(item)
+	}
+
 	if err == nil {
 		err = t.validateUpdatedIndexKeys(item)
 	}

@@ -164,6 +164,16 @@ ADRs for the layers:
     only its placeholders are checked. Not covered: an empty expression string
     and an empty `ExpressionAttributeNames` or `ExpressionAttributeValues`
     map, which Local rejects and the front ends cannot tell from none;
+  - an item over 400 KB (#320, `validateItemSize`, `docsize.ItemSize`): a put (a
+    PutItem, each request of a BatchWriteItem, the Put of a TransactWriteItems)
+    is sized right after the numbers and sets of the item and before everything
+    else: the key, the index keys, the placeholders and the condition. A batch
+    sizes each request, in order, in the same pass as the numbers, and a
+    transaction each item, in order, in the one pass of `ValidateWriteValues`;
+    both fail the whole request. An update is sized on the item it would store
+    (`validateUpdatedItemSize`), after its condition passed and the update ran
+    and before the index keys of the result, and inside a transaction it is the
+    `ValidationError` reason of its item;
   - the N values DynamoDB cannot store (#226, #273): not a number, out of range, or
     over 38 digits, in any item, key, set member or expression value
     (`types.ValidateItemMap`, `types.ValidateExpressionAttributeValues`, which

@@ -121,6 +121,22 @@ engine's behavior separately:
   asserts the error on minidyn and the cancellation on Local. The exact
   message text of the nested path is taken from the documented shape, and
   verification against real DynamoDB is tracked in #224.
+- **A `null` entry in the `TransactItems` of `TransactWriteItems`**
+  (`TestE2E_TransactWriteNullEntry`). DynamoDB Local answers `500
+  InternalFailure` ("The request processing has failed because of an unknown
+  error, exception or failure"), whatever the position of the entry, and
+  applies nothing. A server error tells the caller nothing and invites a retry
+  of a request that can never work, while the
+  [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
+  says each `TransactWriteItem` must set exactly one of `ConditionCheck`,
+  `Put`, `Update` and `Delete`. minidyn answers a `ValidationException` with
+  the text Local gives an item that sets no operation ("Invalid Request:
+  TransactWriteRequest should contain Delete or Put or Update request"). The
+  test asserts the 400 on minidyn and the 500 on Local. A `null` entry in
+  `TransactGetItems` is not a divergence: Local rejects it as a
+  `ValidationException` ("Value null at 'transactItems' failed to satisfy
+  constraint: Member must not be null"), and so does minidyn. Verification
+  against real DynamoDB is tracked in #224.
 - **Transactional `ConditionCheck` billing**
   (`TestE2E_ConsumedCapacityConditionCheck`). DynamoDB Local bills 2 x the
   read units of the checked item (20 KB item: 10). The

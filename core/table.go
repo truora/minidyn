@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/interpreter/language"
@@ -37,8 +38,19 @@ const (
 	msgTransactWriteNoOp    = "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request"
 	msgTransactWriteTwoOps  = "TransactItems can only contain one of Check, Put, Update or Delete"
 
-	// transactWriteItemLimit is the most items a TransactWriteItems may hold.
+	// DynamoDB Local words an empty TransactGetItems list, and an entry without a Get, as a null
+	// one. The over-100 text is TransactWriteItems'.
+	msgTransactGetNull = "Value null at 'transactItems' failed to satisfy constraint: Member must not be null"
+
+	msgClientRequestToken = "Value %s at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36" //nolint:gosec // an error text, not a credential
+
+	// transactWriteItemLimit is the most items a TransactWriteItems or a TransactGetItems may
+	// hold.
 	transactWriteItemLimit = 100
+
+	// clientRequestTokenLimit is the longest ClientRequestToken of a TransactWriteItems, in
+	// UTF-16 code units (Java's String.length, which is what DynamoDB counts).
+	clientRequestTokenLimit = 36
 
 	// batchGetKeyLimit is the most keys a BatchGetItem may name, over all its tables.
 	batchGetKeyLimit = 100
@@ -2709,6 +2721,38 @@ func ValidateTransactWriteCount(count int, null bool) error {
 		return validationError(msgTransactWriteEmpty)
 	case count > transactWriteItemLimit:
 		return validationError(msgTransactWriteTooMany, "items", strconv.Itoa(count))
+	}
+
+	return nil
+}
+
+// ValidateTransactGetCount rejects a TransactGetItems request whose item list is empty (or null,
+// which DynamoDB cannot tell from empty: both read "Value null ... must not be null") or over 100
+// items. DynamoDB checks it before any item.
+func ValidateTransactGetCount(count int) error {
+	switch {
+	case count == 0:
+		return validationError(msgTransactGetNull)
+	case count > transactWriteItemLimit:
+		return validationError(msgTransactWriteTooMany, "items", strconv.Itoa(count))
+	}
+
+	return nil
+}
+
+// TransactGetNoGetError is the error of the TransactGetItems entry at index that sets no Get,
+// which is what a null entry looks like once decoded. DynamoDB Local answers it with the text of
+// a null list, at the position of the entry among the table and key checks of the items.
+func TransactGetNoGetError(index int) error {
+	return validationError(msgTransactGetNull, "index", strconv.Itoa(index))
+}
+
+// ValidateClientRequestToken rejects a TransactWriteItems ClientRequestToken longer than 36
+// characters. DynamoDB counts UTF-16 code units, so an emoji is two. It comes right after the
+// item count check, before every other check of the request.
+func ValidateClientRequestToken(token string) error {
+	if len(utf16.Encode([]rune(token))) > clientRequestTokenLimit {
+		return validationError(fmt.Sprintf(msgClientRequestToken, token))
 	}
 
 	return nil

@@ -1214,12 +1214,16 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// The order is the batches' (D13): the item count, ReturnConsumedCapacity, the emulated
-	// failure, then each item. That pass checks the numbers and that the item sets exactly one
+	// The order is the batches' (D13): the item count, the ClientRequestToken length
+	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. That pass checks the numbers and that the item sets exactly one
 	// operation together, in request order, as DynamoDB Local does (#291). A
 	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
 	// the single-item operations.
 	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	if err := core.ValidateClientRequestToken(aws.ToString(input.ClientRequestToken)); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -1382,37 +1386,20 @@ func transactWriteTargets(items []TransactWriteItem) []capacity.WriteTarget {
 	return targets
 }
 
-// validateTransactGetItemsShape checks the request shape: the number of items, and that each
-// has a Get with a table name.
+// validateTransactGetItemsShape checks the request shape: the number of items (#319), and that
+// each entry that has a Get names a table. An entry without a Get is an item-level check, in
+// validateTransactGetItems.
 func validateTransactGetItemsShape(input *TransactGetItemsInput) error {
 	if input == nil {
 		return nil
 	}
 
-	count := len(input.TransactItems)
-	if count == 0 {
-		return &smithy.GenericAPIError{
-			Code:    "ValidationException",
-			Message: "1 validation error detected: Value '{}' at 'transactItems' failed to satisfy constraint: Member must have length greater than or equal to 1",
-		}
-	}
-
-	if count > batchGetItemRequestsLimit {
-		return &smithy.GenericAPIError{
-			Code:    "ValidationException",
-			Message: "Too many items requested for the TransactGetItems call",
-		}
+	if err := core.ValidateTransactGetCount(len(input.TransactItems)); err != nil {
+		return mapKnownError(err)
 	}
 
 	for _, item := range input.TransactItems {
-		if item.Get == nil {
-			return &smithy.GenericAPIError{
-				Code:    "ValidationException",
-				Message: "transaction item must include Get",
-			}
-		}
-
-		if aws.ToString(item.Get.TableName) == "" {
+		if item.Get != nil && aws.ToString(item.Get.TableName) == "" {
 			return &smithy.GenericAPIError{
 				Code:    "ValidationException",
 				Message: "TableName must not be null",
@@ -1423,12 +1410,15 @@ func validateTransactGetItemsShape(input *TransactGetItemsInput) error {
 	return nil
 }
 
-// transactGetTableNames lists the table of every item of a transaction. The shape is valid.
+// transactGetTableNames lists the table of every item of a transaction that has a Get. The
+// shape is valid.
 func transactGetTableNames(input *TransactGetItemsInput) []string {
 	names := make([]string, 0, len(input.TransactItems))
 
 	for _, item := range input.TransactItems {
-		names = append(names, aws.ToString(item.Get.TableName))
+		if item.Get != nil {
+			names = append(names, aws.ToString(item.Get.TableName))
+		}
 	}
 
 	return names
@@ -1439,8 +1429,12 @@ func transactGetTableNames(input *TransactGetItemsInput) []string {
 func validateTransactGetItems(c *Client, input *TransactGetItemsInput) error {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 
-	for _, item := range input.TransactItems {
+	for i, item := range input.TransactItems {
 		get := item.Get
+		if get == nil {
+			return mapKnownError(core.TransactGetNoGetError(i))
+		}
+
 		tableName := aws.ToString(get.TableName)
 
 		table, err := c.getTable(tableName)

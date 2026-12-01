@@ -126,17 +126,17 @@ func TestServerTransactGetItemsCheckOrder(t *testing.T) {
 				return err
 			}
 
-			// The second item has no Get, so the failure scoped to pokemons would apply to the
-			// first one if the order were wrong.
+			// An entry without a Get is an item-level check, in request order (#319): the emulated
+			// failure and the mode come before it.
 			malformed := []TransactGetItem{getTransactItem("pokemons", "001"), {Get: nil}}
 
-			t.Run("ShapeErrorBeatsFailure", func(t *testing.T) {
-				requireValidation(t, run(&TransactGetItemsInput{TransactItems: malformed}), "transaction item must include Get")
+			t.Run("FailureBeatsNoGet", func(t *testing.T) {
+				require.ErrorIs(t, run(&TransactGetItemsInput{TransactItems: malformed}), emulatedInternalServerError)
 			})
 
-			t.Run("ShapeErrorBeatsInvalidMode", func(t *testing.T) {
+			t.Run("InvalidModeBeatsNoGet", func(t *testing.T) {
 				requireValidation(t, run(&TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: malformed}),
-					"transaction item must include Get")
+					invalidModeMessage)
 			})
 
 			t.Run("InvalidModeBeatsFailure", func(t *testing.T) {
@@ -172,14 +172,15 @@ func TestServerTransactGetItemsCheckOrder(t *testing.T) {
 	}
 }
 
-// The shape check runs over every item before any table lookup (#275), so a malformed later
-// item answers before an earlier item's missing table.
-func TestServerTransactGetItemsShapeBeatsTableLookup(t *testing.T) {
-	client := newServerWithPokemonTable(t)
+// An entry without a Get is checked with the tables and keys, in request order, as DynamoDB
+// Local does (#319): an earlier item's missing table answers first, a later one's does not.
+func TestServerTransactGetItemsNoGetIsCheckedInOrder(t *testing.T) {
+	run := func(items ...TransactGetItem) error {
+		_, err := newServerWithPokemonTable(t).TransactGetItems(context.Background(), &TransactGetItemsInput{TransactItems: items})
 
-	_, err := client.TransactGetItems(context.Background(), &TransactGetItemsInput{
-		TransactItems: []TransactGetItem{getTransactItem("missing", "001"), {Get: nil}},
-	})
+		return err
+	}
 
-	requireValidation(t, err, "transaction item must include Get")
+	require.ErrorContains(t, run(getTransactItem("missing", "001"), TransactGetItem{}), "non-existent table")
+	requireValidation(t, run(TransactGetItem{}, getTransactItem("missing", "001")), transactGetNullMessage)
 }

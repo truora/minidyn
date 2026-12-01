@@ -77,8 +77,6 @@ operation ListTagsOfResource
 operation TagResource
 operation UntagResource
 
-# not emulated: transaction idempotency
-request TransactWriteItemsInput.ClientRequestToken
 
 # out of scope: backups, global tables, exports/imports, resource policies,
 # Kinesis streaming destinations, contributor insights, replica autoscaling

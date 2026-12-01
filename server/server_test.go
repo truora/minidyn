@@ -1779,8 +1779,11 @@ func TestServerValidateTransactGetItems(t *testing.T) {
 		TransactItems: make([]TransactGetItem, batchGetItemRequestsLimit+1),
 	}))
 
-	// missing Get.
-	require.Error(t, validateTransactGetItemsShape(&TransactGetItemsInput{
+	// missing Get: an item-level check (#319).
+	require.NoError(t, validateTransactGetItemsShape(&TransactGetItemsInput{
+		TransactItems: []TransactGetItem{{Get: nil}},
+	}))
+	require.Error(t, validateTransactGetItems(c, &TransactGetItemsInput{
 		TransactItems: []TransactGetItem{{Get: nil}},
 	}))
 

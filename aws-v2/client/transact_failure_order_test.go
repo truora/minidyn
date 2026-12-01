@@ -27,7 +27,6 @@ const (
 	transactBogusShapeMessage  = "returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]"
 	transactInvalidModeMessage = "1 validation error detected: Value 'FOO' at 'returnConsumedCapacity' failed to " +
 		"satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"
-	transactMissingGetMessage = "transaction item must include Get"
 )
 
 func requireTransactValidation(t *testing.T, err error, message string) {
@@ -134,18 +133,18 @@ func TestTransactGetItemsCheckOrder(t *testing.T) {
 				return err
 			}
 
-			// The second item has no Get, so the failure scoped to the table would apply to the
-			// first one if the order were wrong.
+			// An entry without a Get is an item-level check, in request order (#319): the emulated
+			// failure and the mode come before it.
 			malformed := []dynamodbtypes.TransactGetItem{getTransactItem(tableName, "001"), {Get: nil}}
 
-			t.Run("ShapeErrorBeatsFailure", func(t *testing.T) {
-				requireTransactValidation(t, run(&dynamodb.TransactGetItemsInput{TransactItems: malformed}), transactMissingGetMessage)
+			t.Run("FailureBeatsNoGet", func(t *testing.T) {
+				require.ErrorIs(t, run(&dynamodb.TransactGetItemsInput{TransactItems: malformed}), &emulatedInternalServeError)
 			})
 
-			t.Run("ShapeErrorBeatsInvalidMode", func(t *testing.T) {
+			t.Run("InvalidModeBeatsNoGet", func(t *testing.T) {
 				requireTransactValidation(t, run(&dynamodb.TransactGetItemsInput{
 					ReturnConsumedCapacity: "FOO", TransactItems: malformed,
-				}), transactMissingGetMessage)
+				}), transactInvalidModeMessage)
 			})
 
 			t.Run("InvalidModeBeatsFailure", func(t *testing.T) {
@@ -182,15 +181,18 @@ func TestTransactGetItemsCheckOrder(t *testing.T) {
 	}
 }
 
-// The shape check runs over every item before any table lookup (#275), so a malformed later
-// item answers before an earlier item's missing table.
-func TestTransactGetItemsShapeBeatsTableLookup(t *testing.T) {
-	client := NewClient()
-	require.NoError(t, ensurePokemonTable(client))
+// An entry without a Get is checked with the tables and keys, in request order, as DynamoDB
+// Local does (#319): an earlier item's missing table answers first, a later one's does not.
+func TestTransactGetItemsNoGetIsCheckedInOrder(t *testing.T) {
+	run := func(items ...dynamodbtypes.TransactGetItem) error {
+		client := NewClient()
+		require.NoError(t, ensurePokemonTable(client))
 
-	_, err := client.TransactGetItems(context.Background(), &dynamodb.TransactGetItemsInput{
-		TransactItems: []dynamodbtypes.TransactGetItem{getTransactItem("missing", "001"), {Get: nil}},
-	})
+		_, err := client.TransactGetItems(context.Background(), &dynamodb.TransactGetItemsInput{TransactItems: items})
 
-	requireTransactValidation(t, err, transactMissingGetMessage)
+		return err
+	}
+
+	require.ErrorContains(t, run(getTransactItem("missing", "001"), dynamodbtypes.TransactGetItem{}), "non-existent table")
+	requireTransactValidation(t, run(dynamodbtypes.TransactGetItem{}, getTransactItem("missing", "001")), transactGetNullMessage)
 }

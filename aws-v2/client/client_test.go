@@ -2636,8 +2636,11 @@ func TestValidateTransactGetItems(t *testing.T) {
 		TransactItems: make([]dynamodbtypes.TransactGetItem, batchGetItemRequestsLimit+1),
 	}))
 
-	// missing Get.
-	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
+	// missing Get: an item-level check (#319).
+	c.NoError(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
+		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
+	}))
+	c.Error(validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
 	}))
 

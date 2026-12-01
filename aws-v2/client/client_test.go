@@ -2636,23 +2636,25 @@ func TestValidateTransactGetItems(t *testing.T) {
 		TransactItems: make([]dynamodbtypes.TransactGetItem, batchGetItemRequestsLimit+1),
 	}))
 
-	// missing Get: an item-level check (#319).
-	c.NoError(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
+	// missing Get and empty table name: entry errors, which answer before the mode (#319).
+	entryErr, itemErr := validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
-	}))
-	c.Error(validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
-		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
-	}))
+	})
+	c.Error(entryErr)
+	c.NoError(itemErr)
 
-	// empty table name.
-	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
+	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(""), Key: id}}},
-	}))
+	})
+	c.Error(entryErr)
+	c.NoError(itemErr)
 
-	// non-existent table.
-	c.Error(validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
+	// non-existent table: an item error, which answers after the mode and the failure.
+	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String("ghost"), Key: id}}},
-	}))
+	})
+	c.NoError(entryErr)
+	c.Error(itemErr)
 }
 
 func TestEmulateFailureForTableTransactWriteAtomic(t *testing.T) {
@@ -3544,7 +3546,7 @@ func TestTransactGetItems(t *testing.T) {
 		c.Equal("ValidationException", apiErr.ErrorCode())
 	})
 
-	t.Run("empty table name rejected", func(t *testing.T) {
+	t.Run("empty table name is a missing table", func(t *testing.T) {
 		c := require.New(t)
 		client := NewClient()
 
@@ -3561,7 +3563,7 @@ func TestTransactGetItems(t *testing.T) {
 
 		var apiErr smithy.APIError
 		c.True(errors.As(err, &apiErr))
-		c.Equal("ValidationException", apiErr.ErrorCode())
+		c.Equal("ResourceNotFoundException", apiErr.ErrorCode())
 	})
 
 	t.Run("invalid key rejected", func(t *testing.T) {

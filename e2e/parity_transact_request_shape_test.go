@@ -68,6 +68,10 @@ func TestE2E_TransactWriteClientRequestToken(t *testing.T) {
 	missingTable := transactPut("m")
 	missingTable.Put.TableName = aws.String("missing-table")
 	empty := dynamodbtypes.TransactWriteItem{}
+	manyPuts := make([]dynamodbtypes.TransactWriteItem, 101)
+	for i := range manyPuts {
+		manyPuts[i] = transactPut(strconv.Itoa(i))
+	}
 	both := transactPut("1")
 	both.Delete = &dynamodbtypes.Delete{
 		TableName: aws.String(parityPokemonTable),
@@ -88,6 +92,9 @@ func TestE2E_TransactWriteClientRequestToken(t *testing.T) {
 		{"Accents36", aws.String(strings.Repeat("\u00e9", 36)), []dynamodbtypes.TransactWriteItem{transactPut("1")}, ""},
 		{"Accents37", aws.String(strings.Repeat("\u00e9", 37)), []dynamodbtypes.TransactWriteItem{transactPut("1")}, ""},
 		{"EmptyToken", aws.String(""), []dynamodbtypes.TransactWriteItem{transactPut("1")}, ""},
+		{"LongTokenWithEmptyList", token(37), []dynamodbtypes.TransactWriteItem{}, ""},
+		{"LongTokenWithHundredAndOneItems", token(37), manyPuts, ""},
+		{"EmptyListBadCapacityMode", nil, []dynamodbtypes.TransactWriteItem{}, "BAD"},
 		{"LongTokenThenNoOperation", token(37), []dynamodbtypes.TransactWriteItem{transactPut("1"), empty}, ""},
 		{"LongTokenThenTwoOperations", token(37), []dynamodbtypes.TransactWriteItem{both}, ""},
 		{"LongTokenThenNumber", token(37), []dynamodbtypes.TransactWriteItem{badNumber}, ""},
@@ -131,6 +138,10 @@ func TestE2E_TransactGetItemsShape(t *testing.T) {
 	missingTable := transactGet("m")
 	missingTable.Get.TableName = aws.String("missing-table")
 	empty := dynamodbtypes.TransactGetItem{}
+	noTable := dynamodbtypes.TransactGetItem{Get: &dynamodbtypes.Get{
+		TableName: aws.String(""),
+		Key:       map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: "1"}},
+	}}
 	skip := []func(*dynamodb.Options){skipClientValidation}
 	null := []func(*dynamodb.Options){nullEntries}
 
@@ -152,6 +163,13 @@ func TestE2E_TransactGetItemsShape(t *testing.T) {
 		{"DuplicateThenNoGet", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{transactGet("1"), transactGet("1"), empty}}, skip},
 		{"NoGetThenMissingTable", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{empty, missingTable}}, skip},
 		{"NoGetThenDuplicate", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{empty, transactGet("1"), transactGet("1")}}, skip},
+		{"BadCapacityModeWithNoGet", &dynamodb.TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: []dynamodbtypes.TransactGetItem{empty}}, skip},
+		{"BadCapacityModeWithEmptyList", &dynamodb.TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: []dynamodbtypes.TransactGetItem{}}, skip},
+		{"BadCapacityModeWithHundredAndOneItems", &dynamodb.TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: many(101)}, skip},
+		{"BadCapacityModeWithNoTable", &dynamodb.TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: []dynamodbtypes.TransactGetItem{noTable}}, skip},
+		{"NoGetThenNoTable", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{empty, noTable}}, skip},
+		{"NoTableThenNoGet", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{noTable, empty}}, skip},
+		{"NoTableOnly", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{noTable}}, skip},
 		{"NullEntry", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{empty}}, null},
 		{"NullEntryThenValid", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{empty, transactGet("1")}}, null},
 		{"ValidThenNullEntry", &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{transactGet("1"), empty}}, null},

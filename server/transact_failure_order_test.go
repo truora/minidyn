@@ -126,17 +126,18 @@ func TestServerTransactGetItemsCheckOrder(t *testing.T) {
 				return err
 			}
 
-			// An entry without a Get is an item-level check, in request order (#319): the emulated
-			// failure and the mode come before it.
+			// The second item has no Get, so the failure scoped to pokemons would apply to the
+			// first one if the order were wrong. A Get-less entry is checked before the mode and
+			// the failure, as DynamoDB Local does (#319).
 			malformed := []TransactGetItem{getTransactItem("pokemons", "001"), {Get: nil}}
 
-			t.Run("FailureBeatsNoGet", func(t *testing.T) {
-				require.ErrorIs(t, run(&TransactGetItemsInput{TransactItems: malformed}), emulatedInternalServerError)
+			t.Run("ShapeErrorBeatsFailure", func(t *testing.T) {
+				requireValidation(t, run(&TransactGetItemsInput{TransactItems: malformed}), transactGetNullMessage)
 			})
 
-			t.Run("InvalidModeBeatsNoGet", func(t *testing.T) {
+			t.Run("ShapeErrorBeatsInvalidMode", func(t *testing.T) {
 				requireValidation(t, run(&TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: malformed}),
-					invalidModeMessage)
+					transactGetNullMessage)
 			})
 
 			t.Run("InvalidModeBeatsFailure", func(t *testing.T) {
@@ -172,15 +173,24 @@ func TestServerTransactGetItemsCheckOrder(t *testing.T) {
 	}
 }
 
-// An entry without a Get is checked with the tables and keys, in request order, as DynamoDB
-// Local does (#319): an earlier item's missing table answers first, a later one's does not.
-func TestServerTransactGetItemsNoGetIsCheckedInOrder(t *testing.T) {
-	run := func(items ...TransactGetItem) error {
-		_, err := newServerWithPokemonTable(t).TransactGetItems(context.Background(), &TransactGetItemsInput{TransactItems: items})
+// The entries are checked in request order before the mode and the emulated failure (#319): a
+// Get-less entry or an empty table name answers first, a missing table named earlier answers
+// before a later Get-less entry, as DynamoDB Local does.
+func TestServerTransactGetItemsEntriesAreCheckedInOrder(t *testing.T) {
+	run := func(mode string, items ...TransactGetItem) error {
+		_, err := newServerWithPokemonTable(t).TransactGetItems(context.Background(),
+			&TransactGetItemsInput{ReturnConsumedCapacity: ddbtypes.ReturnConsumedCapacity(mode), TransactItems: items})
 
 		return err
 	}
+	noTable := getTransactItem("", "001")
 
-	require.ErrorContains(t, run(getTransactItem("missing", "001"), TransactGetItem{}), "non-existent table")
-	requireValidation(t, run(TransactGetItem{}, getTransactItem("missing", "001")), transactGetNullMessage)
+	require.ErrorContains(t, run("", getTransactItem("missing", "001"), TransactGetItem{}), "non-existent table")
+	requireValidation(t, run("", TransactGetItem{}, getTransactItem("missing", "001")), transactGetNullMessage)
+	requireValidation(t, run("FOO", TransactGetItem{}), transactGetNullMessage)
+	requireValidation(t, run("", TransactGetItem{}, noTable), transactGetNullMessage)
+	require.ErrorContains(t, run("", noTable, TransactGetItem{}), "non-existent table")
+	require.ErrorContains(t, run("", noTable), "non-existent table")
+	require.ErrorContains(t, run("FOO", noTable), "non-existent table")
+	requireValidation(t, run("FOO", getTransactItem("missing", "001")), invalidModeMessage)
 }

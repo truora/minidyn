@@ -1386,28 +1386,13 @@ func transactWriteTargets(items []TransactWriteItem) []capacity.WriteTarget {
 	return targets
 }
 
-// validateTransactGetItemsShape checks the request shape: the number of items (#319), and that
-// each entry that has a Get names a table. An entry without a Get is an item-level check, in
-// validateTransactGetItems.
+// validateTransactGetItemsShape checks the number of items (#319).
 func validateTransactGetItemsShape(input *TransactGetItemsInput) error {
 	if input == nil {
 		return nil
 	}
 
-	if err := core.ValidateTransactGetCount(len(input.TransactItems)); err != nil {
-		return mapKnownError(err)
-	}
-
-	for _, item := range input.TransactItems {
-		if item.Get != nil && aws.ToString(item.Get.TableName) == "" {
-			return &smithy.GenericAPIError{
-				Code:    "ValidationException",
-				Message: "TableName must not be null",
-			}
-		}
-	}
-
-	return nil
+	return mapKnownError(core.ValidateTransactGetCount(len(input.TransactItems)))
 }
 
 // transactGetTableNames lists the table of every item of a transaction that has a Get. The
@@ -1424,33 +1409,41 @@ func transactGetTableNames(input *TransactGetItemsInput) []string {
 	return names
 }
 
-// validateTransactGetItems checks that every table exists and every key is valid and unique.
-// The caller must hold c.mu.
-func validateTransactGetItems(c *Client, input *TransactGetItemsInput) error {
+// validateTransactGetItems walks the items in request order, as DynamoDB Local does, and
+// returns two errors: entryErr for an entry without a Get or with an empty table name, which
+// answers before ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the
+// first other problem (a missing table, an invalid key, a duplicate), which answers after them
+// (that order is #243). The walk stops at the first error of either kind, so an item that comes
+// after an itemErr is never examined. The caller must hold c.mu.
+func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 
 	for i, item := range input.TransactItems {
 		get := item.Get
 		if get == nil {
-			return mapKnownError(core.TransactGetNoGetError(i))
+			return mapKnownError(core.TransactGetNoGetError(i)), nil
 		}
 
 		tableName := aws.ToString(get.TableName)
 
 		table, err := c.getTable(tableName)
 		if err != nil {
-			return mapKnownError(err)
+			if tableName == "" {
+				return mapKnownError(err), nil
+			}
+
+			return nil, mapKnownError(err)
 		}
 
 		key, err := table.CheckedKeyOf(mapAttributeValueMapToTypes(get.Key))
 		if err != nil {
-			return mapKnownError(err)
+			return nil, mapKnownError(err)
 		}
 
 		id := tableName + "|" + key
 
 		if _, exists := seenKeys[id]; exists {
-			return &smithy.GenericAPIError{
+			return nil, &smithy.GenericAPIError{
 				Code:    "ValidationException",
 				Message: "Transaction request cannot include multiple operations on one item",
 			}
@@ -1459,7 +1452,7 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) error {
 		seenKeys[id] = struct{}{}
 	}
 
-	return nil
+	return nil, nil
 }
 
 // TransactGetItems atomically retrieves multiple items from one or more tables.
@@ -1468,9 +1461,15 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 	defer c.mu.Unlock()
 
 	// The order is the batches' (D13): input shape, ReturnConsumedCapacity, the emulated
-	// failure, then each item.
+	// failure, then each item, except that an entry without a Get or a table name answers
+	// before ReturnConsumedCapacity, as in DynamoDB Local (#319).
 	if err := validateTransactGetItemsShape(input); err != nil {
 		return nil, err
+	}
+
+	entryErr, itemErr := validateTransactGetItems(c, input)
+	if entryErr != nil {
+		return nil, entryErr
 	}
 
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
@@ -1482,8 +1481,8 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 		return nil, emulation.failErr
 	}
 
-	if err := validateTransactGetItems(c, input); err != nil {
-		return nil, err
+	if itemErr != nil {
+		return nil, itemErr
 	}
 
 	responses := make([]ItemResponse, 0, len(input.TransactItems))

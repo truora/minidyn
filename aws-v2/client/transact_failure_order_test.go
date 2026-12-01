@@ -133,18 +133,19 @@ func TestTransactGetItemsCheckOrder(t *testing.T) {
 				return err
 			}
 
-			// An entry without a Get is an item-level check, in request order (#319): the emulated
-			// failure and the mode come before it.
+			// The second item has no Get, so the failure scoped to the table would apply to the
+			// first one if the order were wrong. A Get-less entry is checked before the mode and
+			// the failure, as DynamoDB Local does (#319).
 			malformed := []dynamodbtypes.TransactGetItem{getTransactItem(tableName, "001"), {Get: nil}}
 
-			t.Run("FailureBeatsNoGet", func(t *testing.T) {
-				require.ErrorIs(t, run(&dynamodb.TransactGetItemsInput{TransactItems: malformed}), &emulatedInternalServeError)
+			t.Run("ShapeErrorBeatsFailure", func(t *testing.T) {
+				requireTransactValidation(t, run(&dynamodb.TransactGetItemsInput{TransactItems: malformed}), transactGetNullMessage)
 			})
 
-			t.Run("InvalidModeBeatsNoGet", func(t *testing.T) {
+			t.Run("ShapeErrorBeatsInvalidMode", func(t *testing.T) {
 				requireTransactValidation(t, run(&dynamodb.TransactGetItemsInput{
 					ReturnConsumedCapacity: "FOO", TransactItems: malformed,
-				}), transactInvalidModeMessage)
+				}), transactGetNullMessage)
 			})
 
 			t.Run("InvalidModeBeatsFailure", func(t *testing.T) {
@@ -181,18 +182,28 @@ func TestTransactGetItemsCheckOrder(t *testing.T) {
 	}
 }
 
-// An entry without a Get is checked with the tables and keys, in request order, as DynamoDB
-// Local does (#319): an earlier item's missing table answers first, a later one's does not.
-func TestTransactGetItemsNoGetIsCheckedInOrder(t *testing.T) {
-	run := func(items ...dynamodbtypes.TransactGetItem) error {
+// The entries are checked in request order before the mode and the emulated failure (#319): a
+// Get-less entry or an empty table name answers first, a missing table named earlier answers
+// before a later Get-less entry, as DynamoDB Local does.
+func TestTransactGetItemsEntriesAreCheckedInOrder(t *testing.T) {
+	run := func(mode dynamodbtypes.ReturnConsumedCapacity, items ...dynamodbtypes.TransactGetItem) error {
 		client := NewClient()
 		require.NoError(t, ensurePokemonTable(client))
 
-		_, err := client.TransactGetItems(context.Background(), &dynamodb.TransactGetItemsInput{TransactItems: items})
+		_, err := client.TransactGetItems(context.Background(),
+			&dynamodb.TransactGetItemsInput{ReturnConsumedCapacity: mode, TransactItems: items})
 
 		return err
 	}
+	empty := dynamodbtypes.TransactGetItem{}
+	noTable := getTransactItem("", "001")
 
-	require.ErrorContains(t, run(getTransactItem("missing", "001"), dynamodbtypes.TransactGetItem{}), "non-existent table")
-	requireTransactValidation(t, run(dynamodbtypes.TransactGetItem{}, getTransactItem("missing", "001")), transactGetNullMessage)
+	require.ErrorContains(t, run("", getTransactItem("missing", "001"), empty), "non-existent table")
+	requireTransactValidation(t, run("", empty, getTransactItem("missing", "001")), transactGetNullMessage)
+	requireTransactValidation(t, run("FOO", empty), transactGetNullMessage)
+	requireTransactValidation(t, run("", empty, noTable), transactGetNullMessage)
+	require.ErrorContains(t, run("", noTable, empty), "non-existent table")
+	require.ErrorContains(t, run("", noTable), "non-existent table")
+	require.ErrorContains(t, run("FOO", noTable), "non-existent table")
+	requireTransactValidation(t, run("FOO", getTransactItem("missing", "001")), transactInvalidModeMessage)
 }

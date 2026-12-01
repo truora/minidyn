@@ -726,9 +726,13 @@ ADRs for the layers:
   UTF-16 code units (#319) is rejected right after the count, before
   `ReturnConsumedCapacity` (`core.ValidateClientRequestToken`). For
   `TransactGetItems` the input shape is the count (`core.ValidateTransactGetCount`:
-  Local words an empty list as a null one), and an entry without a Get, which
-  is what a null entry decodes to, is an item-level check in request order with
-  the table and key checks (`core.TransactGetNoGetError`).
+  Local words an empty list as a null one). Then the entries are walked in
+  request order: an entry without a Get (what a null entry decodes to,
+  `core.TransactGetNoGetError`) or with an empty table name answers before
+  `ReturnConsumedCapacity` and the emulated failure, and the first other
+  problem (a missing table, an invalid key, a duplicate) answers after them;
+  the walk stops at the first error of either kind. Local answers a missing
+  table before an invalid mode too; that order is #243.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.

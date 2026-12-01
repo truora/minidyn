@@ -390,7 +390,7 @@ func createConsistentReadTable(t *testing.T) *Table {
 
 	table := createSelectTable(t)
 	lsis := createLocalSecondaryIndex()
-	lsis[0].KeySchema = []*types.KeySchemaElement{{AttributeName: "id", KeyType: "HASH"}}
+	lsis[0].KeySchema = []*types.KeySchemaElement{{AttributeName: "id", KeyType: "HASH"}, {AttributeName: "name", KeyType: "RANGE"}}
 	require.NoError(t, table.AddLocalIndexes(lsis))
 
 	return table

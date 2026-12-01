@@ -1,0 +1,415 @@
+package core
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/types"
+)
+
+// The cases of this file check the definition of a table and its indexes (#212) in the texts and
+// the order of DynamoDB Local.
+
+func keyEl(name, keyType string) *types.KeySchemaElement {
+	return &types.KeySchemaElement{AttributeName: name, KeyType: keyType}
+}
+
+func schema(elements ...*types.KeySchemaElement) []*types.KeySchemaElement { return elements }
+
+func TestValidateCreateKeySchemaShape(t *testing.T) {
+	tests := []struct {
+		name   string
+		schema []*types.KeySchemaElement
+		want   string
+	}{
+		{"Valid", schema(keyEl("a", "HASH"), keyEl("b", "RANGE")), ""},
+		{"Empty", nil, msgNoKeySchema},
+		{"TooBig", schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("c", "RANGE")), msgKeySchemaTooBig},
+		{"TooBeforeSameName", schema(keyEl("a", "HASH"), keyEl("a", "RANGE"), keyEl("a", "RANGE")), msgKeySchemaTooBig},
+		{"NoType", schema(keyEl("a", "")), msgKeyNotHashOrRange},
+		{"NoTypeBeforeName", schema(keyEl("", "")), msgKeyNotHashOrRange},
+		{"NoName", schema(keyEl("", "HASH")), msgNoKeyAttribute},
+		{"NilElement", schema(nil), msgKeyNotHashOrRange},
+		{"NoTypeOfSecondBeforeNameOfFirst", schema(keyEl("", "HASH"), keyEl("b", "")), msgNoKeyAttribute},
+		{"SameName", schema(keyEl("a", "HASH"), keyEl("a", "RANGE")), msgTwoKeysSameName},
+		{"SameNameBeforeNoHash", schema(keyEl("a", "RANGE"), keyEl("a", "RANGE")), msgTwoKeysSameName},
+		{"SameNameBeforeOrder", schema(keyEl("a", "RANGE"), keyEl("a", "HASH")), msgTwoKeysSameName},
+		{"NoHash", schema(keyEl("a", "RANGE")), msgNoHashKey},
+		{"TwoRange", schema(keyEl("a", "RANGE"), keyEl("b", "RANGE")), msgNoHashKey},
+		{"TwoHash", schema(keyEl("a", "HASH"), keyEl("b", "HASH")), msgTooManyHashKeys},
+		{"Order", schema(keyEl("b", "RANGE"), keyEl("a", "HASH")), msgKeyOrder},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := NewTable("described").ValidateCreateKeySchema(tt.schema)
+
+			if tt.want == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			requireValidation(t, err, "ValidationException", types.WithDetail(tt.want, "table", "described"))
+		})
+	}
+}
+
+// A global index takes several attributes in a part of its key, as DynamoDB Local does, so only
+// the shape rules that do not count them apply.
+func TestGlobalIndexKeySchemaShape(t *testing.T) {
+	require.NoError(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "HASH"), keyEl("c", "RANGE"), keyEl("d", "RANGE")), true))
+	requireValidation(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("c", "HASH")), true),
+		"ValidationException", msgKeyOrder)
+	requireValidation(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("b", "RANGE")), true),
+		"ValidationException", msgTwoKeysSameName)
+}
+
+func TestValidateIndexName(t *testing.T) {
+	for _, name := range []string{"abc", "A_b-c.9", strings.Repeat("a", 255)} {
+		require.NoError(t, validateIndexName(&name), name)
+	}
+
+	for _, name := range []string{"", "a", "ab", "a b", "a/b", "a:b", "nén", strings.Repeat("a", 256)} {
+		requireValidation(t, validateIndexName(&name), "ValidationException", msgInvalidIndexName)
+	}
+
+	requireValidation(t, validateIndexName(nil), "ValidationException", msgInvalidIndexName)
+}
+
+func TestCreateTableReadsDefinitionInDynamoDBLocalOrder(t *testing.T) {
+	hash, rangeKey := hashKeySchema("pk"), hashRangeKeySchema("pk", "sk")
+	pkSK := []*types.AttributeDefinition{attrDef("pk", "S"), attrDef("sk", "S"), attrDef("lk", "S"), attrDef("gk", "S")}
+
+	tests := []struct {
+		name string
+		req  createRequest
+		want string
+	}{
+		{"NoAttributes", createRequest{input: types.CreateTableInput{KeySchema: hash}, billing: "PAY_PER_REQUEST"}, types.WithDetail(msgNoAttributeSchema, "table", "described")},
+		{
+			"NoAttributesBeforeBadIndexName",
+			createRequest{input: types.CreateTableInput{KeySchema: hash}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("ab", keyEl("gk", "HASH"))}},
+			types.WithDetail(msgNoAttributeSchema, "table", "described"),
+		},
+		{
+			"KeyNotDefinedBeforeBadIndexName",
+			createRequest{attrs: []*types.AttributeDefinition{attrDef("x", "S")}, input: types.CreateTableInput{KeySchema: hash}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("ab", keyEl("x", "HASH"))}},
+			"Hash Key not specified in Attribute Definitions.  Type unknown.",
+		},
+		{
+			"LSIOnHashTableBeforeBadName",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: hash}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("ab", hashRangeKeySchema("pk", "lk"))}},
+			types.WithDetail(msgLSIOnHashTable, "table", "described"),
+		},
+		{
+			"DuplicateGSI",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("by-gk", keyEl("gk", "HASH")), gsiOn("by-gk", keyEl("gk", "HASH"))}},
+			types.WithDetail(msgDuplicateGSI, "index", "by-gk", "table", "described"),
+		},
+		{
+			"DuplicateLSI",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", hashRangeKeySchema("pk", "lk")), lsiOn("by-lk", hashRangeKeySchema("pk", "lk"))}},
+			types.WithDetail(msgDuplicateLSI, "index", "by-lk", "table", "described"),
+		},
+		{
+			"GSINamedAsLSI",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("by-lk", keyEl("gk", "HASH"))}, lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", hashRangeKeySchema("pk", "lk"))}},
+			types.WithDetail(msgIndexNameClash, "index", "by-lk", "table", "described"),
+		},
+		{
+			"DuplicateBeforeProjection",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("by-gk", keyEl("gk", "HASH")), {IndexName: new("by-gk"), KeySchema: schema(keyEl("gk", "HASH"))}}},
+			types.WithDetail(msgDuplicateGSI, "index", "by-gk", "table", "described"),
+		},
+		{
+			"LSIWithoutRange",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", hashKeySchema("pk"))}},
+			types.WithDetail(msgLSINoRange, "index", "by-lk", "table", "described"),
+		},
+		{
+			"LSIWithoutRangeBeforeOtherHash",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", hashKeySchema("gk"))}},
+			types.WithDetail(msgLSINoRange, "index", "by-lk", "table", "described"),
+		},
+		{
+			"LSIWithOtherHash",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", hashRangeKeySchema("gk", "lk"))}},
+			types.WithDetail(msgLSIHashMismatch, "index", "by-lk", "table", "described"),
+		},
+		{
+			"LSIWithUndefinedRange",
+			createRequest{attrs: pkSK[:2], input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", hashRangeKeySchema("pk", "w"))}},
+			msgLSIRangeUndefined,
+		},
+		{
+			"GSIWithUndefinedHash",
+			createRequest{attrs: pkSK[:2], input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("by-w", keyEl("w", "HASH"), keyEl("v", "RANGE"))}},
+			"Attribute w is not defined in AttributeDefinitions",
+		},
+		{
+			"GSIWithUndefinedRange",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("by-gk", keyEl("gk", "HASH"), keyEl("v", "RANGE"))}},
+			"Attribute v is not defined in AttributeDefinitions",
+		},
+		{
+			"GSIShapeBeforeUndefinedAttribute",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{gsiOn("by-w", keyEl("w", "HASH"), keyEl("w", "RANGE"))}},
+			types.WithDetail(msgTwoKeysSameName, "index", "by-w"),
+		},
+		{
+			"EmptyGSIList",
+			createRequest{attrs: pkSK[:2], input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{}},
+			types.WithDetail(msgEmptyGSIList, "table", "described"),
+		},
+		{
+			"EmptyGSIListAfterLSIProblem",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{}, lsis: []*types.LocalSecondaryIndex{lsiOn("ab", hashRangeKeySchema("pk", "lk"))}},
+			msgInvalidIndexName,
+		},
+		{
+			"EmptyGSIListBeforeUnusedAttribute",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", gsis: []*types.GlobalSecondaryIndex{}},
+			types.WithDetail(msgEmptyGSIList, "table", "described"),
+		},
+		{
+			"GSICapacityBeforeName",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey, ProvisionedThroughput: throughput(5, 5)}, billing: "PROVISIONED", gsis: []*types.GlobalSecondaryIndex{gsiOn("ab", keyEl("gk", "HASH"))}},
+			msgNoGSIThroughput,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireValidation(t, tt.req.run(), "ValidationException", tt.want)
+		})
+	}
+}
+
+func TestCreateTableAcceptsEmptyLocalIndexList(t *testing.T) {
+	r := onDemandRequest(attrDef("pk", "S"))
+	r.lsis = []*types.LocalSecondaryIndex{}
+
+	require.NoError(t, r.run())
+}
+
+func TestCreateTableDescribesAttributesInRequestOrder(t *testing.T) {
+	table := NewTable("described")
+	table.BillingMode = new("PAY_PER_REQUEST")
+
+	require.NoError(t, table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{
+		attrDef("z", "S"), attrDef("pk", "S"), attrDef("a", "S"),
+	}))
+	require.NoError(t, table.CreatePrimaryIndex(&types.CreateTableInput{KeySchema: hashKeySchema("pk")}))
+	require.NoError(t, table.AddIndexes([]*types.GlobalSecondaryIndex{
+		gsiOn("by-a", keyEl("a", "HASH")), gsiOn("by-z", keyEl("z", "HASH")),
+	}, nil))
+
+	names := []string{}
+	for _, d := range table.Description("described").AttributeDefinitions {
+		names = append(names, *d.AttributeName)
+	}
+
+	require.Equal(t, []string{"z", "pk", "a"}, names)
+}
+
+func definitionTable(t *testing.T) *Table {
+	t.Helper()
+
+	table := NewTable("described")
+	table.BillingMode = new("PAY_PER_REQUEST")
+	require.NoError(t, table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{attrDef("pk", "S"), attrDef("gk", "S")}))
+	require.NoError(t, table.CreatePrimaryIndex(&types.CreateTableInput{KeySchema: hashKeySchema("pk")}))
+	require.NoError(t, table.AddIndexes([]*types.GlobalSecondaryIndex{gsiOn("existing", keyEl("gk", "HASH"))}, nil))
+
+	return table
+}
+
+func TestUpdateTableCreateNeedsAttributeDefinitions(t *testing.T) {
+	create := gsiCreate(new("fresh"), schema(keyEl("gk", "HASH")), gsiAllProjection())
+
+	// the table has gk, but the request must define what it uses
+	table := definitionTable(t)
+	_, err := updateIndexes(table, "described", nil, []*types.GlobalSecondaryIndexUpdate{create})
+	requireValidation(t, err, "ValidationException", types.WithDetail(msgNoAttributeSchema, "table", "described"))
+	require.NotContains(t, table.Indexes, "fresh")
+
+	// before the name and the projection of the index
+	_, err = updateIndexes(table, "described", nil, []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("ab"), nil, nil)})
+	requireValidation(t, err, "ValidationException", types.WithDetail(msgNoAttributeSchema, "table", "described"))
+
+	// after the entries of the changes
+	_, err = updateIndexes(table, "described", nil, []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("existing"), nil, nil)})
+	requireValidation(t, err, "ValidationException", types.WithDetail(msgIndexExists, "index", "existing", "table", "described"))
+
+	// a delete needs none
+	_, err = updateIndexes(table, "described", nil, []*types.GlobalSecondaryIndexUpdate{gsiDelete(new("existing"))})
+	require.NoError(t, err)
+
+	// and ApplyIndexChanges, which has none to give, uses the ones of the table
+	table = definitionTable(t)
+	_, err = table.ApplyIndexChanges("described", []*types.GlobalSecondaryIndexUpdate{create})
+	require.NoError(t, err)
+	require.Contains(t, table.Indexes, "fresh")
+}
+
+func TestUpdateTableReadsIndexInDynamoDBLocalOrder(t *testing.T) {
+	attrs := []*types.AttributeDefinition{attrDef("q", "S")}
+	proj := gsiAllProjection()
+
+	tests := []struct {
+		name    string
+		changes []*types.GlobalSecondaryIndexUpdate
+		want    string
+	}{
+		{"BadName", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("ab"), schema(keyEl("q", "HASH")), proj)}, msgInvalidIndexName},
+		{"BadNameBeforeProjection", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("ab"), schema(keyEl("q", "HASH")), nil)}, msgInvalidIndexName},
+		{"ExistingBeforeProjection", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("existing"), schema(keyEl("q", "HASH")), nil)}, types.WithDetail(msgIndexExists, "index", "existing", "table", "described")},
+		{"ProjectionBeforeKeySchema", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), nil, nil)}, types.WithDetail(msgNoProjection, "index", "fresh")},
+		{"EmptyKeySchema", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), nil, proj)}, types.WithDetail(msgNoKeySchema, "index", "fresh")},
+		{"OnlyRange", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("q", "RANGE")), proj)}, types.WithDetail(msgNoHashKey, "index", "fresh")},
+		{"RangeFirst", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("r", "RANGE"), keyEl("q", "HASH")), proj)}, types.WithDetail(msgKeyOrder, "index", "fresh")},
+		{"SameName", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("q", "HASH"), keyEl("q", "RANGE")), proj)}, types.WithDetail(msgTwoKeysSameName, "index", "fresh")},
+		{"UndefinedBeforeRange", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("w", "HASH"), keyEl("v", "RANGE")), proj)}, "Attribute w is not defined in AttributeDefinitions"},
+		{"UndefinedRange", []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("q", "HASH"), keyEl("v", "RANGE")), proj)}, "Attribute v is not defined in AttributeDefinitions"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			table := definitionTable(t)
+
+			_, err := updateIndexes(table, "described", attrs, tt.changes)
+			requireValidation(t, err, "ValidationException", tt.want)
+			require.NotContains(t, table.AttributesDef, "q", "a rejected request keeps no definition")
+			require.NotContains(t, table.Indexes, "fresh")
+		})
+	}
+}
+
+func TestUpdateTableRejectsRedefiningAnAttributeType(t *testing.T) {
+	redefined := []*types.AttributeDefinition{attrDef("gk", "N"), attrDef("q", "S")}
+
+	for name, changes := range map[string][]*types.GlobalSecondaryIndexUpdate{
+		"Create":             {gsiCreate(new("fresh"), schema(keyEl("q", "HASH")), gsiAllProjection())},
+		"Delete":             {gsiDelete(new("existing"))},
+		"CreateBadName":      {gsiCreate(new("ab"), schema(keyEl("q", "HASH")), gsiAllProjection())},
+		"CreateNoProjection": {gsiCreate(new("fresh"), schema(keyEl("q", "HASH")), nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			table := definitionTable(t)
+
+			_, err := updateIndexes(table, "described", redefined, changes)
+			requireValidation(t, err, "ValidationException", types.WithDetail(msgTypeRedefined, "attribute", "gk", "table", "described"))
+			require.Equal(t, "S", table.AttributesDef["gk"])
+			require.Contains(t, table.Indexes, "existing")
+		})
+	}
+
+	// after the problems with the entries of the changes
+	table := definitionTable(t)
+	_, err := updateIndexes(table, "described", redefined, []*types.GlobalSecondaryIndexUpdate{gsiDelete(new("missing"))})
+	requireValidation(t, err, "ResourceNotFoundException", types.WithDetail("Requested resource not found", "index", "missing", "table", "described"))
+
+	// and the same type again is fine
+	_, err = updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("gk", "S"), attrDef("q", "S")},
+		[]*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("q", "HASH")), gsiAllProjection())})
+	require.NoError(t, err)
+}
+
+// Without an index change DynamoDB Local reads no attribute definition of an UpdateTable, so none
+// is checked and none is kept.
+func TestUpdateTableIgnoresAttributeDefinitionsWithoutIndexChange(t *testing.T) {
+	table := definitionTable(t)
+
+	_, err := table.UpdateTable("described", &types.UpdateTableInput{
+		DeletionProtectionEnabled: new(true),
+		AttributeDefinitions:      []*types.AttributeDefinition{{AttributeType: new("S")}, attrDef("gk", "N"), attrDef("q", "S")},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, table.AttributesDef, "q")
+	require.Equal(t, "S", table.AttributesDef["gk"])
+
+	// so a later index on q has to define it again
+	_, err = table.UpdateTable("described", &types.UpdateTableInput{
+		AttributeDefinitions:        []*types.AttributeDefinition{attrDef("pk", "S")},
+		GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("q", "HASH")), gsiAllProjection())},
+	})
+	requireValidation(t, err, "ValidationException", "Attribute q is not defined in AttributeDefinitions")
+}
+
+// DynamoDB Local lists the definitions of an UpdateTable that changed an index, used or not, and
+// keeps the order of the CreateTable request until then.
+func TestUpdateTableDescribesDeclaredAttributes(t *testing.T) {
+	describe := func(table *Table) []string {
+		names := []string{}
+		for _, d := range table.Description("described").AttributeDefinitions {
+			names = append(names, *d.AttributeName)
+		}
+
+		return names
+	}
+
+	table := definitionTable(t)
+	require.Equal(t, []string{"pk", "gk"}, describe(table))
+
+	desc, err := updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("q", "S"), attrDef("extra", "S")},
+		[]*types.GlobalSecondaryIndexUpdate{gsiCreate(new("fresh"), schema(keyEl("q", "HASH")), gsiAllProjection())})
+	require.NoError(t, err)
+	require.Len(t, desc.AttributeDefinitions, 4)
+	require.Equal(t, []string{"extra", "gk", "pk", "q"}, describe(table))
+
+	// the next request that changes an index declares its own
+	_, err = updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("other", "S")},
+		[]*types.GlobalSecondaryIndexUpdate{gsiDelete(new("fresh"))})
+	require.NoError(t, err)
+	require.Equal(t, []string{"gk", "other", "pk"}, describe(table))
+}
+
+func TestUpdateTableIndexCapacityComesBeforeTheNameAndTheTableSettings(t *testing.T) {
+	table := newDescribedTable(t, "PROVISIONED", throughput(5, 5))
+	attrs := []*types.AttributeDefinition{attrDef("gk", "N")}
+
+	create := gsiCreate(new("ab"), gsiHashKey(), gsiAllProjection())
+	create.Create.ProvisionedThroughput = throughput(0, 5)
+
+	_, err := table.UpdateTable("described", &types.UpdateTableInput{
+		ProvisionedThroughput: throughput(0, 5), AttributeDefinitions: attrs, GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{create},
+	})
+	requireValidation(t, err, "ValidationException", types.WithDetail(msgGSIThroughput, "index", "ab", "table", "described"))
+
+	// the table settings come after the index
+	create.Create.ProvisionedThroughput = throughput(5, 5)
+	create.Create.Projection = nil
+
+	_, err = table.UpdateTable("described", &types.UpdateTableInput{
+		ProvisionedThroughput: throughput(0, 5), AttributeDefinitions: attrs, GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{create},
+	})
+	requireValidation(t, err, "ValidationException", msgInvalidIndexName)
+}
+
+// Filling a created index can only fail on an error no key gives an index, which makes the request
+// put back what it applied.
+func TestBackfillFailurePutsBackTheSettings(t *testing.T) {
+	table := newBackfillTable(t, &types.Item{S: new("a")}, nil)
+	table.AttributesDef["gk"] = "S"
+
+	broken, err := table.buildGSI(table.AttributesDef, &types.GlobalSecondaryIndex{
+		IndexName: new(backfillIndex), KeySchema: gsiHashKey(), Projection: gsiAllProjection(),
+	}, nil, true)
+	require.NoError(t, err)
+
+	// a primary schema is not sparse: the missing gk of the second item is an error
+	broken.keySchema.Secondary = false
+
+	require.ErrorIs(t, table.backfillCreatedIndexes(map[string]*index{backfillIndex: broken}), errMissingField)
+
+	settings := table.settings()
+	table.applySettings(&types.UpdateTableInput{DeletionProtectionEnabled: new(true), BillingMode: new("PROVISIONED"), ProvisionedThroughput: throughput(2, 2)})
+	require.True(t, table.deletionProtected)
+
+	table.restoreSettings(settings)
+	require.False(t, table.deletionProtected)
+	require.Equal(t, "PAY_PER_REQUEST", *table.BillingMode)
+	require.Nil(t, table.ProvisionedThroughput)
+}

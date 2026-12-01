@@ -188,7 +188,7 @@ func TestCreateTableUnusedAttributeOrder(t *testing.T) {
 	r.gsis = []*types.GlobalSecondaryIndex{gsiOn("one", hashKeySchema("missing")[0])}
 	err := r.run()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "Global Secondary Index Hash Key not specified")
+	require.Contains(t, err.Error(), "Attribute missing is not defined in AttributeDefinitions")
 
 	r.gsis = []*types.GlobalSecondaryIndex{{IndexName: new("one"), KeySchema: hashKeySchema("pk")}}
 	requireValidation(t, r.run(), "ValidationException", types.WithDetail(msgNoProjection, "index", "one"))

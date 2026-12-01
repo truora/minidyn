@@ -26,6 +26,26 @@ func newDescribedTable(t *testing.T, billingMode string, throughput *types.Provi
 	return table
 }
 
+// newDescribedRangeTable is newDescribedTable with a sort key "sk", the table a local index needs.
+func newDescribedRangeTable(t *testing.T, billingMode string, throughput *types.ProvisionedThroughput) *Table {
+	t.Helper()
+
+	table := NewTable("described")
+	require.NoError(t, table.SetAttributeDefinition([]*types.AttributeDefinition{
+		{AttributeName: new("pk"), AttributeType: new("S")},
+		{AttributeName: new("sk"), AttributeType: new("S")},
+		{AttributeName: new("gk"), AttributeType: new("N")},
+	}))
+	table.BillingMode = new(billingMode)
+
+	require.NoError(t, table.CreatePrimaryIndex(&types.CreateTableInput{
+		KeySchema:             []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "HASH"}, {AttributeName: "sk", KeyType: "RANGE"}},
+		ProvisionedThroughput: throughput,
+	}))
+
+	return table
+}
+
 func gsiUpdateCreate(name, attr string) *types.GlobalSecondaryIndexUpdate {
 	return &types.GlobalSecondaryIndexUpdate{
 		Create: &types.CreateGlobalSecondaryIndexAction{

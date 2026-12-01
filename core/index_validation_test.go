@@ -224,7 +224,7 @@ func TestAddLocalIndexesRejectsMalformedIndexes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			table := newDescribedTable(t, "PAY_PER_REQUEST", nil)
+			table := newDescribedRangeTable(t, "PAY_PER_REQUEST", nil)
 
 			err := table.AddLocalIndexes([]*types.LocalSecondaryIndex{tt.lsi})
 			requireValidation(t, err, "ValidationException", tt.message)
@@ -261,14 +261,14 @@ func TestAddIndexesChecksLocalIndexesBeforeGlobalOnes(t *testing.T) {
 			[]*types.LocalSecondaryIndex{{IndexName: new("by-lsi"), Projection: gsiAllProjection(), KeySchema: []*types.KeySchemaElement{
 				{AttributeName: "pk", KeyType: "HASH"}, {AttributeName: "undefined", KeyType: "RANGE"},
 			}}},
-			"Local Secondary Index Range Key not specified in Attribute Definitions.  Type unknown.",
+			msgLSIRangeUndefined,
 		},
 		{"SecondGSIName", []*types.GlobalSecondaryIndex{{IndexName: new("ok"), KeySchema: gsiHashKey(), Projection: gsiAllProjection()}, nameless}, nil, msgInvalidIndexName},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			table := newDescribedTable(t, "PAY_PER_REQUEST", nil)
+			table := newDescribedRangeTable(t, "PAY_PER_REQUEST", nil)
 
 			requireValidation(t, table.AddIndexes(tt.gsis, tt.lsis), "ValidationException", tt.message)
 			require.Empty(t, table.Indexes)

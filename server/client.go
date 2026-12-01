@@ -210,6 +210,19 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	}
 
 	table := core.NewTable(tableName)
+
+	primary := &types.CreateTableInput{
+		KeySchema:                 mapKeySchema(input.KeySchema),
+		ProvisionedThroughput:     mapProvisionedThroughput(input.ProvisionedThroughput),
+		DeletionProtectionEnabled: input.DeletionProtectionEnabled,
+		OnDemandThroughput:        mapOnDemandThroughput(input.OnDemandThroughput),
+	}
+
+	// DynamoDB reads the shape of the key schema before the attribute definitions
+	if err := table.ValidateCreateKeySchema(primary.KeySchema); err != nil {
+		return nil, mapKnownError(err)
+	}
+
 	if err := table.SetCreateAttributeDefinitions(mapAttributeDefinitions(input.AttributeDefinitions)); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -219,13 +232,6 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	table.UseNativeInterpreter = c.useNativeInterpreter
 	table.LangInterpreter = c.langInterpreter
 	table.IndexActivationDelay = c.indexActivationDelay
-
-	primary := &types.CreateTableInput{
-		KeySchema:                 mapKeySchema(input.KeySchema),
-		ProvisionedThroughput:     mapProvisionedThroughput(input.ProvisionedThroughput),
-		DeletionProtectionEnabled: input.DeletionProtectionEnabled,
-		OnDemandThroughput:        mapOnDemandThroughput(input.OnDemandThroughput),
-	}
 
 	if err := table.CreatePrimaryIndex(primary); err != nil {
 		return nil, mapKnownError(err)

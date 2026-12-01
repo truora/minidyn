@@ -337,28 +337,43 @@ ADRs for the layers:
   `e2e/parity_validation_order_test.go` against DynamoDB Local. For example,
   `PutItem`, `UpdateItem` and `DeleteItem` report key problems before
   placeholder problems.
-- **Table and index definitions** (#200) follow Local's order too:
+- **Table and index definitions** (#200, #212) follow Local's order too:
   - `UpdateTable` (#199) first checks that there is something to update, then
     the billing mode enum, then the GSI updates (null action, name, one update
-    per index, the online-index limit, exists or missing, projection, key
-    schema, the capacity of an index update), then the capacity of the table
-    (at least 1, different from the current one, present when going back to
-    provisioned), then the on-demand limits (`OnDemandThroughput`), then the
-    attribute definitions, then builds the created index. A problem with an index change is reported ahead of one with the
-    table settings, as Local does;
-  - `CreateTable` (#272) reads the `AttributeDefinitions` in order (each
-    entry's name, whether a name repeats, then its type:
-    `Table.SetCreateAttributeDefinitions`), then the key schema and its
-    attributes (`Table.CreatePrimaryIndex`), then the indexes
-    (`Table.AddIndexes`, which checks each LSI completely (name, shape, key
-    attributes) before any GSI), then, in `Table.ValidateCreate`, that every
-    definition is a key of the table or of an index, then the capacity and the
-    on-demand limits of the table. Local words an unused definition as a
-    mismatch of counts that names no attribute; minidyn adds the unused names,
-    sorted, as detail. `UpdateTable` takes a definition no index uses, and a
-    name that repeats, as Local does (`Table.SetAttributeDefinition`). Local
-    reports the shape of the key schema (no hash key, an empty schema) before
-    the definitions; minidyn reports it after them.
+    per index, the online-index limit, exists or missing, the capacity of an
+    index update). Then, when the request changes an index, the attribute
+    definitions (each entry, then that no attribute the table has changes type,
+    then, for a create, that there is at least one: Local ignores the
+    definitions of a request that changes no index, with no check, and keeps
+    none, so a later create defines its attributes again). Then each index to
+    create: its capacity, name (3 to 255 letters, digits, `_`, `-`, `.`),
+    projection, key schema shape and key attributes. Last, the settings of the
+    table (capacity, then the on-demand limits). A problem with an index change
+    is reported ahead of one with the table settings, as Local does;
+  - `CreateTable` (#272, #212) reads the shape of the key schema first
+    (`Table.ValidateCreateKeySchema`: empty, more than two elements, each
+    element's type then name, a name that repeats, no hash key, two hash keys,
+    the hash key not first), then the `AttributeDefinitions` (none at all, then
+    each entry's name, whether a name repeats, then its type:
+    `Table.SetCreateAttributeDefinitions`), then the key attributes of the table
+    (`Table.CreatePrimaryIndex`), then the indexes (`Table.AddIndexes`). A local
+    index on a table with no sort key comes first. Then each LSI in order
+    completely: its name (3 to 255 letters, digits, `_`, `-`, `.`), whether the
+    name came before, projection, key schema shape, a range key, the table's
+    hash key, the definition of its range key. Then an empty list of GSIs, an
+    error as Local has it (an empty LSI list is fine), then each GSI: its
+    capacity first, then the same name checks (also against the LSIs),
+    projection, key schema shape, then that each key attribute is defined.
+    Then, in `Table.ValidateCreate`, that every definition is a key of the
+    table or of an index, then the capacity and the on-demand limits of the
+    table. Local words an unused definition as a mismatch of counts that names
+    no attribute; minidyn adds the unused names, sorted, as detail. A GSI takes
+    up to four attributes in each part of its key in Local; minidyn keeps the
+    shape rules that do not count them;
+  - `DescribeTable` lists the attribute definitions of a new table in the order
+    of the request. After an `UpdateTable` that changes an index Local lists
+    them in the order of its own hash map and keeps the ones the request
+    declared even if no key uses them; minidyn lists those, sorted by name.
 - **Gap (#243):** the front ends of the write operations run their own
   pre-check of unused names and values before `core`, where Local reports a
   missing table and the checks of `core` first. #243 moves that pre-check into
@@ -551,10 +566,11 @@ ADRs for the layers:
   leaves the table and its indexes untouched. `Update` restores the item it
   changed in place when evaluation or index validation fails (#163).
 - **On `main`, table definitions:**
-  - `Table.UpdateTable` validates every GSI change and the table settings
-    (billing mode, capacity, on-demand limits, deletion protection) and builds
-    any created index before it changes anything, and restores the attribute
-    definitions and the settings if the build fails.
+  - `Table.UpdateTable` validates every GSI change, the attribute definitions
+    and the table settings (billing mode, capacity, on-demand limits, deletion
+    protection) and builds any created index before it changes anything, and
+    restores the attribute definitions and the settings if filling a created
+    index fails.
   - `CreateTable` registers the table only after `Table.AddIndexes` has built
     every index and `Table.ValidateCreate` has succeeded, so a rejected request
     leaves no table behind.

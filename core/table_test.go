@@ -98,27 +98,38 @@ func TestAddLocalIndexes(t *testing.T) {
 	localIndexes := createLocalSecondaryIndex()
 	newTable := NewTable(tableName)
 
+	// a table with no sort key takes no local index
 	err := newTable.AddLocalIndexes(localIndexes)
-	c.Contains(err.Error(), " No defined key schema.")
-
-	localIndexes[0].KeySchema = []*types.KeySchemaElement{
-		{
-			AttributeName: "id",
-			KeyType:       "HASH",
-		},
-	}
-
-	err = newTable.AddLocalIndexes(localIndexes)
-	c.Contains(err.Error(), "Local Secondary Index Hash Key not specified in Attribute Definitions.")
+	c.Contains(err.Error(), "Local Secondary indices are not allowed on hash tables, only hash and range tables")
 
 	newTable, err = createPokemonTable()
 	c.NoError(err)
 
 	err = newTable.AddLocalIndexes(localIndexes)
+	c.Contains(err.Error(), " No defined key schema.")
+
+	localIndexes[0].KeySchema = []*types.KeySchemaElement{{AttributeName: "id", KeyType: "HASH"}}
+
+	err = newTable.AddLocalIndexes(localIndexes)
+	c.Contains(err.Error(), "Local secondary indices must have a range key")
+
+	localIndexes[0].KeySchema = []*types.KeySchemaElement{{AttributeName: "name", KeyType: "HASH"}, {AttributeName: "id", KeyType: "RANGE"}}
+
+	err = newTable.AddLocalIndexes(localIndexes)
+	c.Contains(err.Error(), "Local Secondary indices must have the same hash key as the main table")
+
+	localIndexes[0].KeySchema = []*types.KeySchemaElement{{AttributeName: "id", KeyType: "HASH"}, {AttributeName: "missing", KeyType: "RANGE"}}
+
+	err = newTable.AddLocalIndexes(localIndexes)
+	c.Contains(err.Error(), "Local Secondary Index range key not specified in Attribute Definitions.Type unknown.")
+
+	localIndexes[0].KeySchema = []*types.KeySchemaElement{{AttributeName: "id", KeyType: "HASH"}, {AttributeName: "name", KeyType: "RANGE"}}
+
+	err = newTable.AddLocalIndexes(localIndexes)
 	c.NoError(err)
 
-	err = newTable.AddLocalIndexes([]*types.LocalSecondaryIndex{})
-	c.Contains(err.Error(), "ValidationException: LSI list is empty/invalid")
+	// DynamoDB Local takes an empty list of local indexes
+	c.NoError(newTable.AddLocalIndexes([]*types.LocalSecondaryIndex{}))
 }
 
 func TestIndexKind(t *testing.T) {
@@ -130,6 +141,7 @@ func TestIndexKind(t *testing.T) {
 	localIndexes := createLocalSecondaryIndex()
 	localIndexes[0].KeySchema = []*types.KeySchemaElement{
 		{AttributeName: "id", KeyType: "HASH"},
+		{AttributeName: "name", KeyType: "RANGE"},
 	}
 	c.NoError(newTable.AddLocalIndexes(localIndexes))
 
@@ -147,10 +159,8 @@ func TestTableIndexesDescription(t *testing.T) {
 
 	localIndexes := createLocalSecondaryIndex()
 	localIndexes[0].KeySchema = []*types.KeySchemaElement{
-		{
-			AttributeName: "id",
-			KeyType:       "HASH",
-		},
+		{AttributeName: "id", KeyType: "HASH"},
+		{AttributeName: "name", KeyType: "RANGE"},
 	}
 	c.NoError(newTable.AddLocalIndexes(localIndexes))
 
@@ -171,7 +181,7 @@ func TestApplyIndexChange(t *testing.T) {
 
 	newTable.BillingMode = new("PAY_PER_REQUEST")
 	err = newTable.ApplyIndexChange(create)
-	c.Contains(err.Error(), "Global Secondary Index Hash Key not specified in Attribute Definitions.")
+	c.Contains(err.Error(), "Attribute id is not defined in AttributeDefinitions")
 
 	newTable, err = createPokemonTable()
 	c.NoError(err)
@@ -203,6 +213,11 @@ func TestCreatePrimaryIndex(t *testing.T) {
 	createTableInput := &types.CreateTableInput{}
 
 	err := newTable.CreatePrimaryIndex(createTableInput)
+	c.Contains(err.Error(), "No defined key schema.")
+
+	createTableInput.KeySchema = []*types.KeySchemaElement{{AttributeName: "id", KeyType: "RANGE"}}
+
+	err = newTable.CreatePrimaryIndex(createTableInput)
 	c.Contains(err.Error(), "No Hash Key specified in schema.")
 
 	createTableInput.KeySchema = []*types.KeySchemaElement{
@@ -322,6 +337,7 @@ func TestValidateKeyAttributeScalarTypesLSI(t *testing.T) {
 	tbl := NewTable(tableName)
 	tbl.BillingMode = new("PAY_PER_REQUEST")
 	tbl.AttributesDef = map[string]string{"pk": "S", "sk": "S", "lsi_r": "BOOL"}
+	tbl.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
 	idxName := "lsi-bad"
 	err := tbl.AddLocalIndexes([]*types.LocalSecondaryIndex{{
 		IndexName: &idxName,
@@ -384,7 +400,7 @@ func TestCreateTableIndexes(t *testing.T) {
 	}
 
 	err = newTable.AddGlobalIndexes(globalSecondaryIndexes)
-	c.Contains(err.Error(), "Global Secondary Index Range Key not specified in Attribute Definitions")
+	c.Contains(err.Error(), "Attribute no_defined is not defined in AttributeDefinitions")
 
 	globalSecondaryIndexes[0].KeySchema[1].AttributeName = "partition"
 

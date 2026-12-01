@@ -74,6 +74,7 @@ func TestUpdateTableRejectsMalformedGSIUpdates(t *testing.T) {
 
 			_, err := client.UpdateTable(context.Background(), &dynamodb.UpdateTableInput{
 				TableName: aws.String("tbl"), GlobalSecondaryIndexUpdates: tt.update,
+				AttributeDefinitions: []dynamodbtypes.AttributeDefinition{{AttributeName: aws.String("pk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS}},
 			})
 			requireAPIError(t, err, tt.code, tt.message)
 
@@ -86,6 +87,10 @@ func TestUpdateTableRejectsMalformedGSIUpdates(t *testing.T) {
 
 func TestCreateTableRejectsMalformedIndexes(t *testing.T) {
 	keys := []dynamodbtypes.KeySchemaElement{{AttributeName: aws.String("pk"), KeyType: dynamodbtypes.KeyTypeHash}}
+	// a local index has the hash key of the table and a sort key
+	lsiKeys := []dynamodbtypes.KeySchemaElement{
+		{AttributeName: aws.String("pk"), KeyType: dynamodbtypes.KeyTypeHash}, {AttributeName: aws.String("sk"), KeyType: dynamodbtypes.KeyTypeRange},
+	}
 	all := &dynamodbtypes.Projection{ProjectionType: dynamodbtypes.ProjectionTypeAll}
 	invalidName := "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
 
@@ -103,7 +108,7 @@ func TestCreateTableRejectsMalformedIndexes(t *testing.T) {
 			"No defined key schema.  A key schema containing at least a hash key must be defined for all tables | index: by-pk",
 		},
 		{"GSIWithoutProjection", []dynamodbtypes.GlobalSecondaryIndex{{IndexName: aws.String("by-pk"), KeySchema: keys}}, nil, "Indexes must have a projection specified | index: by-pk"},
-		{"LSIWithoutName", nil, []dynamodbtypes.LocalSecondaryIndex{{KeySchema: keys, Projection: all}}, invalidName},
+		{"LSIWithoutName", nil, []dynamodbtypes.LocalSecondaryIndex{{KeySchema: lsiKeys, Projection: all}}, invalidName},
 		{
 			"LSIWithoutKeySchema", nil,
 			[]dynamodbtypes.LocalSecondaryIndex{{IndexName: aws.String("by-pk"), Projection: all}},
@@ -113,7 +118,7 @@ func TestCreateTableRejectsMalformedIndexes(t *testing.T) {
 		{
 			"LSIWithoutNameBeforeGSIWithoutKeySchema",
 			[]dynamodbtypes.GlobalSecondaryIndex{{IndexName: aws.String("by-pk"), Projection: all}},
-			[]dynamodbtypes.LocalSecondaryIndex{{KeySchema: keys, Projection: all}},
+			[]dynamodbtypes.LocalSecondaryIndex{{KeySchema: lsiKeys, Projection: all}},
 			invalidName,
 		},
 		{
@@ -125,7 +130,7 @@ func TestCreateTableRejectsMalformedIndexes(t *testing.T) {
 		{
 			"LSIWithoutProjectionBeforeGSIWithoutKeySchema",
 			[]dynamodbtypes.GlobalSecondaryIndex{{IndexName: aws.String("by-gsi"), Projection: all}},
-			[]dynamodbtypes.LocalSecondaryIndex{{IndexName: aws.String("by-lsi"), KeySchema: keys}},
+			[]dynamodbtypes.LocalSecondaryIndex{{IndexName: aws.String("by-lsi"), KeySchema: lsiKeys}},
 			"Indexes must have a projection specified | index: by-lsi",
 		},
 	}
@@ -135,10 +140,13 @@ func TestCreateTableRejectsMalformedIndexes(t *testing.T) {
 			client := NewClient()
 
 			_, err := client.CreateTable(context.Background(), &dynamodb.CreateTableInput{
-				TableName:              aws.String("tbl"),
-				BillingMode:            dynamodbtypes.BillingModePayPerRequest,
-				KeySchema:              keys,
-				AttributeDefinitions:   []dynamodbtypes.AttributeDefinition{{AttributeName: aws.String("pk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS}},
+				TableName:   aws.String("tbl"),
+				BillingMode: dynamodbtypes.BillingModePayPerRequest,
+				KeySchema:   lsiKeys,
+				AttributeDefinitions: []dynamodbtypes.AttributeDefinition{
+					{AttributeName: aws.String("pk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+					{AttributeName: aws.String("sk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+				},
 				GlobalSecondaryIndexes: tt.gsis,
 				LocalSecondaryIndexes:  tt.lsis,
 			})
@@ -148,4 +156,72 @@ func TestCreateTableRejectsMalformedIndexes(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// The shape of the key schema is read before the attribute definitions, and a list of global
+// indexes with no entry is an error that DynamoDB Local reports once the local indexes are read.
+func TestCreateTableReadsTheDefinitionInDynamoDBLocalOrder(t *testing.T) {
+	sUnused := []dynamodbtypes.AttributeDefinition{{AttributeType: dynamodbtypes.ScalarAttributeTypeS}}
+	id := []dynamodbtypes.AttributeDefinition{{AttributeName: aws.String("id"), AttributeType: dynamodbtypes.ScalarAttributeTypeS}}
+	sameName := []dynamodbtypes.KeySchemaElement{
+		{AttributeName: aws.String("id"), KeyType: dynamodbtypes.KeyTypeHash}, {AttributeName: aws.String("id"), KeyType: dynamodbtypes.KeyTypeRange},
+	}
+	hash := []dynamodbtypes.KeySchemaElement{{AttributeName: aws.String("id"), KeyType: dynamodbtypes.KeyTypeHash}}
+
+	tests := []struct {
+		name    string
+		in      dynamodb.CreateTableInput
+		message string
+	}{
+		{"KeySchemaBeforeAttributes", dynamodb.CreateTableInput{KeySchema: sameName, AttributeDefinitions: sUnused}, "Two keys can not have the same name | table: tbl"},
+		{"NoAttributes", dynamodb.CreateTableInput{KeySchema: hash}, "No Attribute Schema Defined | table: tbl"},
+		{"EmptyGSIList", dynamodb.CreateTableInput{KeySchema: hash, AttributeDefinitions: id, GlobalSecondaryIndexes: []dynamodbtypes.GlobalSecondaryIndex{}}, "GSI list is empty/invalid | table: tbl"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.in.TableName = aws.String("tbl")
+			tt.in.BillingMode = dynamodbtypes.BillingModePayPerRequest
+
+			_, err := NewClient().CreateTable(context.Background(), &tt.in)
+			requireAPIError(t, err, "ValidationException", tt.message)
+		})
+	}
+
+	// an empty list of local indexes is accepted
+	_, err := NewClient().CreateTable(context.Background(), &dynamodb.CreateTableInput{
+		TableName: aws.String("tbl"), BillingMode: dynamodbtypes.BillingModePayPerRequest, KeySchema: hash, AttributeDefinitions: id,
+		LocalSecondaryIndexes: []dynamodbtypes.LocalSecondaryIndex{},
+	})
+	require.NoError(t, err)
+}
+
+// A create needs attribute definitions in its own request, and a rejected request defines nothing.
+func TestUpdateTableCreateNeedsAttributeDefinitions(t *testing.T) {
+	client := NewClient()
+	createDescribedTable(t, client, "tbl", &dynamodb.CreateTableInput{BillingMode: dynamodbtypes.BillingModePayPerRequest})
+
+	create := []dynamodbtypes.GlobalSecondaryIndexUpdate{{Create: &dynamodbtypes.CreateGlobalSecondaryIndexAction{
+		IndexName:  aws.String("by-gk"),
+		KeySchema:  []dynamodbtypes.KeySchemaElement{{AttributeName: aws.String("gk"), KeyType: dynamodbtypes.KeyTypeHash}},
+		Projection: &dynamodbtypes.Projection{ProjectionType: dynamodbtypes.ProjectionTypeAll},
+	}}}
+	gkAttr := []dynamodbtypes.AttributeDefinition{{AttributeName: aws.String("gk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS}}
+	pkAttr := []dynamodbtypes.AttributeDefinition{{AttributeName: aws.String("pk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS}}
+	ctx := context.Background()
+
+	_, err := client.UpdateTable(ctx, &dynamodb.UpdateTableInput{TableName: aws.String("tbl"), GlobalSecondaryIndexUpdates: create})
+	requireAPIError(t, err, "ValidationException", "No Attribute Schema Defined | table: tbl")
+
+	// without an index change, the definitions of the request are ignored
+	_, err = client.UpdateTable(ctx, &dynamodb.UpdateTableInput{
+		TableName: aws.String("tbl"), AttributeDefinitions: gkAttr, DeletionProtectionEnabled: aws.Bool(true),
+	})
+	require.NoError(t, err)
+
+	_, err = client.UpdateTable(ctx, &dynamodb.UpdateTableInput{TableName: aws.String("tbl"), AttributeDefinitions: pkAttr, GlobalSecondaryIndexUpdates: create})
+	requireAPIError(t, err, "ValidationException", "Attribute gk is not defined in AttributeDefinitions")
+
+	_, err = client.UpdateTable(ctx, &dynamodb.UpdateTableInput{TableName: aws.String("tbl"), AttributeDefinitions: gkAttr, GlobalSecondaryIndexUpdates: create})
+	require.NoError(t, err)
 }

@@ -295,6 +295,18 @@ func UpdateTargetPaths(expression string, aliases map[string]string) [][]languag
 	return language.UpdateTargetPaths(pu.stmt, aliases)
 }
 
+// UpdateNestedRootAttributes returns the top-level attributes an update expression goes into with
+// a map lookup or a list index, in a target or an operand, once each, in order of first
+// appearance. An expression that does not parse reads none.
+func UpdateNestedRootAttributes(expression string, aliases map[string]string) []string {
+	pu := parseUpdate(expression)
+	if len(pu.errs) != 0 {
+		return nil
+	}
+
+	return language.UpdateNestedRootAttributes(pu.stmt, aliases)
+}
+
 // Update change the item with given expression and attributes
 func (li *Language) Update(input UpdateInput) error {
 	pu := parseUpdate(input.Expression)

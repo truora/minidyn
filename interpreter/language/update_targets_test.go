@@ -183,3 +183,34 @@ func TestUpdateTargetPaths(t *testing.T) {
 		require.Empty(t, UpdateTargetPaths(parseUpdateForTest(t, ""), nil))
 	})
 }
+
+func TestUpdateNestedRootAttributes(t *testing.T) {
+	tests := []struct {
+		name    string
+		expr    string
+		aliases map[string]string
+		want    []string
+	}{
+		{name: "target", expr: "SET a.b = :v", want: []string{"a"}},
+		{name: "list target", expr: "SET a[0] = :v", want: []string{"a"}},
+		{name: "operand", expr: "SET z = a.b", want: []string{"a"}},
+		{name: "function operand", expr: "SET z = if_not_exists(a.b, :v)", want: []string{"a"}},
+		{name: "arithmetic operand", expr: "SET z = a[1] + :v", want: []string{"a"}},
+		{name: "remove", expr: "REMOVE a.b", want: []string{"a"}},
+		{name: "add and delete", expr: "ADD a.b :v DELETE c.d :w", want: []string{"a", "c"}},
+		{name: "aliased", expr: "SET #k.x = :v", aliases: map[string]string{"#k": "real"}, want: []string{"real"}},
+		{name: "once each, in order", expr: "SET b.x = :v, a.y = :v, b.z = :v", want: []string{"b", "a"}},
+		{name: "whole attributes", expr: "SET a = :v, z = b REMOVE c"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, UpdateNestedRootAttributes(parseUpdateForTest(t, tt.expr), tt.aliases))
+		})
+	}
+
+	t.Run("no statement", func(t *testing.T) {
+		require.Empty(t, UpdateNestedRootAttributes(nil, nil))
+		require.Empty(t, UpdateNestedRootAttributes(parseUpdateForTest(t, ""), nil))
+	})
+}

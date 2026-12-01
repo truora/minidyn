@@ -601,3 +601,26 @@ func TestLanguageMatch_blankConditionIsSyntaxError(t *testing.T) {
 		t.Fatalf("Match error = %v", err)
 	}
 }
+
+func TestUpdateNestedRootAttributes(t *testing.T) {
+	t.Parallel()
+
+	aliases := map[string]string{"#n": "real"}
+
+	// Targets and operands, once each, in order of first appearance.
+	if diff := cmp.Diff([]string{"real", "b", "c"},
+		UpdateNestedRootAttributes("SET #n.x = :v, a = if_not_exists(b[0], :w) REMOVE c.d, real.y", aliases)); diff != "" {
+		t.Fatal(diff)
+	}
+
+	if got := UpdateNestedRootAttributes("SET a = :v, b = c + :w", aliases); got != nil {
+		t.Fatalf("got %v, want none", got)
+	}
+
+	// An expression that does not parse reads none: the syntax error is reported elsewhere.
+	for _, expr := range []string{"SET a.b = ", "", "SET"} {
+		if got := UpdateNestedRootAttributes(expr, aliases); got != nil {
+			t.Fatalf("%q: got %v, want none", expr, got)
+		}
+	}
+}

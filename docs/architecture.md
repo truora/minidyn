@@ -215,6 +215,20 @@ ADRs for the layers:
     name or value, which the front ends report last
     (`validateExpressionAttributes`);
   - function operand counts;
+  - a map lookup or list index on a key attribute of the table or of any index in
+    a write (#322): the ConditionExpression of a Put, Update or Delete (and the
+    Put, Update and Delete members of a `TransactWriteItems`, not its
+    `ConditionCheck`, which evaluates the condition), then a target of the
+    UpdateExpression on the table's own key (`Cannot update attribute pk. This
+    attribute is part of the key`, the `ValidationError` cancellation reason of a
+    transaction item), then the UpdateExpression's targets and operands on an
+    index key (`SET zz = pk.x` on a table key too). The text and the key named
+    are those of #316 (`Table.firstNestedKeyError`); in an update the first key
+    in key order wins wherever it sits, and a condition is checked before the
+    update. All of it comes after the placeholders, syntax and operand counts
+    above. DynamoDB checks the types of the operands of ADD, DELETE, `+` and
+    `list_append` before these paths; minidyn checks them while evaluating, so
+    it reports the path first (a divergence for requests with both problems);
   - the `ProjectionExpression` of a `GetItem` (its syntax, then undeclared
     `#names`), before the key (`Table.GetItem`); a `BatchGetItem` is the
     opposite: every key of a table, then the projection, once per table

@@ -189,8 +189,9 @@ func TestE2E_ItemSize_Put(t *testing.T) {
 		{"WayOver", isPut(ksItemOf(ekItem{"n": ksS(isLimit)}), nil)},
 		{"BinaryAtLimit", isPut(ksItemOf(ekItem{"n": ksB(isAtLimit)}), nil)},
 		{"BinaryOver", isPut(ksItemOf(ekItem{"n": ksB(isAtLimit + 1)}), nil)},
-		{"ThreeByteRunesAtLimit", isPut(ksItemOf(ekItem{"n": ekS(strings.Repeat("€", 136529) + "aa")}), nil)},
-		{"ThreeByteRunesOver", isPut(ksItemOf(ekItem{"n": ekS(strings.Repeat("€", 136529) + "aaa")}), nil)},
+		// the base of the S table is 7 bytes, so 136531 runes of 3 bytes make exactly isLimit
+		{"ThreeByteRunesAtLimit", isPut(ksItemOf(ekItem{"n": ekS(strings.Repeat("€", 136531))}), nil)},
+		{"ThreeByteRunesOver", isPut(ksItemOf(ekItem{"n": ekS(strings.Repeat("€", 136531) + "a")}), nil)},
 		{"TwoAttributesAtLimit", isPut(ksItemOf(ekItem{"n": ksS(isAtLimit - 3), "m": ekS("ab")}), nil)},
 		{"TwoAttributesOver", isPut(ksItemOf(ekItem{"n": ksS(isAtLimit - 3), "m": ekS("abc")}), nil)},
 		{"NameCounts", isPut(ksItemOf(ekItem{"n": ksS(isAtLimit), "m": ekS("")}), nil)},
@@ -278,6 +279,12 @@ func TestE2E_ItemSize_Update(t *testing.T) {
 		{"GrowOverUndeclaredUpdateName", isSeq(isGrown, isUpdate(k2, "SET m = :v, #a = :v", ekItem{":v": ksS(isGrowRoom + 1)}, nil))},
 		{"GrowOverUnusedName", grow(isGrowRoom+1, func(in *dynamodb.UpdateItemInput) { in.ExpressionAttributeNames = map[string]string{"#a": "x"} })},
 		{"GrowOverUnusedValue", isSeq(isGrown, isUpdate(k2, "SET m = :v", ekItem{":v": ksS(isGrowRoom + 1), ":w": ekS("")}, nil))},
+		{"GrowOverSyntaxError", isSeq(isGrown, isUpdate(k2, "SET m = :v :v", ekItem{":v": ksS(isGrowRoom + 1)}, nil))},
+		{"SyntaxError", isUpdate(k2, "SET m = :v :v", ekItem{":v": ekS("x")}, nil)},
+
+		// A duplicate member of a set in an update value comes before the size in Local, but
+		// minidyn reports it in another position among the update checks (#284); it is not
+		// asserted here.
 	}
 
 	for _, tt := range tests {
@@ -447,6 +454,40 @@ func TestE2E_ItemSize_UpdateValuesDivergence(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, "TransactionCanceledException")
 				require.ErrorContains(t, err, "[ValidationError]")
+			}
+		})
+	}
+}
+
+// DynamoDB Local answers an InternalFailure (500) for an item with an attribute name of over 50000
+// bytes, whatever the size of the item: a limit of its JSON parser (Jackson's default maximum field
+// name length), not DynamoDB's documented one (#344). DynamoDB answers a ValidationException for an
+// item over 400 KB, and minidyn gives the size error, so they differ for a name of about 400 KB. See "Intentional divergences" in e2e/README.md.
+func TestE2E_ItemSize_LongAttributeNameDivergence(t *testing.T) {
+	const (
+		minidyn = "minidyn"
+		local   = "dynamodb-local"
+	)
+
+	for engine, endpoint := range map[string]func(*testing.T) string{
+		minidyn: setupMinidynEndpoint,
+		local:   setupDynamoDBLocalEndpoint,
+	} {
+		t.Run(engine, func(t *testing.T) {
+			client := newSDKClient(t, endpoint(t))
+			ctx := context.Background()
+
+			ekCreateTables(ctx, t, client)
+
+			// the name is 409601 bytes, so the item is over the limit
+			item := ksItemOf(ekItem{strings.Repeat("a", isLimit+1): ekS("")})
+			err := isPut(item, nil)(ctx, client)
+
+			if engine == local {
+				require.ErrorContains(t, err, "InternalFailure")
+			} else {
+				require.ErrorContains(t, err, "ValidationException")
+				require.ErrorContains(t, err, "Item size has exceeded the maximum allowed size")
 			}
 		})
 	}

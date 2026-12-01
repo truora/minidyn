@@ -6,10 +6,30 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-func TestAttrToAny_EmptyBinaryIsNotNull(t *testing.T) {
-	got := attrToAny(&types.Item{B: []byte{}})
-	if v, ok := got["B"]; !ok || v != "" {
-		t.Fatalf("attrToAny(empty B) = %v, want {B: \"\"}", got)
+func TestItemSize_EmptyBinaryIsNotNull(t *testing.T) {
+	// "b" (1) + empty B (0): a non-nil empty binary is a binary, not a NULL (1)
+	if got := ItemSize(map[string]*types.Item{"b": {B: []byte{}}}); got != 1 {
+		t.Fatalf("ItemSize(empty B) = %d, want 1", got)
+	}
+}
+
+// Sizing an item walks it: it must not copy a large value into a DynamoDB-JSON document (#320),
+// or every put of a 400 KB item would allocate the item again.
+func TestItemSize_DoesNotAllocate(t *testing.T) {
+	big := string(make([]byte, 400*1024))
+	item := map[string]*types.Item{
+		"s":    {S: &big},
+		"b":    {B: make([]byte, 400*1024)},
+		"bool": {BOOL: new(true)},
+		"null": {NULL: new(true)},
+		"ss":   {SS: []*string{&big}},
+		"bs":   {BS: [][]byte{make([]byte, 1024)}},
+		"l":    {L: []*types.Item{{S: &big}, {B: []byte{1}}}},
+		"m":    {M: map[string]*types.Item{"k": {S: &big}}},
+	}
+
+	if allocs := testing.AllocsPerRun(20, func() { _ = ItemSize(item) }); allocs > 0 {
+		t.Fatalf("ItemSize allocates %v times, want 0", allocs)
 	}
 }
 

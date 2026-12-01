@@ -1542,7 +1542,7 @@ func (c *Client) runTransactPut(i, n int, put *Put) error {
 		return mapKnownError(tErr)
 	}
 
-	if _, opErr := table.Put(&types.PutItemInput{
+	if _, opErr := table.PutInTransaction(&types.PutItemInput{
 		TableName:                           put.TableName,
 		ConditionExpression:                 put.ConditionExpression,
 		ExpressionAttributeNames:            put.ExpressionAttributeNames,

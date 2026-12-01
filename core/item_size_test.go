@@ -355,3 +355,18 @@ func TestValidateWriteValuesItemSize(t *testing.T) {
 	err := ValidateWriteValues([]WriteValues{over})
 	require.Empty(t, CancellationCodeOf(err), "it is an error of the whole request")
 }
+
+// A put of a TransactWriteItems has been sized by ValidateWriteValues, so PutInTransaction does not
+// size the item a second time; Put does.
+func TestPutInTransactionDoesNotSizeTheItemAgain(t *testing.T) {
+	over := bigItem(maxItemBytes+1, nil)
+
+	_, err := ikTable(t).Put(&types.PutItemInput{Item: over})
+	require.ErrorContains(t, err, putItemSizeMsg)
+
+	table := ikTable(t)
+
+	_, err = table.PutInTransaction(&types.PutItemInput{Item: over})
+	require.NoError(t, err)
+	require.Len(t, table.Data, 1)
+}

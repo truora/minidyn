@@ -3229,7 +3229,18 @@ func (t *Table) checkedIndexKeysOf(item map[string]*types.Item) (map[string]stri
 
 // Put puts an item into the table. It returns the item it replaced when
 // ReturnValues is ALL_OLD, and nil otherwise (or when there was none).
-func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) { //nolint:gocognit // conditional write, key resolution, GSI updates
+func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) {
+	return t.put(input, true)
+}
+
+// PutInTransaction is Put for the Put of a TransactWriteItems, whose item ValidateWriteValues has
+// already sized: it does not size it again (#320). Do not call it for a request that has not run
+// ValidateWriteValues.
+func (t *Table) PutInTransaction(input *types.PutItemInput) (map[string]*types.Item, error) {
+	return t.put(input, false)
+}
+
+func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types.Item, error) { //nolint:gocognit // conditional write, key resolution, GSI updates
 	if err := ValidateNoneOrAllOldReturnValues(input.ReturnValues); err != nil {
 		return nil, err
 	}
@@ -3241,8 +3252,10 @@ func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) {
 	}
 
 	// DynamoDB reports an item over 400 KB right after its numbers and sets (#320).
-	if err := validateItemSize(input.Item); err != nil {
-		return nil, err
+	if sizeItem {
+		if err := validateItemSize(input.Item); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {

@@ -1,6 +1,6 @@
 # Reject an item over 400 KB where DynamoDB Local does, and size an update once
 
-**Status:** Accepted
+**Status:** Proposed
 
 ## Context
 
@@ -32,7 +32,10 @@ whole request, as in Local. `Table.Update` sizes the item it would store
 (`validateUpdatedItemSize`) after the update ran and before the index keys of the
 result; `validationFailure` gives it the `ValidationError` cancellation code. The
 size is `docsize.ItemSize`, which `capacity.Size` now calls, so one function sizes
-items for the limit and for consumed capacity.
+items for the limit and for consumed capacity. It walks the `types.Item` itself (no
+DynamoDB-JSON copy, no base64), so sizing a 400 KB item allocates nothing. The
+Put of a `TransactWriteItems` is sized once, by `ValidateWriteValues`;
+`Table.PutInTransaction` does not size it again.
 
 The first check of Local's update is not reproduced: only the second, which is the
 property the issue asks for (the resulting item). The difference shows only when an
@@ -63,8 +66,11 @@ test that stored an item over 400 KB now fails, which is the point of the change
 The divergence above remains.
 
 **Neutral.** `calculate-size` now imports `types`. Local fails with a 500 on an
-attribute name of about 400 KB and answers a duplicate-key transaction with the size
-reason first when the update grows an item; minidyn does neither.
+attribute name of over 50000 bytes (a limit of its JSON parser, not DynamoDB's,
+#344; an intentional divergence, asserted by
+`TestE2E_ItemSize_LongAttributeNameDivergence`) and answers a duplicate-key
+transaction with the size reason first when the update grows an item; minidyn
+does neither.
 
 ## References
 

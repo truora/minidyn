@@ -1,92 +1,103 @@
 package docsize
 
-import (
-	"encoding/base64"
-
-	"github.com/truora/minidyn/types"
-)
+import "github.com/truora/minidyn/types"
 
 // ItemSize returns the estimated DynamoDB byte size of an item in minidyn's internal form: the
 // sum over its attributes of the UTF-8 length of the name plus the size of the value. A nil or
-// empty item is 0. Like CalculateDocumentSize it counts what the developer guide's "Item sizes
-// and formats" lists, and DynamoDB Local's 400 KB limit is measured the same way (#320).
+// empty item is 0. It counts what the developer guide's "Item sizes and formats" lists, like
+// CalculateDocumentSize, but walks the item itself: no DynamoDB-JSON copy and no base64, so
+// sizing a 400 KB item costs no allocation (#320). Capacity billing and the 400 KB limit share it.
 func ItemSize(item map[string]*types.Item) int {
-	n, _ := CalculateDocumentSize(itemToDoc(item))
+	total := 0
 
-	return n
-}
-
-// itemToDoc converts minidyn's internal item form into the low-level DynamoDB-JSON
-// map[string]any that CalculateDocumentSize expects.
-func itemToDoc(item map[string]*types.Item) map[string]any {
-	doc := make(map[string]any, len(item))
 	for name, value := range item {
-		doc[name] = attrToAny(value)
+		total += len(name) + valueSize(value)
 	}
 
-	return doc
+	return total
 }
 
-// attrToAny renders a single types.Item as a one-key AttributeValue map. It branches on
-// the first populated field using the same precedence as the SDK/wire mappers.
-func attrToAny(it *types.Item) map[string]any {
+// valueSize sizes a single value. It branches on the first populated field, with the precedence
+// of the SDK and wire mappers; a nil or empty value is a NULL.
+func valueSize(it *types.Item) int { //nolint:gocyclo // one case per AttributeValue type
 	if it == nil {
-		return map[string]any{"NULL": true}
+		return calculateNull()
 	}
 
 	switch {
 	case it.B != nil:
-		return map[string]any{"B": base64.StdEncoding.EncodeToString(it.B)}
+		return len(it.B)
 	case it.BOOL != nil:
-		return map[string]any{"BOOL": *it.BOOL}
+		return calculateBoolean()
 	case len(it.BS) != 0:
-		return map[string]any{"BS": encodeBinarySet(it.BS)}
+		return binarySetSize(it.BS)
 	case it.N != nil:
-		return map[string]any{"N": *it.N}
+		return dynamoNumberSizeBytes(*it.N)
 	case len(it.NS) != 0:
-		return map[string]any{"NS": derefStrings(it.NS)}
+		return numberSetSize(it.NS)
 	case it.S != nil:
-		return map[string]any{"S": *it.S}
+		return len(*it.S)
 	case len(it.SS) != 0:
-		return map[string]any{"SS": derefStrings(it.SS)}
+		return stringSetSize(it.SS)
 	case it.L != nil:
-		return map[string]any{"L": listToAny(it.L)}
+		return listSize(it.L)
 	case it.M != nil:
-		return map[string]any{"M": itemToDoc(it.M)}
-	case it.NULL != nil:
-		return map[string]any{"NULL": *it.NULL}
+		return mapSize(it.M)
 	default:
-		return map[string]any{"NULL": true}
+		return calculateNull()
 	}
 }
 
-func listToAny(items []*types.Item) []any {
-	out := make([]any, len(items))
-	for i, el := range items {
-		out[i] = attrToAny(el)
+func binarySetSize(bs [][]byte) int {
+	total := 0
+	for _, b := range bs {
+		total += len(b)
 	}
 
-	return out
+	return total
 }
 
-func encodeBinarySet(bs [][]byte) []any {
-	out := make([]any, len(bs))
-	for i, b := range bs {
-		out[i] = base64.StdEncoding.EncodeToString(b)
-	}
+// numberSetSize counts a null member as an empty number, like the DynamoDB-JSON form did.
+func numberSetSize(ns []*string) int {
+	total := 0
 
-	return out
-}
-
-func derefStrings(ptrs []*string) []any {
-	out := make([]any, len(ptrs))
-	for i, p := range ptrs {
-		if p != nil {
-			out[i] = *p
+	for _, n := range ns {
+		if n != nil {
+			total += dynamoNumberSizeBytes(*n)
 		} else {
-			out[i] = ""
+			total += dynamoNumberSizeBytes("")
 		}
 	}
 
-	return out
+	return total
+}
+
+func stringSetSize(ss []*string) int {
+	total := 0
+
+	for _, s := range ss {
+		if s != nil {
+			total += len(*s)
+		}
+	}
+
+	return total
+}
+
+func listSize(l []*types.Item) int {
+	total := compositeItemOverhead
+	for _, el := range l {
+		total += valueSize(el) + nestedItemOverhead
+	}
+
+	return total
+}
+
+func mapSize(m map[string]*types.Item) int {
+	total := compositeItemOverhead
+	for name, value := range m {
+		total += len(name) + valueSize(value) + nestedItemOverhead
+	}
+
+	return total
 }

@@ -1478,7 +1478,7 @@ func (fd *Client) runTransactPut(i, n int, put *types.Put) error {
 		return mapKnownError(tErr)
 	}
 
-	if _, opErr := table.Put(mapDynamoToTypesTransactPut(put)); opErr != nil {
+	if _, opErr := table.PutInTransaction(mapDynamoToTypesTransactPut(put)); opErr != nil {
 		return newTransactionCancelledError(i, n, opErr)
 	}
 

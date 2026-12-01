@@ -188,6 +188,12 @@ ADRs for the layers:
     ahead of every other problem of the value (`types.nilBinaryMember`); the
     aws-v2 mapper gives a nil `[]byte` member as an empty one, as it goes over
     the wire;
+  - a syntax error in any expression (#188): found by `language.CheckSyntax`, which
+    reads Local's grammar before the parser runs, and worded for every operation as
+    `Invalid <X>Expression: Syntax error; token: "<token>", near: "<context>"`. It
+    comes before the undeclared names and the undefined values, and before the range
+    error, for every kind of expression. See
+    [`docs/adr/2026-11-29-check-the-syntax-of-an-expression-before-parsing-it.md`](adr/2026-11-29-check-the-syntax-of-an-expression-before-parsing-it.md);
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the

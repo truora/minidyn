@@ -2,34 +2,20 @@ package language
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
-
-func TestIdentifierExpression(t *testing.T) {
-	input := "foobar"
-	l := NewLexer(input)
-	p := NewParser(l)
-
-	p.ParseConditionalExpression()
-
-	errors := p.Errors()
-	if len(errors) == 0 {
-		t.Fatalf("condition expression with only an identifier must fail")
-	}
-
-	expect := "Syntax error; token: <EOF>, near: \"foobar\""
-	if errors[0] != expect {
-		t.Fatalf("expect error to be equal to %s got=%s", expect, errors[0])
-	}
-}
 
 func TestParsingPrefixExpressions(t *testing.T) {
 	prefixTests := []struct {
 		input    string
 		operator string
-		value    any
+		left     any
+		infix    string
+		right    any
 	}{
-		{"NOT :b", "NOT", ":b"},
+		{"NOT :b = #a", "NOT", ":b", "=", "#a"},
+		{"NOT :b <> #a", "NOT", ":b", "<>", "#a"},
 	}
 
 	for _, tt := range prefixTests {
@@ -48,7 +34,7 @@ func TestParsingPrefixExpressions(t *testing.T) {
 				tt.operator, exp.Operator)
 		}
 
-		if !testLiteralExpression(t, exp.Right, tt.value) {
+		if !testInfixExpression(t, exp.Right, tt.left, tt.infix, tt.right) {
 			return
 		}
 	}
@@ -65,8 +51,6 @@ func TestParsingInfixExpressions(t *testing.T) {
 		{"#a <> :a", "#a", "<>", ":a"},
 		{"#a > :a", "#a", ">", ":a"},
 		{"#a <= :a", "#a", "<=", ":a"},
-		{"#a AND :a", "#a", "AND", ":a"},
-		{"#a OR :a", "#a", "OR", ":a"},
 	}
 
 	for _, tt := range infixTests {
@@ -88,10 +72,10 @@ func TestParsingIndexExpressions(t *testing.T) {
 		left     any
 		indexVal any
 	}{
-		{"a[2]", "a", "2"},
-		{"#a[1]", "#a", "1"},
-		{"#a[1][2]", "(#a[1])", "2"},
-		{"a.f", "a", "f"},
+		{"a[2] = :v", "a", "2"},
+		{"#a[1] = :v", "#a", "1"},
+		{"#a[1][2] = :v", "(#a[1])", "2"},
+		{"a.f = :v", "a", "f"},
 	}
 
 	for _, tt := range indexTests {
@@ -100,9 +84,14 @@ func TestParsingIndexExpressions(t *testing.T) {
 		conditional := p.ParseConditionalExpression()
 		checkParserErrors(t, p)
 
-		opExp, ok := conditional.Expression.(*IndexExpression)
+		comparison, ok := conditional.Expression.(*InfixExpression)
 		if !ok {
-			t.Fatalf("exp is not IndexExpression. got=%T(%s)", conditional.Expression, conditional.Expression)
+			t.Fatalf("exp is not InfixExpression. got=%T(%s)", conditional.Expression, conditional.Expression)
+		}
+
+		opExp, ok := comparison.Left.(*IndexExpression)
+		if !ok {
+			t.Fatalf("left is not IndexExpression. got=%T(%s)", comparison.Left, comparison.Left)
 		}
 
 		testIndexExpression(t, opExp, tt.left, tt.indexVal)
@@ -168,28 +157,28 @@ func TestOperatorPrecedenceParsing(t *testing.T) {
 		expected string
 	}{
 		{
-			":a > :b = #a < #b",
-			"((:a > :b) = (#a < #b))",
+			"#a = :a AND #b = :b",
+			"((#a = :a) AND (#b = :b))",
 		},
 		{
-			":a < :b <> #a > #b",
-			"((:a < :b) <> (#a > #b))",
+			"#a = :a OR #b = :b",
+			"((#a = :a) OR (#b = :b))",
 		},
 		{
 			"NOT(:a = #a)",
 			"(NOT(:a = #a))",
 		},
 		{
-			"a OR b AND c",
-			"(a OR (b AND c))",
+			"a = :v OR b = :v AND c = :v",
+			"((a = :v) OR ((b = :v) AND (c = :v)))",
 		},
 		{
-			":a AND :x < :y",
-			"(:a AND (:x < :y))",
+			":a = :b AND :x < :y",
+			"((:a = :b) AND (:x < :y))",
 		},
 		{
-			"attribute_exists(:b) AND begins_with(:b, #s) OR #c",
-			"((attribute_exists(:b) AND begins_with(:b, #s)) OR #c)",
+			"attribute_exists(:b) AND begins_with(:b, #s) OR attribute_exists(#c)",
+			"((attribute_exists(:b) AND begins_with(:b, #s)) OR attribute_exists(#c))",
 		},
 		{
 			":a = size(:s)",
@@ -208,8 +197,8 @@ func TestOperatorPrecedenceParsing(t *testing.T) {
 			"((NOT(:a > size(:s))) OR (size(:c) = :a))",
 		},
 		{
-			"a[0][0]",
-			"((a[0])[0])",
+			"a[0][0] = :v",
+			"(((a[0])[0]) = :v)",
 		},
 		{
 			":a IN (:b, :c)",
@@ -337,13 +326,47 @@ func testIdentifier(t *testing.T, exp Expression, value string) bool {
 	return true
 }
 
+// checkParserErrors fails the test when the parser reports an error for a text that a test
+// presents as valid. It also holds the parser to the syntax check: a text the parser accepts in a
+// unit test has to pass CheckSyntax too (the reverse of TestParserAcceptsWhatSyntaxCheckAccepts),
+// so the parser's tests do not drift to texts DynamoDB rejects. The kind is an update when the
+// text starts with a clause keyword and a condition otherwise.
 func checkParserErrors(t *testing.T, p *Parser) {
+	t.Helper()
+
+	checkParserErrorsOfKind(t, p, conditionOrUpdateKind(p.l.input))
+}
+
+// checkProjectionParserErrors is checkParserErrors for a projection expression.
+func checkProjectionParserErrors(t *testing.T, p *Parser) {
+	t.Helper()
+
+	checkParserErrorsOfKind(t, p, ProjectionSyntax)
+}
+
+func conditionOrUpdateKind(input string) SyntaxKind {
+	// The first word ends at any white space: "SET\na = :v" is an update too.
+	words := strings.Fields(input)
+	if len(words) > 0 && updateClauses[strings.ToUpper(words[0])] {
+		return UpdateSyntax
+	}
+
+	return ConditionSyntax
+}
+
+func checkParserErrorsOfKind(t *testing.T, p *Parser, kind SyntaxKind) {
+	t.Helper()
+
 	if p.IsUnsupportedExpression() {
 		t.Errorf("parser error: %q", "unsupported feature")
 	}
 
 	errors := p.Errors()
 	if len(errors) == 0 {
+		if got := CheckSyntax(kind, p.l.input); got != "" {
+			t.Errorf("the parser accepts %q (kind %d), CheckSyntax reports %s", p.l.input, kind, got)
+		}
+
 		return
 	}
 
@@ -541,6 +564,9 @@ func TestParsingTwoUpdateActions(t *testing.T) {
 		{"SET ProductCategory = :c REMOVE ProductSize", 2},
 		{"SET ProductCategory = :c ADD ProductSize :one", 2},
 		{"SET ProductCategory = :c, ProductDesc = :text ADD ProductSize :one", 3},
+		// the first word ends at any white space
+		{"SET\na = :v", 1},
+		{"\tSET\ta = :v\nREMOVE b", 2},
 	}
 
 	for _, tt := range setTests {
@@ -658,37 +684,6 @@ func TestParsingRejectsNonLiteralListIndex(t *testing.T) {
 	}
 }
 
-// IndexSyntaxError is the list index syntax error only when it is the first error of the parse,
-// as DynamoDB reports one error: a generic error before it hides it.
-func TestParserIndexSyntaxError(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		input string
-		want  string
-	}{
-		{"l[:i] = :v", `token: ":i", near: "[:i]"`},
-		{"l[OR] = :v", `token: "OR", near: "[OR]"`},
-		{"l[007] = :v", `token: "0", near: "007"`},
-		{"l[-1] = :v", `token: "-", near: "[-1"`},
-		{"l[] = :v", `token: "]", near: "[] ="`},
-		{"l[]", `token: "]", near: "[]"`},
-		{"l[(] = :v", `token: "(", near: "[(]"`},
-		{"l[0] = :v", ""},
-		{"l[2147483648] = :v", ""},
-		{"= x AND l[:i] = :v", ""},
-	}
-
-	for _, tt := range cases {
-		p := NewParser(NewLexer(tt.input))
-		p.ParseConditionalExpression()
-
-		if got := p.IndexSyntaxError(); got != tt.want {
-			t.Errorf("%q: IndexSyntaxError() = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
 // DynamoDB Local takes a literal list index of 0 to 2147483647 and no leading zero. A leading
 // zero is a syntax error found while parsing, with the offending token and its neighbours; a
 // literal above the range is found by the same pass but reported after the whole text parsed,
@@ -787,6 +782,59 @@ func TestParserListIndexLiteralRules(t *testing.T) {
 
 		if got := p.IndexRangeError(); got != want {
 			t.Errorf("%s %q: IndexRangeError() = %q, want %q", tt.kind, tt.input, got, want)
+		}
+	}
+}
+
+func TestParsingBetweenWithPathAndCallBounds(t *testing.T) {
+	tests := []struct {
+		input string
+		min   string
+		max   string
+	}{
+		{"a BETWEEN b.c AND d[1]", "(b[c])", "(d[1])"},
+		{"a BETWEEN size(b) AND :v", "size(b)", ":v"},
+		{"a BETWEEN :v AND size(b)", ":v", "size(b)"},
+		{"a BETWEEN (:v) AND :w", ":v", ":w"},
+	}
+
+	for _, tt := range tests {
+		p := NewParser(NewLexer(tt.input))
+		conditional := p.ParseConditionalExpression()
+		checkParserErrors(t, p)
+
+		between, ok := conditional.Expression.(*BetweenExpression)
+		if !ok {
+			t.Fatalf("%q: exp is not BetweenExpression. got=%T(%s)", tt.input, conditional.Expression, conditional.Expression)
+		}
+
+		if got := between.Range[0].String(); got != tt.min {
+			t.Errorf("%q: lower bound %q, want %q", tt.input, got, tt.min)
+		}
+
+		if got := between.Range[1].String(); got != tt.max {
+			t.Errorf("%q: upper bound %q, want %q", tt.input, got, tt.max)
+		}
+	}
+}
+
+func TestParserDuplicateClauseError(t *testing.T) {
+	tests := map[string]string{
+		"SET a = :v SET b = :v":            `The "SET" section can only be used once in an update expression;`,
+		"REMOVE a, b REMOVE c":             `The "REMOVE" section can only be used once in an update expression;`,
+		"add a :v ADD b :v":                `The "ADD" section can only be used once in an update expression;`,
+		"SET a = :v REMOVE b SET c = :v":   `The "SET" section can only be used once in an update expression;`,
+		"SET a = :v, b = :v REMOVE c, d":   "",
+		"SET a = :v REMOVE b ADD c :v":     "",
+		"DELETE a :v REMOVE b DELETE c :v": `The "DELETE" section can only be used once in an update expression;`,
+	}
+
+	for input, want := range tests {
+		p := NewUpdateParser(NewLexer(input))
+		p.ParseUpdateExpression()
+
+		if got := p.DuplicateClauseError(); got != want {
+			t.Errorf("%q: DuplicateClauseError() = %q, want %q", input, got, want)
 		}
 	}
 }

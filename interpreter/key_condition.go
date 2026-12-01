@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/truora/minidyn/interpreter/language"
@@ -293,18 +294,31 @@ const (
 	keyConditionNestedAttr  = "KeyConditionExpressions cannot have conditions on nested attributes"
 	keyConditionNoAttribute = "Invalid condition in KeyConditionExpression: No key attribute specified"
 	keyConditionManyNames   = "Invalid condition in KeyConditionExpression: Multiple attribute names used in one condition"
+	// keyConditionBeginsWithSize is the error of a size() operand of begins_with: DynamoDB reads
+	// it as the number it evaluates to, which begins_with does not take.
+	keyConditionBeginsWithSize = "Invalid KeyConditionExpression: Incorrect operand type for operator or function; operator or function: begins_with, operand type: N"
 )
 
 // comparisonCondition builds the condition of "a op b", where the attribute may be on either
 // side: exactly one operand must be an attribute name and the other a value placeholder.
 func comparisonCondition(op string, n *language.InfixExpression, aliases map[string]string) (keyCondition, error) {
 	operands := []language.Expression{n.Left, n.Right}
+	left, right := attributeName(n.Left, aliases), attributeName(n.Right, aliases)
 
-	if err := rejectNested(operands); err != nil {
+	// DynamoDB reads the operands left to right. A path with a step, such as a.b or l[1], is an
+	// attribute that cannot be a key: a nested attribute where it comes first or after a value,
+	// a second attribute name after another name (#188).
+	if err := rejectNested(operands[:1]); err != nil {
 		return keyCondition{}, err
 	}
 
-	left, right := attributeName(n.Left, aliases), attributeName(n.Right, aliases)
+	if isPath(n.Right) && left != "" {
+		return keyCondition{}, &KeyConditionError{Message: keyConditionManyNames}
+	}
+
+	if err := rejectNested(operands[1:]); err != nil {
+		return keyCondition{}, err
+	}
 
 	switch {
 	case left == "" && right == "":
@@ -321,8 +335,16 @@ func comparisonCondition(op string, n *language.InfixExpression, aliases map[str
 // firstOperandCondition builds the condition of a function or BETWEEN whose first operand
 // is the attribute and whose remaining operands must be value placeholders.
 func firstOperandCondition(op string, first language.Expression, rest []language.Expression, aliases map[string]string) (keyCondition, error) {
+	if op == "begins_with" && slices.ContainsFunc(append([]language.Expression{first}, rest...), isSizeCall) {
+		return keyCondition{}, &KeyConditionError{Message: keyConditionBeginsWithSize}
+	}
+
 	if err := rejectNested([]language.Expression{first}); err != nil {
 		return keyCondition{}, err
+	}
+
+	if isPath(first) {
+		return keyCondition{}, &KeyConditionError{Message: keyConditionNestedAttr}
 	}
 
 	attr := attributeName(first, aliases)
@@ -333,7 +355,7 @@ func firstOperandCondition(op string, first language.Expression, rest []language
 	// A map lookup or list index among the other operands is one more attribute name, not a
 	// nested path, to DynamoDB (#316).
 	for _, o := range rest {
-		if _, ok := o.(*language.IndexExpression); !ok {
+		if !isPath(o) {
 			if err := rejectNested([]language.Expression{o}); err != nil {
 				return keyCondition{}, err
 			}
@@ -341,7 +363,7 @@ func firstOperandCondition(op string, first language.Expression, rest []language
 	}
 
 	for _, o := range rest {
-		if _, ok := o.(*language.IndexExpression); ok || attributeName(o, aliases) != "" {
+		if isPath(o) || attributeName(o, aliases) != "" {
 			return keyCondition{}, &KeyConditionError{Message: keyConditionManyNames}
 		}
 	}
@@ -363,4 +385,58 @@ func rejectNested(operands []language.Expression) error {
 	}
 
 	return nil
+}
+
+// isPath reports whether e is a document path with a step: a.b or l[1].
+func isPath(e language.Expression) bool {
+	_, ok := e.(*language.IndexExpression)
+
+	return ok
+}
+
+// KeyConditionOperandTypeError returns the error of a begins_with of the key condition that has a
+// size() among its operands, a number the function does not take, or nil. DynamoDB Local reports it
+// while it reads the key condition, ahead of the paths of the other expressions and of everything
+// that reads the key schema (#188). It is nil for a text that does not parse.
+func KeyConditionOperandTypeError(expr string) error {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil {
+		return nil
+	}
+
+	return beginsWithSizeError(parsed.conditional.Expression)
+}
+
+// beginsWithSizeError looks for the call in the operands of the top-level ANDs of e.
+func beginsWithSizeError(e language.Expression) error {
+	switch n := e.(type) {
+	case *language.InfixExpression:
+		if !strings.EqualFold(n.Operator, "AND") {
+			return nil
+		}
+
+		if err := beginsWithSizeError(n.Left); err != nil {
+			return err
+		}
+
+		return beginsWithSizeError(n.Right)
+	case *language.CallExpression:
+		if id, ok := n.Function.(*language.Identifier); ok && strings.EqualFold(id.Value, "begins_with") && slices.ContainsFunc(n.Arguments, isSizeCall) {
+			return &KeyConditionError{Message: keyConditionBeginsWithSize}
+		}
+	}
+
+	return nil
+}
+
+// isSizeCall reports whether e is a call of size().
+func isSizeCall(e language.Expression) bool {
+	call, ok := e.(*language.CallExpression)
+	if !ok {
+		return false
+	}
+
+	id, ok := call.Function.(*language.Identifier)
+
+	return ok && strings.EqualFold(id.Value, "size")
 }

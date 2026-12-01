@@ -1290,9 +1290,19 @@ func validateWriteExpressions(aliases map[string]string, values map[string]*type
 }
 
 // validateConditionExpression applies validateWriteExpressions to an optional condition.
-func validateConditionExpression(aliases map[string]string, values map[string]*types.Item, condition *string) error {
-	return validateWriteExpressions(aliases, values,
-		interpreter.LabeledExpression{Label: "ConditionExpression", Expression: derefString(condition)})
+func (t *Table) validateConditionExpression(aliases map[string]string, values map[string]*types.Item, condition *string) error {
+	return validateWriteExpressions(aliases, values, t.conditionExpression(condition))
+}
+
+// conditionExpression is the labeled ConditionExpression of a write. The text of a native
+// matcher is not DynamoDB syntax.
+func (t *Table) conditionExpression(condition *string) interpreter.LabeledExpression {
+	expression := derefString(condition)
+
+	return interpreter.LabeledExpression{
+		Label: "ConditionExpression", Expression: expression,
+		SkipSyntax: t.UseNativeInterpreter && t.NativeInterpreter.HasMatcher(t.Name, expression, interpreter.ExpressionTypeConditional),
+	}
 }
 
 // deleteAliases converts the pointer-valued ExpressionAttributeNames of a DeleteItemInput.
@@ -1347,6 +1357,15 @@ func validateKeyConditionShape(input QueryInput) error {
 	}
 
 	if err := interpreter.ValidateKeyConditionShape(input.KeyConditionExpression, input.Aliases); err != nil {
+		return types.NewError("ValidationException", err.Error(), nil)
+	}
+
+	return nil
+}
+
+// validateKeyConditionOperandTypes rejects a key condition with a begins_with of a size().
+func validateKeyConditionOperandTypes(input QueryInput) error {
+	if err := interpreter.KeyConditionOperandTypeError(input.KeyConditionExpression); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
@@ -2149,13 +2168,6 @@ type SearchResult struct {
 
 // checkProjection validates the ProjectionExpression and keeps its parse for the items.
 func (in *QueryInput) checkProjection() error {
-	// Only "" is no projection: a blank one names nothing, which DynamoDB rejects as a syntax error.
-	if in.ProjectionExpression != "" && strings.TrimSpace(in.ProjectionExpression) == "" {
-		in.projection = nil
-
-		return types.NewError("ValidationException", "Invalid ProjectionExpression: Syntax error; empty expression", nil)
-	}
-
 	projection, err := checkProjection(in.ProjectionExpression, in.Aliases)
 	in.projection = projection
 
@@ -2937,7 +2949,7 @@ func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) {
 		return nil, err
 	}
 
-	if err := validateConditionExpression(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
+	if err := t.validateConditionExpression(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 
@@ -3111,7 +3123,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 			// The text of a native updater is not DynamoDB syntax.
 			SkipSyntax: t.UseNativeInterpreter && t.NativeInterpreter.HasUpdater(t.Name, input.UpdateExpression),
 		},
-		interpreter.LabeledExpression{Label: "ConditionExpression", Expression: derefString(input.ConditionExpression)},
+		t.conditionExpression(input.ConditionExpression),
 	); err != nil {
 		return nil, err
 	}
@@ -3221,7 +3233,7 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
-	if err := validateConditionExpression(deleteAliases(input.ExpressionAttributeNames), input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
+	if err := t.validateConditionExpression(deleteAliases(input.ExpressionAttributeNames), input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 

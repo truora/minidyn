@@ -170,6 +170,8 @@ generic syntax errors).
 
 **Update 2026-11-29 (#296):** the order of the update expression against the condition expression is now DynamoDB Local's: each expression in full, the update first (`interpreter.ValidateExpressionsInOrder`; D3 in `docs/architecture.md`). #188 remains.
 
+**Update 2026-11-29 (#188):** every syntax error now carries the label, the token and the context, and the parity harness compares the whole message. The list index errors are found by the syntax check of `docs/adr/2026-11-29-check-the-syntax-of-an-expression-before-parsing-it.md`, not by the parser.
+
 **Update 2026-11-29 (#242):** for the FilterExpression and KeyConditionExpression of a
 Query or Scan, generic syntax errors now come first, as `Invalid <X>: Syntax error; ...`,
 before the range error, the operand count and the placeholders, and before the unused

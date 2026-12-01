@@ -40,8 +40,8 @@ func TestUpdateExpressionIsValidatedBeforeTheCondition(t *testing.T) {
 		"undefined value beats an unused name": {
 			"SET a = :uv", "a = :c", map[string]string{"#unused": "z"}, values, undefinedValue,
 		},
-		"empty update beats a failing condition":        {"SET", "a = :c", nil, onlyC, "SET expression must have at least one action"},
-		"empty update beats a condition range":          {"SET", "l[2147483648] = :c", nil, onlyC, "SET expression must have at least one action"},
+		"empty update beats a failing condition":        {"SET", "a = :c", nil, onlyC, `Invalid UpdateExpression: Syntax error; token: "<EOF>", near: "SET"`},
+		"empty update beats a condition range":          {"SET", "l[2147483648] = :c", nil, onlyC, `Invalid UpdateExpression: Syntax error; token: "<EOF>", near: "SET"`},
 		"update syntax error beats a failing condition": {"SET a = :c, =", "a = :c", nil, onlyC, "Syntax error"},
 		"update syntax error beats a condition range":   {"SET a = :c, =", "l[2147483648] = :c", nil, onlyC, "Syntax error"},
 	}

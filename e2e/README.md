@@ -38,6 +38,20 @@ Fix minidyn (test first), then remove the `knownIssue` field from every test
 that references the issue, and any fuzzer restriction or `parity-surface`
 allowlist entry that names it.
 
+### Syntax error texts
+
+A syntax error is compared in full, label, token and context
+(`TestE2E_SyntaxErrorText`, #188): `Invalid UpdateExpression: Syntax error; token:
+"=", near: "= ="`. A tab, a newline and a carriage return are white space and a
+double quote is a token no rule takes, in Local as in minidyn, so texts with
+them are compared too, as errors and as expressions that evaluate. The
+`...Accepted` cases hold the texts DynamoDB takes (a parenthesized sum, an
+attribute named `size`), and `TestSyntaxCheckAcceptsTheValidLists` checks that
+minidyn's syntax check takes them. A function name, a function used where it is
+not allowed and a reserved word are compared too, but only against a table that
+holds an item, because minidyn finds them when it evaluates the expression; a
+reserved word below the first step of a path (`a.name`) is not found at all.
+
 ### Intentional divergences
 
 DynamoDB Local is the parity reference, but where it disagrees with the

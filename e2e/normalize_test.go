@@ -33,9 +33,9 @@ func TestNormalizeSDKErrorString(t *testing.T) {
 			"api error ValidationException: ExpressionAttributeNames contains invalid key: Syntax error; key: \"#a-b\"",
 		},
 		{
-			"cuts parse error detail (#188)",
+			"keeps the token and context of a syntax error (#188)",
 			"api error ValidationException: Invalid ProjectionExpression: Syntax error; token: \"(\", near: \"(\"",
-			"api error ValidationException: Invalid ProjectionExpression: Syntax error",
+			"api error ValidationException: Invalid ProjectionExpression: Syntax error; token: \"(\", near: \"(\"",
 		},
 		{
 			"sorts the GSI not-project list (Local uses hash order)",

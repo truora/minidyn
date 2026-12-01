@@ -799,24 +799,12 @@ func TestErrorHandling(t *testing.T) {
 			"syntax error; token: :x",
 		},
 		{
-			"NOT :x",
-			"syntax error; token: :x",
-		},
-		{
 			"size(:a)",
 			"type not supported: size BOOL",
 		},
 		{
 			"undefined(:a)",
-			"invalid function name; function: undefined",
-		},
-		{
-			"NOT :nil",
-			"syntax error; token: :nil",
-		},
-		{
-			"NOT :notfound",
-			"syntax error; token: :notfound",
+			"Invalid function name; function: undefined",
 		},
 		{
 			"size(:notfound) AND :a = :b",
@@ -852,19 +840,19 @@ func TestErrorHandling(t *testing.T) {
 		},
 		{
 			"ROLE BETWEEN :x AND :str",
-			"reserved word ROLE found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: ROLE",
 		},
 		{
 			"list_append(:list,:x)",
-			"the function is not allowed in a condition expression; function: list_append",
+			"The function is not allowed in a condition expression; function: list_append",
 		},
 		{
 			"ROLE IN (:x, :str)",
-			"reserved word ROLE found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: ROLE",
 		},
 		{
 			":x IN (ROLE, :str)",
-			"reserved word ROLE found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: ROLE",
 		},
 	}
 
@@ -908,19 +896,19 @@ func TestEvalUpdateReservedKeywords(t *testing.T) {
 	}{
 		{
 			"SET status = :status",
-			"reserved word STATUS found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: status",
 		},
 		{
 			"REMOVE status,keys,hash",
-			"reserved word STATUS found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: status",
 		},
 		{
 			"ADD avg 5",
-			"reserved word AVG found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: avg",
 		},
 		{
 			"DELETE keys :keys",
-			"reserved word KEYS found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: keys",
 		},
 	}
 
@@ -956,12 +944,13 @@ func TestEvalReservedKeywords(t *testing.T) {
 		expectedMessage string
 	}{
 		{
-			"size = :x",
-			"reserved word SIZE found in expression",
+			// DynamoDB Local does not reserve size.
+			"size = :y",
+			"",
 		},
 		{
 			"hash = :x",
-			"reserved word HASH found in expression",
+			"Attribute name is a reserved keyword; reserved keyword: hash",
 		},
 		{
 			":obj.size = :x",
@@ -1135,7 +1124,7 @@ func TestUpdateEvalSyntaxError(t *testing.T) {
 		},
 		{
 			"SET x = size(:val)",
-			"the function is not allowed in an update expression; function: size",
+			"The function is not allowed in an update expression; function: size",
 		},
 		{
 			"SET :one + :one = :val",
@@ -1195,11 +1184,11 @@ func TestUpdateEvalSyntaxError(t *testing.T) {
 		},
 		{
 			"SET :val = sizze(:list)",
-			"invalid function name; function: sizze",
+			"Invalid function name; function: sizze",
 		},
 		{
 			"SET :val = size(:x)",
-			"the function is not allowed in an update expression; function: size",
+			"The function is not allowed in an update expression; function: size",
 		},
 		{
 			"DELETE :x :set",
@@ -1207,7 +1196,7 @@ func TestUpdateEvalSyntaxError(t *testing.T) {
 		},
 		{
 			"DELETE :list sizze(:x)",
-			"invalid function name; function: sizze",
+			"Invalid function name; function: sizze",
 		},
 	}
 

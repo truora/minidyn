@@ -16,7 +16,7 @@ import (
 // \"[:i]\""), in every kind of expression, nested or mixed with a literal index. Local reports it
 // while parsing, before it compares the placeholders with the declared ones, so an undefined
 // value, an unused value, an unused name and an undeclared name do not change the answer. The
-// harness compares the text up to "Syntax error" (#188); the unit tests pin the whole message.
+// harness compares the whole message (#188).
 
 type listIndexReq struct {
 	// kind is one of update, put, delete, scan, query, keycond, get, batchget, transact, transactcheck.
@@ -25,7 +25,7 @@ type listIndexReq struct {
 	cond   string
 	names  map[string]string
 	values map[string]dynamodbtypes.AttributeValue
-	// knownIssue is the number of the issue that tracks a divergence ("#188"); empty for a case
+	// knownIssue is the number of the issue that tracks a divergence ("#NNN"); empty for a case
 	// that must match.
 	knownIssue string
 	// empty leaves the table without the item.
@@ -256,10 +256,9 @@ func TestE2E_ListIndexLiteral(t *testing.T) {
 	}
 
 	// These pin the up-front order: a syntax error comes before the undefined and the unused
-	// values, and on an empty table too. The update waits on #188 for the label and the text of
-	// the syntax error; a scan's filter has them since #242.
+	// values, and on an empty table too.
 	tests["RangeThenSyntaxUndefinedValue"] = listIndexReq{
-		kind: "update", expr: "SET l[2147483648] = :z, = x", knownIssue: "#188",
+		kind: "update", expr: "SET l[2147483648] = :z, = x",
 	}
 	tests["ScanEmptyRangeThenSyntax"] = listIndexReq{
 		kind: "scan", expr: "l[2147483648] = :v AND", values: v, empty: true,

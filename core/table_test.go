@@ -889,8 +889,8 @@ func TestUpdate(t *testing.T) {
 	newTable.Clear()
 }
 
-// A native updater is registered under free-form text, so the update expression must not be
-// parsed as DynamoDB syntax before it runs (#296); its placeholders are still checked.
+// A text registered with a native updater skips the syntax check, so free-form text runs (#296);
+// its placeholders are still checked. A text that is not registered gets a normal syntax error.
 func TestUpdate_nativeUpdaterWithFreeFormText(t *testing.T) {
 	t.Parallel()
 
@@ -919,8 +919,9 @@ func TestUpdate_nativeUpdaterWithFreeFormText(t *testing.T) {
 
 	input.UpdateExpression = "bump #n"
 	_, err = newTable.Update(input)
-	require.Error(t, err)
-	require.NotContains(t, err.Error(), "Invalid UpdateExpression: Syntax error")
+	// A text registered with a native updater skips the syntax check, since it is not DynamoDB
+	// syntax; any other text, as "bump #n" here, gets a normal syntax error.
+	require.ErrorContains(t, err, `Invalid UpdateExpression: Syntax error; token: "bump", near: "bump #n"`)
 }
 
 func TestUpdateMultiClauseExpression(t *testing.T) {
@@ -1283,7 +1284,7 @@ func TestUpdateDuplicateClauseKeywordError(t *testing.T) {
 
 	_, err = newTable.Update(updateInput)
 	c.Error(err)
-	c.ErrorContains(err, "duplicate update clause keyword")
+	c.ErrorContains(err, `Invalid UpdateExpression: The "SET" section can only be used once in an update expression;`)
 
 	newTable.Clear()
 }

@@ -10,7 +10,7 @@ func TestParseProjectionExpression(t *testing.T) {
 	l := NewLexer("A.B[0], C, #name")
 	p := NewParser(l)
 	exprs := p.ParseProjectionExpression()
-	checkParserErrors(t, p)
+	checkProjectionParserErrors(t, p)
 
 	if len(exprs) != 3 {
 		t.Fatalf("expected 3 paths, got %d", len(exprs))
@@ -37,7 +37,12 @@ func TestParseProjectionExpression_empty(t *testing.T) {
 	l := NewLexer("")
 	p := NewParser(l)
 	exprs := p.ParseProjectionExpression()
-	checkParserErrors(t, p)
+
+	// The parser takes an empty text, which DynamoDB rejects (an empty expression is a validation
+	// error before any syntax), so the syntax check does not apply here.
+	if errs := p.Errors(); len(errs) != 0 {
+		t.Fatalf("parser errors: %v", errs)
+	}
 
 	if len(exprs) != 0 {
 		t.Fatalf("expected 0 paths, got %d", len(exprs))
@@ -50,7 +55,7 @@ func TestParseProjectionExpression_singlePath(t *testing.T) {
 	l := NewLexer("foo.bar")
 	p := NewParser(l)
 	exprs := p.ParseProjectionExpression()
-	checkParserErrors(t, p)
+	checkProjectionParserErrors(t, p)
 
 	if len(exprs) != 1 {
 		t.Fatalf("expected 1 path, got %d", len(exprs))

@@ -545,7 +545,6 @@ var (
 		"SHOW":           true,
 		"SIGNAL":         true,
 		"SIMILAR":        true,
-		"SIZE":           true,
 		"SKEWED":         true,
 		"SMALLINT":       true,
 		"SNAPSHOT":       true,

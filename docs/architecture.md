@@ -350,7 +350,11 @@ ADRs for the layers:
     projection, key schema shape and key attributes. Last, the settings of the
     table (capacity, then the on-demand limits). A problem with an index change
     is reported ahead of one with the table settings, as Local does;
-  - `CreateTable` (#272, #212) reads the shape of the key schema first
+  - `CreateTable` (#272, #212; the two caller-breaking checks, definitions in an
+    `UpdateTable` that creates an index and no local index on a hash-only table,
+    are in
+    [the ADR](adr/2026-12-01-require-attribute-definitions-when-creating-an-index-and-a-range-key-for-local-indexes.md))
+    reads the shape of the key schema first
     (`Table.ValidateCreateKeySchema`: empty, more than two elements, each
     element's type then name, a name that repeats, no hash key, two hash keys,
     the hash key not first), then the `AttributeDefinitions` (none at all, then
@@ -368,8 +372,10 @@ ADRs for the layers:
     table or of an index, then the capacity and the on-demand limits of the
     table. Local words an unused definition as a mismatch of counts that names
     no attribute; minidyn adds the unused names, sorted, as detail. A GSI takes
-    up to four attributes in each part of its key in Local; minidyn keeps the
-    shape rules that do not count them;
+    up to four attributes in each part of its key in Local; minidyn rejects
+    more than one hash or more than one range attribute with a
+    `ValidationException` that says multi-attribute keys are not supported yet
+    (#239), after the other shape rules;
   - `DescribeTable` lists the attribute definitions of a new table in the order
     of the request. After an `UpdateTable` that changes an index Local lists
     them in the order of its own hash map and keeps the ones the request

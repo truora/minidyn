@@ -205,3 +205,29 @@ func TestApplyIndexChangesErrorStillDescribesTable(t *testing.T) {
 	c.NotNil(d)
 	c.Equal("described", d.TableName)
 }
+
+// A used attribute that the order of the CreateTable request does not list (the table gained a
+// definition after it was created) is still described: after the listed ones, by name.
+func TestDescriptionKeepsUsedAttributesMissingFromTheRequestOrder(t *testing.T) {
+	table := newDescribedRangeTable(t, "PAY_PER_REQUEST", nil)
+	table.attributeOrder = []string{"sk", "pk"}
+
+	names := func() []string {
+		var out []string
+		for _, def := range table.attributeDefinitionsDescription() {
+			out = append(out, types.StringValue(def.AttributeName))
+		}
+
+		return out
+	}
+
+	require.Equal(t, []string{"sk", "pk"}, names())
+
+	table.AttributesDef["zz"] = "S"
+	table.AttributesDef["aa"] = "S"
+	table.attributeOrder = []string{"sk"}
+	table.KeySchema = keySchema{HashKey: "zz", RangeKey: "sk"}
+	table.Indexes = map[string]*index{"g": {keySchema: keySchema{HashKey: "aa"}}}
+
+	require.Equal(t, []string{"sk", "aa", "zz"}, names())
+}

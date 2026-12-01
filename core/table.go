@@ -467,8 +467,9 @@ func checkProjection(expr string, aliases map[string]string) (*interpreter.Check
 }
 
 // SetAttributeDefinition sets the attribute definitions of a table. It checks all of them first,
-// so a malformed entry leaves the table's definitions unchanged. UpdateTable uses it: DynamoDB
-// Local takes a name that repeats there.
+// so a malformed entry leaves the table's definitions unchanged. It is a helper for tests and
+// direct use of core, and it takes a name that repeats, as DynamoDB Local does in UpdateTable;
+// UpdateTable itself reads its definitions with updatedDefinitions.
 func (t *Table) SetAttributeDefinition(attrs []*types.AttributeDefinition) error {
 	return t.setAttributeDefinitions(attrs, false)
 }
@@ -1040,8 +1041,7 @@ func (t *Table) backfillCreatedIndexes(created map[string]*index) error {
 }
 
 // parseKeySchema reads the hash and range key of a key schema that has the shape
-// validateKeySchemaShape accepts. A global index may have several attributes in a part of its
-// key: the last one of each part is the one minidyn keys the index by.
+// validateKeySchemaShape accepts: one hash and at most one range attribute.
 func parseKeySchema(schema []*types.KeySchemaElement) keySchema {
 	var ks keySchema
 
@@ -3601,11 +3601,17 @@ func (t *Table) attributeDefinitionsDescription() []types.AttributeDefinition {
 	}
 
 	if t.attributeOrder != nil {
-		names = slices.DeleteFunc(slices.Clone(t.attributeOrder), func(name string) bool {
+		listed := slices.DeleteFunc(slices.Clone(t.attributeOrder), func(name string) bool {
 			_, ok := used[name]
 
 			return !ok
 		})
+
+		// a used attribute the request order does not list follows it, by name
+		sort.Strings(names)
+
+		unlisted := slices.DeleteFunc(names, func(name string) bool { return slices.Contains(t.attributeOrder, name) })
+		names = append(listed, unlisted...) //nolint:gocritic // listed is a clone
 	} else {
 		sort.Strings(names)
 	}

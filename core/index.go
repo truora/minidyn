@@ -12,16 +12,19 @@ import (
 )
 
 const (
-	msgInvalidGSIName     = "Invalid global secondary index name"
-	msgNotAGlobalIndex    = "Cannot delete an index that is not a GlobalSecondaryIndex"
-	msgInvalidIndexName   = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
-	msgNoProjection       = "Indexes must have a projection specified"
-	msgNoKeySchema        = "No defined key schema.  A key schema containing at least a hash key must be defined for all tables"
-	msgKeySchemaTooBig    = "Key Schema too big.  Key Schema must at most consist of the hash and range key of a table"
-	msgKeyNotHashOrRange  = "One or more keys is not specified as being hash or range."
-	msgTwoKeysSameName    = "Two keys can not have the same name"
-	msgNoHashKey          = "No Hash Key specified in schema.  All Dynamo DB tables must have exactly one hash key"
-	msgTooManyHashKeys    = "Too many hash keys specified.  All Dynamo DB tables must have exactly one hash key"
+	msgInvalidGSIName    = "Invalid global secondary index name"
+	msgNotAGlobalIndex   = "Cannot delete an index that is not a GlobalSecondaryIndex"
+	msgInvalidIndexName  = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
+	msgNoProjection      = "Indexes must have a projection specified"
+	msgNoKeySchema       = "No defined key schema.  A key schema containing at least a hash key must be defined for all tables"
+	msgKeySchemaTooBig   = "Key Schema too big.  Key Schema must at most consist of the hash and range key of a table"
+	msgKeyNotHashOrRange = "One or more keys is not specified as being hash or range."
+	msgTwoKeysSameName   = "Two keys can not have the same name"
+	msgNoHashKey         = "No Hash Key specified in schema.  All Dynamo DB tables must have exactly one hash key"
+	msgTooManyHashKeys   = "Too many hash keys specified.  All Dynamo DB tables must have exactly one hash key"
+	// msgMultiAttributeKey is minidyn's own text: DynamoDB Local takes up to four attributes in
+	// each part of a global index key, and minidyn does not support that yet (#239).
+	msgMultiAttributeKey  = "Multi-attribute global secondary index keys are not supported yet (#239)"
 	msgKeyOrder           = "Invalid key order. Hash Key must be specified first in key schema, Range Key must be specifed second"
 	msgNoAttributeSchema  = "No Attribute Schema Defined"
 	msgDuplicateGSI       = "Two global secondary indices have the same name"
@@ -87,9 +90,8 @@ func validNameRune(r rune) bool {
 }
 
 // validateIndexShape checks what every index definition needs, in the order DynamoDB reports it:
-// a projection, then a key schema of the right shape. A global index may have several attributes
-// in a part of its key, which DynamoDB Local takes, so only a local index has the shape of the
-// key of a table.
+// a projection, then a key schema of the right shape. A global index with several attributes in a
+// part of its key is rejected last (#239): DynamoDB Local takes up to four of each.
 func validateIndexShape(indexName string, projection *types.Projection, keySchema []*types.KeySchemaElement, global bool) error {
 	if projection == nil || types.StringValue(projection.ProjectionType) == "" {
 		return validationError(msgNoProjection, "index", indexName)
@@ -123,7 +125,7 @@ func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detai
 	}
 
 	names := make(map[string]struct{}, len(schema))
-	hashes, rangeSeen, misordered := 0, false, false
+	hashes, ranges, misordered := 0, 0, false
 
 	for _, element := range schema {
 		if _, ok := names[element.AttributeName]; ok {
@@ -134,9 +136,9 @@ func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detai
 
 		if element.KeyType == keyTypeHash {
 			hashes++
-			misordered = misordered || rangeSeen
+			misordered = misordered || ranges > 0
 		} else {
-			rangeSeen = true
+			ranges++
 		}
 	}
 
@@ -147,6 +149,15 @@ func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detai
 		return validationError(msgTooManyHashKeys, detail...)
 	case misordered:
 		return validationError(msgKeyOrder, detail...)
+	}
+
+	return rejectMultiAttributeKey(global, hashes, ranges, detail)
+}
+
+// rejectMultiAttributeKey rejects a global index key with several attributes in a part (#239).
+func rejectMultiAttributeKey(global bool, hashes, ranges int, detail []string) error {
+	if global && (hashes > 1 || ranges > 1) {
+		return validationError(msgMultiAttributeKey, detail...)
 	}
 
 	return nil

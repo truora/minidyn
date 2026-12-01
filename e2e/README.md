@@ -158,6 +158,32 @@ engine's behavior separately:
   item in the transaction" and does not say which a `ConditionCheck` is, so
   minidyn keeps its approximation: 2 x the write units of the key (2). The
   test asserts both numbers.
+- **Table and index definitions (#212)**. Four differences remain, each with a
+  per-engine test in `parity_table_definitions_divergence_test.go`:
+  - *Multi-attribute global index keys* (`TestE2E_GlobalIndexMultiAttributeKey`).
+    DynamoDB Local takes up to four HASH and four RANGE attributes in the key
+    schema of a global index, in `CreateTable` and in an `UpdateTable` create.
+    minidyn keys an index by one attribute of each, so it rejects more than one
+    HASH or more than one RANGE attribute with a `ValidationException`
+    ("Multi-attribute global secondary index keys are not supported yet
+    (#239)"). #239 tracks the support.
+  - *Order of the attribute definitions after an index change*
+    (`TestE2E_UpdateTableDescribesAttributesSortedByName`). After an
+    `UpdateTable` that changes an index, DynamoDB Local lists the attribute
+    definitions in the order of a Java `HashMap` of the names (`bravo, gk, alpha,
+    delta, id, charlie` for the test's names); minidyn lists them sorted by name.
+    #341 decides whether to emulate that order. A new table lists them in the
+    order of the request on both.
+  - *Requests Local fails with a 500* (`TestE2E_TableDefinitionsLocalFails`).
+    DynamoDB Local answers `InternalFailure` (HTTP 500) to a `null` entry in
+    `GlobalSecondaryIndexes` of a `CreateTable` (sent by rewriting the body, the
+    SDK can't send it) and to an `UpdateTable` that creates an index without
+    `ProvisionedThroughput` on a provisioned table. A 500 is no answer a caller
+    can act on, so minidyn answers a `ValidationException`: "Invalid table/index
+    name..." for the null entry, as for an index with no name, and "No
+    provisioned throughput specified for the global secondary index" for the
+    missing capacity.
+
 - **`Scan` of a `KEYS_ONLY` or `INCLUDE` index**
   (`TestE2E_ScanOnProjectingIndexBillsIndexEntry`). DynamoDB Local bills the
   consumed capacity of a `Scan` of such an index (global or local) by the whole

@@ -50,12 +50,15 @@ func defLSI(name string, keys ...dynamodbtypes.KeySchemaElement) dynamodbtypes.L
 	return dynamodbtypes.LocalSecondaryIndex{IndexName: aws.String(name), KeySchema: keys, Projection: gsiAll()}
 }
 
+// defGSIs returns a non-nil slice even without arguments: an empty one goes on the wire as [],
+// where a nil one is left out by the SDK.
 func defGSIs(gsis ...dynamodbtypes.GlobalSecondaryIndex) []dynamodbtypes.GlobalSecondaryIndex {
-	return gsis
+	return append([]dynamodbtypes.GlobalSecondaryIndex{}, gsis...)
 }
 
+// defLSIs is defGSIs for local indexes.
 func defLSIs(lsis ...dynamodbtypes.LocalSecondaryIndex) []dynamodbtypes.LocalSecondaryIndex {
-	return lsis
+	return append([]dynamodbtypes.LocalSecondaryIndex{}, lsis...)
 }
 
 // defCreate sends the request on an on-demand table named "pokemons" and returns OK and what
@@ -123,6 +126,8 @@ func TestE2E_CreateTableKeySchemaShape(t *testing.T) {
 		{name: "SameNameBeforeNoHash", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs, KeySchema: defKeys2(defRange("id"), defRange("id"))}},
 		{name: "SameNameBeforeOrder", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs, KeySchema: defKeys2(defRange("id"), defHash("id"))}},
 		{name: "RangeFirst", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs, KeySchema: defKeys2(defRange("sk"), defHash("id"))}},
+		// both engines read a key type that is not HASH as RANGE
+		{name: "UnknownKeyTypeIsRange", in: dynamodb.CreateTableInput{AttributeDefinitions: unusedAttrs3("id", "sk"), KeySchema: defKeys2(defHash("id"), defKey("sk", "FOO"))}},
 		{name: "KeyWithoutType", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs, KeySchema: defKeys2(noType)}},
 		{name: "KeyWithoutName", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs, KeySchema: defKeys2(noName)}},
 		{name: "KeyWithoutNameOrType", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs, KeySchema: defKeys2(dynamodbtypes.KeySchemaElement{})}},

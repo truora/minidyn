@@ -56,10 +56,19 @@ func TestValidateCreateKeySchemaShape(t *testing.T) {
 	}
 }
 
-// A global index takes several attributes in a part of its key, as DynamoDB Local does, so only
-// the shape rules that do not count them apply.
+// A global index with several attributes in a part of its key is rejected (#239): DynamoDB Local
+// takes up to four of each, minidyn keys an index by one hash and one range attribute.
 func TestGlobalIndexKeySchemaShape(t *testing.T) {
-	require.NoError(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "HASH"), keyEl("c", "RANGE"), keyEl("d", "RANGE")), true))
+	for _, keys := range [][]*types.KeySchemaElement{
+		schema(keyEl("a", "HASH"), keyEl("b", "HASH")),
+		schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("c", "RANGE")),
+		schema(keyEl("a", "HASH"), keyEl("b", "HASH"), keyEl("c", "RANGE"), keyEl("d", "RANGE")),
+	} {
+		requireValidation(t, validateKeySchemaShape(keys, true, "index", "g"), "ValidationException",
+			types.WithDetail(msgMultiAttributeKey, "index", "g"))
+	}
+
+	require.NoError(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE")), true))
 	requireValidation(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("c", "HASH")), true),
 		"ValidationException", msgKeyOrder)
 	requireValidation(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("b", "RANGE")), true),

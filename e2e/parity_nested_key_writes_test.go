@@ -70,10 +70,10 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 		names     map[string]string
 	}
 
-	put := func(o op) func(ctx context.Context, c *dynamodb.Client) string {
+	put := func(k ekItem, o op) func(ctx context.Context, c *dynamodb.Client) string {
 		return func(ctx context.Context, c *dynamodb.Client) string {
 			in := &dynamodb.PutItemInput{
-				TableName: tbl, Item: ekItem{"pk": ekS("a"), "sk": ekS("1"), "g": ekS("g1")},
+				TableName: tbl, Item: ekItem{"pk": k["pk"], "sk": k["sk"], "g": ekS("g1")},
 				ConditionExpression: aws.String(o.cond), ExpressionAttributeValues: o.values, ExpressionAttributeNames: o.names,
 			}
 			if len(o.values) == 0 {
@@ -85,10 +85,10 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 			return fuzzErrString(err)
 		}
 	}
-	del := func(o op) func(ctx context.Context, c *dynamodb.Client) string {
+	del := func(k ekItem, o op) func(ctx context.Context, c *dynamodb.Client) string {
 		return func(ctx context.Context, c *dynamodb.Client) string {
 			in := &dynamodb.DeleteItemInput{
-				TableName: tbl, Key: key, ConditionExpression: aws.String(o.cond),
+				TableName: tbl, Key: k, ConditionExpression: aws.String(o.cond),
 				ExpressionAttributeValues: o.values, ExpressionAttributeNames: o.names,
 			}
 			if len(o.values) == 0 {
@@ -164,6 +164,24 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 		}
 	}
 
+	// The tables start with the item {a, 1} stored (ekCreateTables). The ExistingItem variants
+	// rewrite it with a nested attribute and use its key; the MissingItem variants use the key
+	// {zz, 1}, which is never stored. The outcome of a condition (and of an update) can depend
+	// on that, so each is run both ways.
+	existing := func(fn func(ctx context.Context, c *dynamodb.Client) string) func(ctx context.Context, c *dynamodb.Client) string {
+		return func(ctx context.Context, c *dynamodb.Client) string {
+			_, err := c.PutItem(ctx, &dynamodb.PutItemInput{TableName: tbl, Item: ekItem{
+				"pk": ekS("a"), "sk": ekS("1"), "g": ekS("g1"), "gs": ekS("s1"), "l": ekS("l1"),
+				"a": &dynamodbtypes.AttributeValueMemberM{Value: ekItem{"x": ekS("x")}},
+			}})
+			if err != nil {
+				return "seed: " + fuzzErrString(err)
+			}
+
+			return fn(ctx, c)
+		}
+	}
+
 	type kase struct {
 		name string
 		fn   func(ctx context.Context, c *dynamodb.Client) string
@@ -203,9 +221,6 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 	}
 
 	for _, c := range conditions {
-		add("Put"+c.name, put(c.op))
-		add("Delete"+c.name, del(c.op))
-
 		u := c.op
 		u.upd = "SET n = :w"
 		u.values = ekItem{":w": ekS("w")}
@@ -214,12 +229,24 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 			u.values[k] = v
 		}
 
-		add("Update"+c.name, upd(key, u))
-		add("TxPut"+c.name, tx("put", key, c.op))
-		add("TxDelete"+c.name, tx("delete", key, c.op))
-		add("TxUpdate"+c.name, tx("update", key, u))
-		add("TxCheck"+c.name, tx("check", key, c.op))
-		add("TxCheckMissingItem"+c.name, tx("check", missing, c.op))
+		for _, state := range []struct {
+			label string
+			k     ekItem
+			wrap  func(func(ctx context.Context, c *dynamodb.Client) string) func(ctx context.Context, c *dynamodb.Client) string
+		}{
+			{"ExistingItem", key, existing},
+			{"MissingItem", missing, func(fn func(ctx context.Context, c *dynamodb.Client) string) func(ctx context.Context, c *dynamodb.Client) string {
+				return fn
+			}},
+		} {
+			add("Put"+state.label+c.name, state.wrap(put(state.k, c.op)))
+			add("Delete"+state.label+c.name, state.wrap(del(state.k, c.op)))
+			add("Update"+state.label+c.name, state.wrap(upd(state.k, u)))
+			add("TxPut"+state.label+c.name, state.wrap(tx("put", state.k, c.op)))
+			add("TxDelete"+state.label+c.name, state.wrap(tx("delete", state.k, c.op)))
+			add("TxUpdate"+state.label+c.name, state.wrap(tx("update", state.k, u)))
+			add("TxCheck"+state.label+c.name, state.wrap(tx("check", state.k, c.op)))
+		}
 	}
 
 	updates := []struct {
@@ -279,9 +306,10 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 	}
 
 	for _, c := range updates {
-		add("Update"+c.name, upd(key, c.op))
+		add("UpdateExistingItem"+c.name, existing(upd(key, c.op)))
 		add("UpdateMissingItem"+c.name, upd(missing, c.op))
-		add("Tx"+c.name, tx("update", key, c.op))
+		add("TxUpdateExistingItem"+c.name, existing(tx("update", key, c.op)))
+		add("TxUpdateMissingItem"+c.name, tx("update", missing, c.op))
 	}
 
 	for _, tt := range tests {

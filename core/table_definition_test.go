@@ -138,6 +138,11 @@ func TestCreateTableReadsDefinitionInDynamoDBLocalOrder(t *testing.T) {
 			types.WithDetail(msgLSINoRange, "index", "by-lk", "table", "described"),
 		},
 		{
+			"LSIWithUnknownKeyTypeIsWithoutRange",
+			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", schema(keyEl("pk", "HASH"), keyEl("sk", "FOO")))}},
+			types.WithDetail(msgLSINoRange, "index", "by-lk", "table", "described"),
+		},
+		{
 			"LSIWithoutRangeBeforeOtherHash",
 			createRequest{attrs: pkSK, input: types.CreateTableInput{KeySchema: rangeKey}, billing: "PAY_PER_REQUEST", lsis: []*types.LocalSecondaryIndex{lsiOn("by-lk", hashKeySchema("gk"))}},
 			types.WithDetail(msgLSINoRange, "index", "by-lk", "table", "described"),

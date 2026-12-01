@@ -1402,8 +1402,10 @@ func (t *Table) buildCreateTableLSI(lsi *types.LocalSecondaryIndex, seen map[str
 
 	ks := parseKeySchema(lsi.KeySchema)
 
+	// parseKeySchema reads any key type but HASH as a range key, as DynamoDB Local does for a
+	// table and a global index; a local index needs a RANGE one
 	switch {
-	case ks.RangeKey == "":
+	case !slices.ContainsFunc(lsi.KeySchema, func(e *types.KeySchemaElement) bool { return e.KeyType == keyTypeRange }):
 		return "", nil, validationError(msgLSINoRange, "index", name, "table", t.Name)
 	case ks.HashKey != t.KeySchema.HashKey:
 		return "", nil, validationError(msgLSIHashMismatch, "index", name, "table", t.Name)

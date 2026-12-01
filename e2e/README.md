@@ -158,7 +158,7 @@ engine's behavior separately:
   item in the transaction" and does not say which a `ConditionCheck` is, so
   minidyn keeps its approximation: 2 x the write units of the key (2). The
   test asserts both numbers.
-- **Table and index definitions (#212)**. Four differences remain, each with a
+- **Table and index definitions (#212)**. Three differences remain, each with a
   per-engine test in `parity_table_definitions_divergence_test.go`:
   - *Multi-attribute global index keys* (`TestE2E_GlobalIndexMultiAttributeKey`).
     DynamoDB Local takes up to four HASH and four RANGE attributes in the key
@@ -178,12 +178,15 @@ engine's behavior separately:
     DynamoDB Local answers `InternalFailure` (HTTP 500) to a `null` entry in
     `GlobalSecondaryIndexes` of a `CreateTable` (sent by rewriting the body, the
     SDK can't send it) and to an `UpdateTable` that creates an index without
-    `ProvisionedThroughput` on a provisioned table. A 500 is no answer a caller
-    can act on, so minidyn answers a `ValidationException`: "Invalid table/index
-    name..." for the null entry, as for an index with no name, and "No
-    provisioned throughput specified for the global secondary index" for the
-    missing capacity.
-
+    `ProvisionedThroughput` on a provisioned table. Both are a property of the
+    request: with debug logging (`-Dlog4j2.level=DEBUG`), on a fresh container
+    and alone, Local logs the same `NullPointerException` on every run (3 of 3):
+    `"gsi" is null` at `LocalDBUtils.getGSIDescFrom` for the null entry, and
+    `provisionedThroughput()` is null at `UpdateTableFunction$1.criticalSection`
+    for the missing capacity. A 500 is no answer a caller can act on, so minidyn
+    answers a `ValidationException`: "Invalid table/index name..." for the null
+    entry, as for an index with no name, and "No provisioned throughput
+    specified for the global secondary index" for the missing capacity.
 - **`Scan` of a `KEYS_ONLY` or `INCLUDE` index**
   (`TestE2E_ScanOnProjectingIndexBillsIndexEntry`). DynamoDB Local bills the
   consumed capacity of a `Scan` of such an index (global or local) by the whole

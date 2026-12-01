@@ -99,7 +99,14 @@ func TestE2E_GlobalIndexMultiAttributeKey(t *testing.T) {
 }
 
 // DynamoDB Local answers a 500 InternalFailure to these requests, which have no valid answer;
-// minidyn answers a ValidationException.
+// minidyn answers a ValidationException. Local logs the same exception on every run, alone on a
+// fresh container with debug logging (-Dlog4j2.level=DEBUG), so the 500 is a property of the
+// request:
+//   - null GlobalSecondaryIndexes entry: NullPointerException, "gsi" is null, at
+//     LocalDBUtils.getGSIDescFrom (LocalDBUtils.java:1036), from CreateTableFunction.apply
+//   - UpdateTable create without ProvisionedThroughput: NullPointerException,
+//     CreateGlobalSecondaryIndexAction.provisionedThroughput() is null, at
+//     UpdateTableFunction$1.criticalSection (UpdateTableFunction.java:206)
 func TestE2E_TableDefinitionsLocalFails(t *testing.T) {
 	const internalFailure = "StatusCode: 500, RequestID: , api error InternalFailure: The request processing has failed because of an unknown error, exception or failure."
 

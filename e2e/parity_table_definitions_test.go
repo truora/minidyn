@@ -386,6 +386,8 @@ func TestE2E_CreateTableLocalIndexDefinition(t *testing.T) {
 			LocalSecondaryIndexes:  defLSIs(defLSI("by-lk", defHash("id"), defRange("lk"))),
 			GlobalSecondaryIndexes: defGSIs(defGSI("ab", defHash("gk"))),
 		}},
+		// a key type that is not RANGE is no range key of a local index, though a table takes it
+		{name: "UnknownKeyTypeIsNoRange", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs[:3], KeySchema: table, LocalSecondaryIndexes: defLSIs(defLSI("by-lk", defHash("id"), defKey("lk", "FOO")))}},
 		{name: "DifferentHash", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs, KeySchema: table, LocalSecondaryIndexes: defLSIs(defLSI("by-lk", defHash("gk"), defRange("lk")))}},
 		{name: "DifferentHashNotDefined", in: dynamodb.CreateTableInput{AttributeDefinitions: attrs[:2], KeySchema: table, LocalSecondaryIndexes: defLSIs(defLSI("by-lk", defHash("w"), defRange("sk")))}},
 		{name: "DifferentHashBeforeUndefinedRange", in: dynamodb.CreateTableInput{

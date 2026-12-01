@@ -50,8 +50,11 @@ const (
 	msgIndexLimit         = "Subscriber limit exceeded: Only 1 online index can be created or deleted simultaneously per table"
 )
 
-// keyTypeHash is the key type of a hash key, the other one being RANGE.
-const keyTypeHash = "HASH"
+// keyTypeHash and keyTypeRange are the two key types of a key schema element.
+const (
+	keyTypeHash  = "HASH"
+	keyTypeRange = "RANGE"
+)
 
 // The billing modes of a table.
 const (

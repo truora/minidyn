@@ -644,7 +644,7 @@ func TestE2E_UpdateTableCreateIndexDefinition(t *testing.T) {
 		attrs defAttrs
 		ups   updates
 	}{
-		{name: "OK", attrs: attrs, ups: updates{defCreateIndex("fresh", defHash("q"))}},
+		{name: "OK", attrs: unusedAttrs3("id", "q"), ups: updates{defCreateIndex("fresh", defHash("q"))}},
 		{name: "OKOnExistingAttributes", attrs: unusedAttrs3("id"), ups: updates{defCreateIndex("fresh", defHash("gk"))}},
 		{name: "OKWithUnused", attrs: attrs, ups: updates{defCreateIndex("fresh", defHash("q"))}},
 		{name: "NameTwoCharacters", attrs: attrs, ups: updates{defCreateIndex("ab", defHash("q"))}},

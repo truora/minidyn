@@ -1297,13 +1297,6 @@ func (t *Table) buildGSI(definitions map[string]string, gsiInput *types.GlobalSe
 		return nil, err
 	}
 
-	// every attribute of the key, not only the last of each part, needs its definition
-	for _, element := range gsiInput.KeySchema {
-		if _, ok := definitions[element.AttributeName]; !ok {
-			return nil, undefinedKeyError(element.AttributeName, ownerGlobalIndex, "")
-		}
-	}
-
 	ks := parseKeySchema(gsiInput.KeySchema)
 
 	if err := t.validateAttributeDefinition(definitions, ks, ownerGlobalIndex); err != nil {

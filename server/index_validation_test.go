@@ -183,7 +183,7 @@ func TestServerCreateTableRejectsMalformedIndexes(t *testing.T) {
 func TestServerCreateTableReadsTheDefinitionInDynamoDBLocalOrder(t *testing.T) {
 	sUnused := []ddbtypes.AttributeDefinition{{AttributeType: ddbtypes.ScalarAttributeTypeS}}
 	id := []ddbtypes.AttributeDefinition{{AttributeName: aws.String("id"), AttributeType: ddbtypes.ScalarAttributeTypeS}}
-	hashHash := []ddbtypes.KeySchemaElement{
+	sameName := []ddbtypes.KeySchemaElement{
 		{AttributeName: aws.String("id"), KeyType: ddbtypes.KeyTypeHash}, {AttributeName: aws.String("id"), KeyType: ddbtypes.KeyTypeRange},
 	}
 	hash := []ddbtypes.KeySchemaElement{{AttributeName: aws.String("id"), KeyType: ddbtypes.KeyTypeHash}}
@@ -193,7 +193,7 @@ func TestServerCreateTableReadsTheDefinitionInDynamoDBLocalOrder(t *testing.T) {
 		in      dynamodb.CreateTableInput
 		message string
 	}{
-		{"KeySchemaBeforeAttributes", dynamodb.CreateTableInput{KeySchema: hashHash, AttributeDefinitions: sUnused}, "Two keys can not have the same name | table: tbl"},
+		{"KeySchemaBeforeAttributes", dynamodb.CreateTableInput{KeySchema: sameName, AttributeDefinitions: sUnused}, "Two keys can not have the same name | table: tbl"},
 		{"NoAttributes", dynamodb.CreateTableInput{KeySchema: hash}, "No Attribute Schema Defined | table: tbl"},
 		{"EmptyGSIList", dynamodb.CreateTableInput{KeySchema: hash, AttributeDefinitions: id, GlobalSecondaryIndexes: []ddbtypes.GlobalSecondaryIndex{}}, "GSI list is empty/invalid | table: tbl"},
 	}

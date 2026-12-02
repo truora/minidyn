@@ -41,9 +41,11 @@ The value bound to an expression placeholder is sized as Local does
 (`validateExpressionValuesSize`, #320): only a top-level list or map, as an item (a list
 counts its elements, a map its names and values, no overhead of their own), over 409600
 bytes gives "ExpressionAttributeValues contains invalid value: Item size has exceeded the
-maximum allowed size for key :v". A string, a binary and a set are not checked. It runs
-before the numbers and sets of the values. Which of several invalid values Local reports
-is not stable (#341).
+maximum allowed size for key :v". A string, a binary and a set are not checked. Local has
+no stable order between the size and the numbers and empty sets when one request has
+both, in different values or inside one value (it gave either error from run to run,
+#341), so minidyn checks the size first, its own choice. Which of several invalid values
+Local reports is not stable either (#341).
 
 The first check of Local's update is not reproduced: only the second, which is the
 property the issue asks for (the resulting item). The difference shows only when an

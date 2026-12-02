@@ -497,9 +497,10 @@ func TestE2E_ItemSize_LongAttributeNameDivergence(t *testing.T) {
 // list or a map, sized as an item (a list is the sum of its elements, a map the names and values, no
 // overhead of their own), and over 409600 bytes it is "ExpressionAttributeValues contains invalid
 // value: Item size has exceeded the maximum allowed size for key :v". A string, a binary and a set
-// are not checked. It comes before the numbers and empty sets of every value. A Scan reports the
+// are not checked. Local has no stable order between the size and the numbers and empty sets
+// when one request has both (#341), so minidyn's size-first order is not asserted. A Scan reports the
 // syntax of its expression and its unused values first; a PutItem and an UpdateItem report the size
-// first, which minidyn does not reproduce (those cases are Scan only). Which of several invalid
+// first, which minidyn does not reproduce (those cases are Scan only): the write-path syntax and unused-value checks run in the front ends, before core's size check, until #243 moves them into core. Which of several invalid
 // values is reported is not stable in Local (#341): the same request with a bad number in one
 // value and an oversized list in another got either error from run to run, so no case has two.
 func TestE2E_ItemSize_ExpressionValues(t *testing.T) {
@@ -553,8 +554,8 @@ func TestE2E_ItemSize_ExpressionValues(t *testing.T) {
 		{"StringSetOver", ekItem{":b": &dynamodbtypes.AttributeValueMemberSS{Value: []string{strings.Repeat("a", isLimit+1)}}}, "x = :b"},
 		{"BinarySetOver", ekItem{":b": &dynamodbtypes.AttributeValueMemberBS{Value: [][]byte{make([]byte, isLimit+1)}}}, "x = :b"},
 
-		// the size comes before the numbers and the empty sets, within a value
-		{"BadNumberInsideOver", ekItem{":b": mp(ekItem{"k": ksS(isLimit), "j": voN("abc")})}, "x = :b"},
+		// BadNumberInsideOver (one map with an entry at the limit and a bad number) is not asserted:
+		// Local answers the size or the number from run to run (#341); minidyn gives the size.
 
 		// a Scan reports the syntax of the expression and its unused values before the size
 		{"OverUnusedValue", ekItem{":b": ksS(1), ":z": list(ksS(isLimit + 1))}, "x = :b"},

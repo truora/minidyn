@@ -374,7 +374,8 @@ func TestPutInTransactionDoesNotSizeTheItemAgain(t *testing.T) {
 // The value bound to an expression placeholder is size-checked by DynamoDB Local only when it is a
 // list or a map, and as an item: a list counts the sizes of its elements with no overhead of its
 // own, a map the names and the values; nested lists and maps use the item rules. A string, a binary
-// and a set are not checked, and the check comes before the numbers and the empty sets. Over 409600 bytes is "ExpressionAttributeValues contains invalid
+// and a set are not checked. Local has no stable order between the size and the numbers and the empty
+// sets (#341); minidyn checks the size first. Over 409600 bytes is "ExpressionAttributeValues contains invalid
 // value: Item size has exceeded the maximum allowed size for key :v".
 func TestValidateExpressionValuesSize(t *testing.T) {
 	const want = "ExpressionAttributeValues contains invalid value: " + putItemSizeMsg + " for key :v"
@@ -417,9 +418,11 @@ func TestValidateExpressionValuesSize(t *testing.T) {
 		})
 	}
 
-	// the size comes before the numbers and the empty sets, in any value
+	// minidyn checks the size before the numbers and the empty sets, in any value (its choice, #341)
 	big := list(sizedS(maxItemBytes + 1))
 	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {N: new("abc")}}), "Item size has exceeded the maximum allowed size for key :z")
 	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {SS: []*string{}}}), "Item size has exceeded the maximum allowed size for key :z")
+	// with several values over the limit, the lowest name is reported, whatever the map order
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": big}), "Item size has exceeded the maximum allowed size for key :a")
 	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": {M: map[string]*types.Item{"k": sizedS(maxItemBytes), "j": {N: new("abc")}}}}), "Item size has exceeded")
 }

@@ -1,6 +1,6 @@
 # Require attribute definitions when an UpdateTable creates an index, and a sort key for local indexes
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

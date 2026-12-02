@@ -5,3 +5,6 @@
 
 .coverage/
 vendor/
+
+# make wasm output
+dist/

@@ -69,6 +69,49 @@ jobs:
     - name: Test with a 32-bit int
       run: GOARCH=386 go test $(go list ./... | grep -v -E '/(e2e|tools)(/|$)')
 
+  # minidyn for JavaScript (wasm/): the glue is tested with both toolchains, the packages TinyGo
+  # can build run their tests under it, and the module must build.
+  wasm:
+    runs-on: ubuntu-latest
+    env:
+      TINYGO_VERSION: '0.45.0'
+      TINYGO_SHA256: f34269122b1dc0982f80d6a95483cffeecdb661f49e81b4307729dd7a33e96ce
+      BINARYEN_VERSION: '133'
+      BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.27'
+
+    # TinyGo's WebAssembly builds need wasm-opt from Binaryen.
+    - name: Install TinyGo and Binaryen
+      run: |
+        cd "$RUNNER_TEMP"
+        curl -fsSLo tinygo.deb "https://github.com/tinygo-org/tinygo/releases/download/v${TINYGO_VERSION}/tinygo_${TINYGO_VERSION}_amd64.deb"
+        echo "${TINYGO_SHA256}  tinygo.deb" | sha256sum -c -
+        sudo dpkg -i tinygo.deb
+        curl -fsSLo binaryen.tar.gz "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+        echo "${BINARYEN_SHA256}  binaryen.tar.gz" | sha256sum -c -
+        tar xzf binaryen.tar.gz
+        echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+    - name: Vet the glue
+      run: GOOS=js GOARCH=wasm go vet ./wasm
+
+    - name: Test the glue with the gc toolchain
+      run: GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./wasm
+
+    - name: Test with TinyGo
+      run: make test-tinygo
+
+    - name: Build
+      run: |
+        make wasm
+        ls -l dist
+
 
 
 

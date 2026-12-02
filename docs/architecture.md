@@ -27,6 +27,10 @@ How to read the entries:
 ## 1. Layers and request flow
 
 ```
+                                        JavaScript call minidynHandle(target, body)
+                                                   │
+                                        wasm  (js/wasm command: call → HTTP POST, built by TinyGo)
+                                                   │
 AWS SDK v2 call                         HTTP request (DynamoDB JSON API)
       │                                            │
 aws-v2/client  (in-memory client)          server  (httptest-friendly server)
@@ -47,6 +51,7 @@ types     (internal item form types.Item, errors, types.WithDetail)
 | Package | Owns | Must not |
 |---|---|---|
 | `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The pre-check of placeholder syntax and unused names/values (`validateExpressionAttributes`)</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
+| `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, snapshots | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
 | `interpreter/language` | Lexing, parsing, the AST, evaluation, the object model, built-in functions | Return Go `error`s from evaluation. It returns `*language.Error` objects instead. |

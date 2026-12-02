@@ -184,6 +184,34 @@ if err != nil {
 fmt.Println(out.Count)
 ```
 
+### In JavaScript (WebAssembly)
+
+minidyn also builds to WebAssembly for a browser page or Node.js, with
+[TinyGo](https://tinygo.org) 0.45 or newer and Binaryen's `wasm-opt` on the `PATH`:
+
+```bash
+make wasm   # writes dist/minidyn.wasm (about 2.6 MB, 0.9 MB gzipped) and dist/wasm_exec.js
+```
+
+The module registers one function that takes a DynamoDB JSON API call and returns the
+HTTP server's answer:
+
+```html
+<script src="wasm_exec.js"></script>
+<script type="module">
+  const go = new Go();
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("minidyn.wasm"), go.importObject);
+  go.run(instance);
+
+  const res = minidynHandle("DynamoDB_20120810.ListTables", "{}");
+  console.log(res.status, JSON.parse(res.body)); // 200 { TableNames: [] }
+</script>
+```
+
+All calls share one in-memory database that lives as long as the page. See
+[`wasm/doc.go`](wasm/doc.go) and the
+[ADR](docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md).
+
 ### Failure emulation
 
 minidyn can inject DynamoDB-style failures so you can exercise your error- and

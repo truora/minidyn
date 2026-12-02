@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http/httptest"
+	"sort"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -259,4 +260,93 @@ func TestServerUpdateTableCreateNeedsAttributeDefinitions(t *testing.T) {
 		TableName: aws.String("pokemons"), AttributeDefinitions: typeAttr, GlobalSecondaryIndexUpdates: create,
 	}, skipInputValidation)
 	require.NoError(t, err)
+}
+
+// After an UpdateTable that changes an index, the table keeps the definitions of its key, of the
+// indexes that remain and of that request, as DynamoDB Local does, and forgets the others.
+func TestServerUpdateTableForgetsAttributesNoKeyUses(t *testing.T) {
+	attr := func(name string, typ ddbtypes.ScalarAttributeType) ddbtypes.AttributeDefinition {
+		return ddbtypes.AttributeDefinition{AttributeName: aws.String(name), AttributeType: typ}
+	}
+	create := func(name, key string) ddbtypes.GlobalSecondaryIndexUpdate {
+		return ddbtypes.GlobalSecondaryIndexUpdate{Create: &ddbtypes.CreateGlobalSecondaryIndexAction{
+			IndexName:  aws.String(name),
+			KeySchema:  []ddbtypes.KeySchemaElement{{AttributeName: aws.String(key), KeyType: ddbtypes.KeyTypeHash}},
+			Projection: &ddbtypes.Projection{ProjectionType: ddbtypes.ProjectionTypeAll},
+		}}
+	}
+	drop := ddbtypes.GlobalSecondaryIndexUpdate{Delete: &ddbtypes.DeleteGlobalSecondaryIndexAction{IndexName: aws.String("idx_g1")}}
+	s, n := ddbtypes.ScalarAttributeTypeS, ddbtypes.ScalarAttributeTypeN
+
+	type step struct {
+		attrs  []ddbtypes.AttributeDefinition
+		update ddbtypes.GlobalSecondaryIndexUpdate
+		err    string
+		listed []string
+	}
+
+	tests := []struct {
+		name  string
+		steps []step
+	}{
+		{"S1DeleteResendingTheDefinition", []step{
+			{attrs: []ddbtypes.AttributeDefinition{attr("q", s)}, update: create("idx_g1", "q"), listed: []string{"id:S", "q:S"}},
+			{attrs: []ddbtypes.AttributeDefinition{attr("id", s), attr("q", s)}, update: drop, listed: []string{"id:S", "q:S"}},
+			{attrs: []ddbtypes.AttributeDefinition{attr("q", n)}, update: create("idx_g2", "q"), err: "SchemaElement redefined", listed: []string{"id:S", "q:S"}},
+		}},
+		{"S1bDeleteWithNoDefinitions", []step{
+			{attrs: []ddbtypes.AttributeDefinition{attr("q", s)}, update: create("idx_g1", "q"), listed: []string{"id:S", "q:S"}},
+			{update: drop, listed: []string{"id:S"}},
+			{attrs: []ddbtypes.AttributeDefinition{attr("q", n)}, update: create("idx_g2", "q"), listed: []string{"id:S", "q:N"}},
+		}},
+		{"S2DeletedIndexAttribute", []step{
+			{attrs: []ddbtypes.AttributeDefinition{attr("q", s)}, update: create("idx_g1", "q"), listed: []string{"id:S", "q:S"}},
+			{update: drop, listed: []string{"id:S"}},
+			{attrs: []ddbtypes.AttributeDefinition{attr("x", s)}, update: create("idx_g2", "q"), err: "Attribute q is not defined in AttributeDefinitions", listed: []string{"id:S"}},
+			{attrs: []ddbtypes.AttributeDefinition{attr("id", s)}, update: create("idx_g3", "q"), err: "Attribute q is not defined in AttributeDefinitions", listed: []string{"id:S"}},
+		}},
+		{"S2bSupersededDeclaredAttribute", []step{
+			{attrs: []ddbtypes.AttributeDefinition{attr("q", s), attr("extra", s)}, update: create("idx_g1", "q"), listed: []string{"extra:S", "id:S", "q:S"}},
+			{attrs: []ddbtypes.AttributeDefinition{attr("q2", s)}, update: create("idx_g2", "q2"), listed: []string{"id:S", "q:S", "q2:S"}},
+			{attrs: []ddbtypes.AttributeDefinition{attr("q2", s)}, update: create("idx_g3", "extra"), err: "Attribute extra is not defined in AttributeDefinitions", listed: []string{"id:S", "q:S", "q2:S"}},
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(NewServer())
+			defer ts.Close()
+
+			cli := newTestDynamoClient(t, ts.URL)
+			makeBasicTable(t, cli, "tbl", "id")
+
+			for i, st := range tt.steps {
+				_, err := cli.UpdateTable(context.Background(), &dynamodb.UpdateTableInput{
+					TableName: aws.String("tbl"), AttributeDefinitions: st.attrs, GlobalSecondaryIndexUpdates: []ddbtypes.GlobalSecondaryIndexUpdate{st.update},
+				}, skipInputValidation)
+
+				if st.err == "" {
+					require.NoError(t, err, "step %d", i)
+				} else {
+					var apiErr smithy.APIError
+
+					require.ErrorAs(t, err, &apiErr, "step %d", i)
+					require.Contains(t, apiErr.ErrorMessage(), st.err, "step %d", i)
+				}
+
+				out, err := cli.DescribeTable(context.Background(), &dynamodb.DescribeTableInput{TableName: aws.String("tbl")})
+				require.NoError(t, err)
+
+				sort.Slice(out.Table.AttributeDefinitions, func(i, j int) bool {
+					return aws.ToString(out.Table.AttributeDefinitions[i].AttributeName) < aws.ToString(out.Table.AttributeDefinitions[j].AttributeName)
+				})
+
+				listed := []string{}
+				for _, a := range out.Table.AttributeDefinitions {
+					listed = append(listed, aws.ToString(a.AttributeName)+":"+string(a.AttributeType))
+				}
+				require.Equal(t, st.listed, listed, "step %d", i)
+			}
+		})
+	}
 }

@@ -593,7 +593,45 @@ func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinit
 		return t.Description(name), err
 	}
 
-	return t.applyIndexChanges(name, in.GlobalSecondaryIndexUpdates, created), nil
+	desc := t.applyIndexChanges(name, in.GlobalSecondaryIndexUpdates, created)
+
+	if definitions != nil && needDefinitions {
+		t.forgetUnlistedAttributes()
+		desc.AttributeDefinitions = t.attributeDefinitionsDescription()
+	}
+
+	return desc, nil
+}
+
+// forgetUnlistedAttributes drops the definitions DescribeTable no longer lists, as DynamoDB Local
+// does once an UpdateTable has changed an index: a later request can't rely on them, and can
+// define them again with another type.
+func (t *Table) forgetUnlistedAttributes() {
+	listed := t.listedAttributes()
+
+	for attrName := range t.AttributesDef {
+		if _, ok := listed[attrName]; !ok {
+			delete(t.AttributesDef, attrName)
+		}
+	}
+}
+
+// listedAttributes are the attributes DescribeTable lists: the ones the key schemas of the table
+// and its indexes use, and the ones the last index change declared, when they have a definition.
+func (t *Table) listedAttributes() map[string]struct{} {
+	listed := t.usedAttributes()
+
+	for attrName := range t.declaredAttributes {
+		listed[attrName] = struct{}{}
+	}
+
+	for attrName := range listed {
+		if _, ok := t.AttributesDef[attrName]; !ok {
+			delete(listed, attrName)
+		}
+	}
+
+	return listed
 }
 
 func declaredNames(attrs []*types.AttributeDefinition) map[string]struct{} {
@@ -607,9 +645,10 @@ func declaredNames(attrs []*types.AttributeDefinition) map[string]struct{} {
 }
 
 // updatedDefinitions reads the attribute definitions of an UpdateTable request and returns the
-// ones the table has afterwards: those it had and the ones of the request. DynamoDB Local reads
-// them only when the request changes an index: otherwise it ignores them, with no check at all,
-// and keeps none. A name the request repeats is accepted (the last entry wins), but the type of an
+// ones the table has afterwards: those DescribeTable lists and the ones of the request. DynamoDB
+// Local reads them only when the request changes an index: otherwise it ignores them, with no
+// check at all, and keeps none. It forgets the ones no key uses and the request did not declare,
+// so they need a definition again, which may give another type. A name the request repeats is accepted (the last entry wins), but the type of an
 // attribute the table has can't change, and an index to create needs definitions in its own
 // request. The result is nil when the request has none to read.
 func (t *Table) updatedDefinitions(in *types.UpdateTableInput, needDefinitions bool) (map[string]string, error) {
@@ -621,10 +660,22 @@ func (t *Table) updatedDefinitions(in *types.UpdateTableInput, needDefinitions b
 		return nil, err
 	}
 
+	// ApplyIndexChanges has no request to declare anything: it keeps the definitions of the table
 	definitions := maps.Clone(t.AttributesDef)
 
+	if needDefinitions {
+		listed := t.listedAttributes()
+		definitions = make(map[string]string, len(listed)+len(in.AttributeDefinitions))
+
+		for attrName := range listed {
+			definitions[attrName] = t.AttributesDef[attrName]
+		}
+	}
+
+	known := maps.Clone(definitions)
+
 	for _, attr := range in.AttributeDefinitions {
-		if current, ok := t.AttributesDef[*attr.AttributeName]; ok && current != *attr.AttributeType {
+		if current, ok := known[*attr.AttributeName]; ok && current != *attr.AttributeType {
 			return nil, validationError(msgTypeRedefined, "attribute", *attr.AttributeName, "table", t.Name)
 		}
 
@@ -3581,18 +3632,11 @@ func (t *Table) isOnDemand() bool {
 // and its indexes, and the ones the last index change declared, as DynamoDB does: in the order of the CreateTable request, and by name once an
 // index change has given DynamoDB Local its own order.
 func (t *Table) attributeDefinitionsDescription() []types.AttributeDefinition {
-	used := t.usedAttributes()
-
-	for name := range t.declaredAttributes {
-		used[name] = struct{}{}
-	}
-
+	used := t.listedAttributes()
 	names := make([]string, 0, len(used))
 
 	for attrName := range used {
-		if _, ok := t.AttributesDef[attrName]; ok {
-			names = append(names, attrName)
-		}
+		names = append(names, attrName)
 	}
 
 	if t.attributeOrder != nil {

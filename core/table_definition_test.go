@@ -380,6 +380,106 @@ func TestUpdateTableDescribesDeclaredAttributes(t *testing.T) {
 	require.Equal(t, []string{"gk", "other", "pk"}, describe(table))
 }
 
+// After an UpdateTable that changes an index, DynamoDB Local keeps the definitions of the key of
+// the table and of the indexes that remain, and the ones of that request. It forgets the others,
+// so a later request can define them again, with another type, and can not rely on them.
+func TestUpdateTableForgetsAttributesNoKeyUses(t *testing.T) {
+	create := func(name, attr string) []*types.GlobalSecondaryIndexUpdate {
+		return []*types.GlobalSecondaryIndexUpdate{gsiCreate(new(name), schema(keyEl(attr, "HASH")), gsiAllProjection())}
+	}
+	drop := []*types.GlobalSecondaryIndexUpdate{gsiDelete(new("idx_g1"))}
+	notDefined := func(name string) string { return "Attribute " + name + " is not defined in AttributeDefinitions" }
+
+	// a table with id only, and an index g1 on q
+	withIndexOnQ := func(t *testing.T, attrs ...*types.AttributeDefinition) *Table {
+		t.Helper()
+
+		table := NewTable("described")
+		table.BillingMode = new("PAY_PER_REQUEST")
+		require.NoError(t, table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{attrDef("id", "S")}))
+		require.NoError(t, table.CreatePrimaryIndex(&types.CreateTableInput{KeySchema: hashKeySchema("id")}))
+
+		if attrs == nil {
+			attrs = []*types.AttributeDefinition{attrDef("q", "S")}
+		}
+
+		_, err := updateIndexes(table, "described", attrs, create("idx_g1", "q"))
+		require.NoError(t, err)
+
+		return table
+	}
+	describe := func(table *Table) []string {
+		defs := []string{}
+		for _, d := range table.Description("described").AttributeDefinitions {
+			defs = append(defs, *d.AttributeName+":"+*d.AttributeType)
+		}
+
+		return defs
+	}
+
+	t.Run("DeleteWithNoDefinitionsFreesTheType", func(t *testing.T) { // S1b
+		table := withIndexOnQ(t)
+
+		_, err := updateIndexes(table, "described", nil, drop)
+		require.NoError(t, err)
+		require.Equal(t, []string{"id:S"}, describe(table))
+		require.NotContains(t, table.AttributesDef, "q")
+
+		_, err = updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("q", "N")}, create("idx_g2", "q"))
+		require.NoError(t, err)
+		require.Equal(t, []string{"id:S", "q:N"}, describe(table))
+	})
+
+	t.Run("DeleteResendingTheDefinitionKeepsTheType", func(t *testing.T) { // S1
+		table := withIndexOnQ(t)
+
+		_, err := updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("id", "S"), attrDef("q", "S")}, drop)
+		require.NoError(t, err)
+		require.Equal(t, []string{"id:S", "q:S"}, describe(table))
+
+		_, err = updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("q", "N")}, create("idx_g2", "q"))
+		requireValidation(t, err, "ValidationException", types.WithDetail(msgTypeRedefined, "attribute", "q", "table", "described"))
+		require.Equal(t, []string{"id:S", "q:S"}, describe(table), "a rejected request changes nothing")
+		require.NotContains(t, table.Indexes, "idx_g2")
+	})
+
+	t.Run("DeletedIndexAttributeNeedsItsDefinition", func(t *testing.T) { // S2
+		table := withIndexOnQ(t)
+
+		_, err := updateIndexes(table, "described", nil, drop)
+		require.NoError(t, err)
+
+		for _, attrs := range [][]*types.AttributeDefinition{{attrDef("x", "S")}, {attrDef("id", "S")}} {
+			_, err = updateIndexes(table, "described", attrs, create("idx_g2", "q"))
+			requireValidation(t, err, "ValidationException", notDefined("q"))
+			require.Equal(t, []string{"id:S"}, describe(table))
+		}
+	})
+
+	t.Run("SupersededDeclaredAttributeNeedsItsDefinition", func(t *testing.T) { // S2b
+		table := withIndexOnQ(t, attrDef("q", "S"), attrDef("extra", "S"))
+		require.Equal(t, []string{"extra:S", "id:S", "q:S"}, describe(table))
+
+		_, err := updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("q2", "S")}, create("idx_g2", "q2"))
+		require.NoError(t, err)
+		require.Equal(t, []string{"id:S", "q:S", "q2:S"}, describe(table))
+		require.NotContains(t, table.AttributesDef, "extra")
+
+		_, err = updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("q2", "S")}, create("idx_g3", "extra"))
+		requireValidation(t, err, "ValidationException", notDefined("extra"))
+		require.Equal(t, []string{"id:S", "q:S", "q2:S"}, describe(table))
+	})
+
+	t.Run("RequestDeclaresItsOwnAttributes", func(t *testing.T) {
+		table := withIndexOnQ(t)
+
+		_, err := updateIndexes(table, "described", []*types.AttributeDefinition{attrDef("other", "S")}, drop)
+		require.NoError(t, err)
+		require.Equal(t, []string{"id:S", "other:S"}, describe(table))
+		require.NotContains(t, table.AttributesDef, "q")
+	})
+}
+
 func TestUpdateTableIndexCapacityComesBeforeTheNameAndTheTableSettings(t *testing.T) {
 	table := newDescribedTable(t, "PROVISIONED", throughput(5, 5))
 	attrs := []*types.AttributeDefinition{attrDef("gk", "N")}

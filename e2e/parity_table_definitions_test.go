@@ -595,6 +595,13 @@ func defSendUpdate(ctx context.Context, t *testing.T, client *dynamodb.Client, i
 		outcome = normalizeSDKErrorString(err.Error())
 	}
 
+	return outcome + " | " + defDescribeState(ctx, t, client)
+}
+
+// defDescribeState lists the attribute definitions and the indexes DescribeTable reports.
+func defDescribeState(ctx context.Context, t *testing.T, client *dynamodb.Client) string {
+	t.Helper()
+
 	out, err := client.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String(parityPokemonTable)})
 	require.NoError(t, err)
 
@@ -614,7 +621,7 @@ func defSendUpdate(ctx context.Context, t *testing.T, client *dynamodb.Client, i
 	sort.Strings(attributes)
 	sort.Strings(indexes)
 
-	return outcome + " | attributes: " + strings.Join(attributes, ",") + " | indexes: " + strings.Join(indexes, ",")
+	return "attributes: " + strings.Join(attributes, ",") + " | indexes: " + strings.Join(indexes, ",")
 }
 
 func defCreateIndex(name string, keys ...dynamodbtypes.KeySchemaElement) dynamodbtypes.GlobalSecondaryIndexUpdate {

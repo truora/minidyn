@@ -342,10 +342,15 @@ ADRs for the layers:
     the billing mode enum, then the GSI updates (null action, name, one update
     per index, the online-index limit, exists or missing, the capacity of an
     index update). Then, when the request changes an index, the attribute
-    definitions (each entry, then that no attribute the table has changes type,
-    then, for a create, that there is at least one: Local ignores the
+    definitions (each entry, then that no attribute the table lists changes
+    type, then, for a create, that there is at least one: Local ignores the
     definitions of a request that changes no index, with no check, and keeps
-    none, so a later create defines its attributes again). Then each index to
+    none, so a later create defines its attributes again). The table lists the
+    attributes its key and its indexes use, plus the ones the last request that
+    changed an index declared; once such a request commits Local forgets the
+    others, so a later request can define them again with another type, and
+    can't rely on them (`Table.listedAttributes`). A name a request repeats is
+    accepted, and the last entry wins. Then each index to
     create: its capacity, name (3 to 255 letters, digits, `_`, `-`, `.`),
     projection, key schema shape and key attributes. Last, the settings of the
     table (capacity, then the on-demand limits). A problem with an index change

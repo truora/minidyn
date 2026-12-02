@@ -1,6 +1,6 @@
 # Reject an item over 400 KB where DynamoDB Local does, and size an update once
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

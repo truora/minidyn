@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="122 36 416 416" width="416" height="416" role="img" aria-label="minidyn">
+  <title>minidyn</title>
+  <defs>
+    <linearGradient id="side" x1="196" y1="250" x2="456" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3a9cff"/>
+      <stop offset=".5" stop-color="#2a8ef9"/>
+      <stop offset="1" stop-color="#0b76f6"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1="330" x2="0" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0a6cf6"/>
+      <stop offset=".14" stop-color="#0552e0"/>
+      <stop offset="1" stop-color="#024bd8"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="214" x2="0" y2="282" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4fb0ff"/>
+      <stop offset="1" stop-color="#3ea2ff"/>
+    </linearGradient>
+    <linearGradient id="starLight" x1="172" y1="46" x2="400" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b4ecff"/>
+      <stop offset="1" stop-color="#82dcfc"/>
+    </linearGradient>
+    <linearGradient id="starDeep" x1="330" y1="198" x2="488" y2="355" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5ed8ff"/>
+      <stop offset="1" stop-color="#36c2f6"/>
+    </linearGradient>
+    <clipPath id="upperLeft"><path d="M0 0H528L0 528Z"/></clipPath>
+    <path id="star" d="M330 46L357 171L488 198L357 225L330 355L303 225L172 198L303 171Z"/>
+  </defs>
+  <path d="M196 330V406A130 34 0 0 0 456 406V330Z" fill="url(#base)"/>
+  <path d="M196 247V330A130 34 0 0 0 456 330V247Z" fill="url(#side)"/>
+  <ellipse cx="326" cy="247" rx="130" ry="36" fill="url(#face)"/>
+  <use href="#star" fill="url(#starDeep)"/>
+  <use href="#star" fill="url(#starLight)" clip-path="url(#upperLeft)"/>
+  <circle cx="330" cy="199" r="20" fill="#fff"/>
+</svg>

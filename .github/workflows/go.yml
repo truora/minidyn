@@ -54,7 +54,8 @@ jobs:
         git diff --exit-code server/requests.go
 
   # int is 32 bits on 386, as in TinyGo's WebAssembly build: arithmetic on exponents and sizes
-  # must not wrap there. The runner executes 386 binaries natively.
+  # must not wrap there. The runner executes 386 binaries natively. tools/ is left out, as in
+  # check_coverage.sh: parity-surface type-checks the SDK, which needs cgo for 386.
   test-32bit:
     runs-on: ubuntu-latest
     steps:
@@ -66,7 +67,7 @@ jobs:
         go-version: '1.27'
 
     - name: Test with a 32-bit int
-      run: GOARCH=386 go test $(go list ./... | grep -v '/e2e$')
+      run: GOARCH=386 go test $(go list ./... | grep -v -E '/(e2e|tools/.*)$')
 
 
 

@@ -1,6 +1,6 @@
 # Minidyn — common test entrypoints from the repository root.
 
-.PHONY: test e2e test-all wasm test-tinygo
+.PHONY: test e2e test-all wasm test-tinygo site
 
 # Unit tests: all packages except parity E2E (same scope as qa-engineer).
 test:
@@ -26,3 +26,13 @@ wasm:
 # aws-v2/client are left out: their tests need the SDK's HTTP transport, which TinyGo can't build.
 test-tinygo:
 	$(TINYGO) test -target wasm ./types ./calculate-size ./capacity ./interpreter/... ./core ./wasm
+
+SITE_OUT ?= site
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
+# The browser playground (web/) with the engine, ready for any static file server, for example
+# python3 -m http.server -d site. GitHub Pages publishes it (.github/workflows/pages.yml).
+site:
+	$(MAKE) wasm WASM_OUT=$(SITE_OUT)
+	cp web/style.css web/app.js docs/logo.svg $(SITE_OUT)/
+	sed 's|__MINIDYN_VERSION__|$(VERSION)|' web/index.html > $(SITE_OUT)/index.html

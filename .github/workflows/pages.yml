@@ -1,0 +1,63 @@
+name: Playground
+
+# The browser playground (web/) on GitHub Pages: https://truora.github.io/minidyn/
+# Pull requests that touch it only build it; a published release, or a manual run, deploys it.
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+    - 'web/**'
+    - 'wasm/**'
+    - 'docs/logo.svg'
+    - 'Makefile'
+    - '.github/actions/setup-tinygo/**'
+    - '.github/workflows/pages.yml'
+  release:
+    types: [ published ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        # make site names the version with git describe, which needs the tags.
+        fetch-depth: 0
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.27'
+
+    - name: Set up TinyGo
+      uses: ./.github/actions/setup-tinygo
+
+    - name: Build the site
+      run: |
+        make site
+        ls -l site
+
+    - uses: actions/upload-pages-artifact@v5
+      with:
+        path: site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v5

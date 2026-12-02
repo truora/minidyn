@@ -212,6 +212,15 @@ All calls share one in-memory database that lives as long as the page. See
 [`wasm/doc.go`](wasm/doc.go) and the
 [ADR](docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md).
 
+The [minidyn playground](https://truora.github.io/minidyn/) is built this way: tables, an item
+editor, a Query/Scan builder and a raw console, all running in the browser. It is published from
+[`web/`](web/) with each release. To try changes locally:
+
+```bash
+make site                         # builds site/: the page, the engine and the logo
+python3 -m http.server -d site    # then open http://localhost:8000
+```
+
 ### Failure emulation
 
 minidyn can inject DynamoDB-style failures so you can exercise your error- and

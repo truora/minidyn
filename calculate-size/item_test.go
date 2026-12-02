@@ -94,3 +94,19 @@ func TestListContentSize(t *testing.T) {
 		t.Fatalf("ListContentSize(nil) = %d, want 0", got)
 	}
 }
+
+// A nil binary is how a NULL-like value with no member set reads: 1 byte, the same as a null,
+// where a non-nil empty binary is 0. Both front ends build the same Item, so both size it so.
+func TestSize_NilAndEmptyBinary(t *testing.T) {
+	if got := ListContentSize([]*types.Item{{}}); got != 1 {
+		t.Fatalf("size of a nil B value = %d, want 1", got)
+	}
+
+	if got := ListContentSize([]*types.Item{{B: []byte{}}}); got != 0 {
+		t.Fatalf("size of an empty B value = %d, want 0", got)
+	}
+
+	if got := ItemSize(map[string]*types.Item{"b": {}}); got != 2 {
+		t.Fatalf("ItemSize of a nil B value = %d, want 2", got)
+	}
+}

@@ -183,7 +183,8 @@ func TestUpdateItemSizeLimit(t *testing.T) {
 
 		return err
 	}
-	// the stored item is 300000 bytes; "fill2" is 6 more, and the value
+	// the stored item is 300000 bytes; "fill2" is 5 more, and the value is
+	// what is left to the limit
 	const grown = maxItemBytes - 300000 - len("fill2")
 
 	setup := func(t *testing.T) *Table {
@@ -375,7 +376,7 @@ func TestPutInTransactionDoesNotSizeTheItemAgain(t *testing.T) {
 // list or a map, and as an item: a list counts the sizes of its elements with no overhead of its
 // own, a map the names and the values; nested lists and maps use the item rules. A string, a binary
 // and a set are not checked. Local has no stable order between the size and the numbers and the empty
-// sets (#341); minidyn checks the size first. Over 409600 bytes is "ExpressionAttributeValues contains invalid
+// sets (#341); minidyn checks the numbers and sets first and the size second. Over 409600 bytes is "ExpressionAttributeValues contains invalid
 // value: Item size has exceeded the maximum allowed size for key :v".
 func TestValidateExpressionValuesSize(t *testing.T) {
 	const want = "ExpressionAttributeValues contains invalid value: " + putItemSizeMsg + " for key :v"
@@ -418,11 +419,55 @@ func TestValidateExpressionValuesSize(t *testing.T) {
 		})
 	}
 
-	// minidyn checks the size before the numbers and the empty sets, in any value (its choice, #341)
+	// minidyn checks the numbers and the sets before the size, in any value: Local's order is not
+	// stable (#341), and sizing an unvalidated value would cost time and memory (a huge exponent)
 	big := list(sizedS(maxItemBytes + 1))
-	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {N: new("abc")}}), "Item size has exceeded the maximum allowed size for key :z")
-	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {SS: []*string{}}}), "Item size has exceeded the maximum allowed size for key :z")
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {N: new("abc")}}), "cannot be converted into a number")
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {SS: []*string{}}}), "may not be empty")
 	// with several values over the limit, the lowest name is reported, whatever the map order
 	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": big}), "Item size has exceeded the maximum allowed size for key :a")
-	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": {M: map[string]*types.Item{"k": sizedS(maxItemBytes), "j": {N: new("abc")}}}}), "Item size has exceeded")
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": {M: map[string]*types.Item{"k": sizedS(maxItemBytes), "j": {N: new("abc")}}}}), "cannot be converted into a number")
+}
+
+// The numbers and the sets of the placeholder values are checked before their size (#341 says
+// Local's order is not stable), so a value that is not a number is never sized.
+func TestValidateExpressionValues_NumbersAndSetsBeforeSize(t *testing.T) {
+	big := &types.Item{L: []*types.Item{sizedS(maxItemBytes - 6), {N: new("abc")}}}
+
+	// a list just under the limit with a bad number: the number error, not the size error
+	near := &types.Item{L: []*types.Item{sizedS(409590), {N: new("abc")}}}
+	err := validateExpressionValues(map[string]*types.Item{":v": near})
+	require.ErrorContains(t, err, "A value provided cannot be converted into a number")
+	require.NotContains(t, err.Error(), "Item size")
+
+	err = validateExpressionValues(map[string]*types.Item{":v": big})
+	require.ErrorContains(t, err, "cannot be converted into a number")
+
+	// a binary set with a nil member, next to an oversized list
+	over := &types.Item{L: []*types.Item{sizedS(maxItemBytes + 1)}}
+	err = validateExpressionValues(map[string]*types.Item{":b": {BS: [][]byte{nil}}, ":c": over})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "Item size")
+
+	// a huge exponent is rejected as an overflow before the value is sized
+	huge := &types.Item{L: []*types.Item{{N: new("1e1000000")}}}
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":v": huge}), "Number overflow")
+
+	// and it is not sized: sizing the number allocates about 10 MB in about 50 allocations
+	values := map[string]*types.Item{":v": huge}
+	allocs := testing.AllocsPerRun(20, func() { _ = validateExpressionValues(values) })
+	require.LessOrEqual(t, allocs, 20.0)
+}
+
+// An empty placeholder key is a name like any other: it is reported, and as the lowest one.
+func TestValidateExpressionValuesSize_EmptyKey(t *testing.T) {
+	big := &types.Item{L: []*types.Item{sizedS(maxItemBytes + 1)}}
+
+	err := validateExpressionValuesSize(map[string]*types.Item{"": big})
+	require.ErrorContains(t, err, "Item size has exceeded the maximum allowed size for key  |")
+
+	for range 50 {
+		err = validateExpressionValuesSize(map[string]*types.Item{"": big, ":z": big})
+		require.ErrorContains(t, err, "maximum allowed size for key  |")
+	}
 }

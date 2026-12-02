@@ -55,25 +55,27 @@ func validateUpdatedItemSize(item map[string]*types.Item) error {
 // size is over the limit (#320). DynamoDB Local sizes only those two, as an item: a list counts
 // its elements and a map its names and values, with no overhead of its own, and a string, a binary
 // or a set is not sized. Local has no stable order between this check and the numbers and
-// empty sets (#341); minidyn runs it first. When several values are over, the lowest name is
-// reported; which one Local reports is not stable (#341).
+// empty sets (#341); minidyn checks the numbers and the sets first and the size second. When
+// several values are over, the lowest name is reported; which one Local reports is not stable
+// (#341).
 func validateExpressionValuesSize(m map[string]*types.Item) error {
 	var (
 		failed string
 		size   int
+		found  bool
 	)
 
 	for name, v := range m {
-		if v == nil || (failed != "" && name > failed) {
+		if v == nil || (found && name > failed) {
 			continue
 		}
 
 		if n := placeholderValueSize(v); n > itemSizeLimit {
-			failed, size = name, n
+			failed, size, found = name, n, true
 		}
 	}
 
-	if failed == "" {
+	if !found {
 		return nil
 	}
 

@@ -44,8 +44,10 @@ bytes gives "ExpressionAttributeValues contains invalid value: Item size has exc
 maximum allowed size for key :v". A string, a binary and a set are not checked. Local has
 no stable order between the size and the numbers and empty sets when one request has
 both, in different values or inside one value (it gave either error from run to run,
-#341), so minidyn checks the size first, its own choice. Which of several invalid values
-Local reports is not stable either (#341).
+#341), so minidyn checks the numbers and the sets first and the size second. Sizing a
+value no one had validated also cost time and memory (`1e1000000` inside a list is sized
+as a `big.Rat`), and a nil member of a binary set lost precedence to the size. Which of
+several invalid values Local reports is not stable either (#341).
 
 The first check of Local's update is not reproduced: only the second, which is the
 property the issue asks for (the resulting item). The difference shows only when an
@@ -82,7 +84,8 @@ does neither.
 
 ## References
 
-- `core/item_size.go` — the limit, the texts and the two checks
+- `core/item_size.go` — the limit, the texts and the three checks: `validateItemSize`,
+  `validateUpdatedItemSize` and `validateExpressionValuesSize`
 - `calculate-size/item.go` — `ItemSize`
 - `e2e/parity_item_size_test.go` — the parity cases and the divergence
 - `docs/architecture.md` — D3

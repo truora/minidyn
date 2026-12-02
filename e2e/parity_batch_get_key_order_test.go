@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,18 +33,43 @@ import (
 // "aaa" (an unknown table) and "ekeys" (one with an empty key), "aaa" is reported, and with
 // "zzz" it is the empty key; "ekeys2" comes before "ekeys1", which comes before "ekeys".
 
-type bgRawBody struct{ body string }
+// bgRawBody is a transport that sends body in place of the body of every request.
+type bgRawBody struct {
+	next http.RoundTripper
+	body string
+}
 
-func (d bgRawBody) Do(req *http.Request) (*http.Response, error) {
+func (d bgRawBody) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		_, _ = io.ReadAll(req.Body)
+		_ = req.Body.Close()
 	}
 
+	req = req.Clone(req.Context())
 	req.Body = io.NopCloser(bytes.NewReader([]byte(d.body)))
 	req.ContentLength = int64(len(d.body))
-	req.Header.Del("Content-Length")
+	req.Header.Set("Content-Length", strconv.Itoa(len(d.body)))
 
-	return http.DefaultClient.Do(req) //nolint:gosec // the request goes to the test endpoint
+	return d.next.RoundTrip(req)
+}
+
+// bgRawClient is client with the body of its requests replaced by body. It keeps the HTTP client
+// of the e2e client, so the trace recording still sees the calls.
+func bgRawClient(t *testing.T, client *dynamodb.Client, body string) *dynamodb.Client {
+	t.Helper()
+
+	opts := client.Options()
+
+	httpClient, ok := opts.HTTPClient.(*http.Client)
+	if !ok {
+		t.Fatalf("the e2e client's HTTP client is %T, not *http.Client", opts.HTTPClient)
+	}
+
+	wrapped := *httpClient
+	wrapped.Transport = bgRawBody{next: httpClient.Transport, body: body}
+	opts.HTTPClient = &wrapped
+
+	return dynamodb.New(opts)
 }
 
 func bgTable(name string, keys ...string) string {
@@ -119,7 +145,8 @@ func TestE2E_BatchGetKeyOrder(t *testing.T) {
 		{"ShapeProblemInFirstTableLimitInSecond", bgRequest(bgTable(first, emptyPK), bgTable(second, manyAndOne...))},
 		{"LimitBeforeUnknownTable", bgRequest(bgTable(first, manyAndOne...), bgTable(unknownAfter, good))},
 		{"LimitInUnknownTableFirst", bgRequest(bgTable(unknownBefore, manyAndOne...), bgTable(first, emptyPK))},
-		{"ExactlyTheLimit", bgRequest(bgTable(first, many...), bgTable(unknownAfter, good))},
+		// 99 keys and 1 more in the other table: exactly 100, so the unknown table is what is reported
+		{"ExactlyTheLimit", bgRequest(bgTable(first, many[:99]...), bgTable(unknownAfter, good))},
 
 		// a table that does not exist: against the checks that come before the tables are visited
 		{"UnknownTableAlone", bgRequest(bgTable(unknownBefore, good))},
@@ -148,9 +175,9 @@ func TestE2E_BatchGetKeyOrder(t *testing.T) {
 			RunE2E(t, voRun(func(ctx context.Context, client *dynamodb.Client) string {
 				bdCreateSecondTable(ctx, t, client)
 
-				_, err := client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
+				_, err := bgRawClient(t, client, tt.body).BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
 					RequestItems: map[string]dynamodbtypes.KeysAndAttributes{first: {Keys: []ekItem{{"pk": ekS("a")}}}},
-				}, func(o *dynamodb.Options) { o.HTTPClient = bgRawBody{body: tt.body} })
+				})
 
 				return fuzzErrString(err)
 			}))

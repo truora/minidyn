@@ -2,7 +2,6 @@ package types
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -50,18 +49,13 @@ func TestParseDecimal(t *testing.T) {
 }
 
 // TestParseDecimalLargestExponent pins that the largest exponent text ParseDecimal takes is read
-// as a number far above the range. The exponent is added to an int in ParseDecimal ("d.Exp +="),
-// so on a 32-bit platform 1e2147483647 would wrap negative and read as an underflow; the
-// check only runs where int has 64 bits.
+// as a number far above the range, also where int has 32 bits and the exponent (2^31) does not
+// fit in it.
 func TestParseDecimalLargestExponent(t *testing.T) {
 	t.Parallel()
 
-	if strconv.IntSize < 64 {
-		t.Skip("the exponent sum needs a 64-bit int")
-	}
-
 	d, ok := ParseDecimal("1e2147483647")
-	if !ok || d.Exp != 1<<31 || !errors.Is(d.CheckRange(), ErrNumberOverflow) {
+	if !ok || d.Exp <= maxNumberExp || !errors.Is(d.CheckRange(), ErrNumberOverflow) {
 		t.Errorf("got %+v, %v", d, ok)
 	}
 }
@@ -219,6 +213,9 @@ func TestDecimalCheckRange(t *testing.T) {
 		{"1e-131", ErrNumberUnderflow},
 		{"-9e-131", ErrNumberUnderflow},
 		{"1e-2147483647", ErrNumberUnderflow},
+		// Exponents past what a 32-bit int holds once the digits are counted in.
+		{"-1.5e2147483647", ErrNumberOverflow},
+		{"0.001e-2147483647", ErrNumberUnderflow},
 	}
 
 	for _, tt := range tests {

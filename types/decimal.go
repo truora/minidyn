@@ -73,9 +73,10 @@ func ParseDecimal(s string) (d Decimal, ok bool) {
 		return Decimal{}, false
 	}
 
-	// Each leading zero moves the point one place right of the first significant digit.
+	// Each leading zero moves the point one place right of the first significant digit. The sum
+	// is taken in 64 bits: int is 32 bits on some platforms, where it would wrap.
 	trimmed := strings.TrimLeft(all, "0")
-	d.Exp += len(intPart) - (len(all) - len(trimmed))
+	exp := int64(d.Exp) + int64(len(intPart)-(len(all)-len(trimmed)))
 	d.Digits = strings.TrimRight(trimmed, "0")
 
 	if d.Digits == "" {
@@ -84,11 +85,14 @@ func ParseDecimal(s string) (d Decimal, ok bool) {
 
 	// String writes an exponent beyond 400 as scientific notation, whose exponent is Exp-1. It
 	// must fit the 32 bits ParseDecimal reads, or the text String writes would not parse back
-	// (10e2147483647). int is 32 bits on some platforms, where the sum above already wrapped for
-	// exponents this large.
-	if sci := int64(d.Exp) - 1; sci > math.MaxInt32 {
+	// (10e2147483647).
+	if exp-1 > math.MaxInt32 {
 		return Decimal{}, false
 	}
+
+	// An exponent that does not fit int (1e2147483647 where int is 32 bits) is far outside the
+	// range either way, so it saturates: CheckRange reads it the same.
+	d.Exp = int(min(max(exp, math.MinInt), math.MaxInt))
 
 	return d, true
 }
@@ -205,9 +209,10 @@ func (d Decimal) Add(o Decimal) (Decimal, bool) {
 
 	// Digits are placed from the highest digit of the larger operand down to the lowest digit of
 	// the smaller one. A wider span cannot yield a sum of at most 38 digits, and cutting it off
-	// here keeps an exponent like 1e2000000000 from asking for billions of zeros.
+	// here keeps an exponent like 1e2000000000 from asking for billions of zeros. The span is
+	// measured in 64 bits: where int is 32 bits it would wrap for exponents that far apart.
 	hi, lo := max(d.Exp, o.Exp), min(d.Exp-len(d.Digits), o.Exp-len(o.Digits))
-	if hi-lo > 2*MaxNumberDigits+1 {
+	if int64(hi)-int64(lo) > 2*MaxNumberDigits+1 {
 		return Decimal{}, false
 	}
 

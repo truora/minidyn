@@ -218,6 +218,14 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 		{"NestedKeyNonLiteralIndex", op{cond: "attribute_exists(g[:v])", values: only(":v")}},
 		{"NestedKeySyntaxError", op{cond: "attribute_exists(g.x) AND"}},
 		{"NestedKeyBadNumberValue", op{cond: "g.x = :v", values: ekItem{":v": &dynamodbtypes.AttributeValueMemberN{Value: "abc"}}}},
+		// The operand count of a function is checked before the key paths (a control, then the
+		// nested key paths that come after it).
+		{"OperandCountAlone", op{cond: "begins_with(a)"}},
+		{"NestedGSIKeyOperandCount", op{cond: "attribute_exists(g.x, :v)", values: only(":v")}},
+		{"NestedPKOperandCount", op{cond: "attribute_exists(pk.x, :v)", values: only(":v")}},
+		{"NestedGSIKeyThenOperandCount", op{cond: "attribute_exists(g.x) AND begins_with(a)"}},
+		{"NestedPKThenOperandCount", op{cond: "attribute_exists(pk.x) AND begins_with(a)"}},
+		{"OperandCountThenNestedGSIKey", op{cond: "begins_with(a) AND attribute_exists(g.x)"}},
 	}
 
 	for _, c := range conditions {
@@ -302,6 +310,10 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 		{"IndexTargetThenLocalOperand", op{upd: "SET g.x = :v, zz = l.y", values: only(":v")}},
 		{"IndexOperandThenLocalTarget", op{upd: "SET zz = g.x, l.y = :v", values: only(":v")}},
 		{"IfNotExistsTableKeyMap", op{upd: "SET zz = if_not_exists(pk.x, :v)", values: only(":v")}},
+		// The operand count of the condition comes before the key paths of both expressions.
+		{"NestedGSIKeyThenConditionOperandCount", op{upd: "SET g.x = :v", cond: "begins_with(a)", values: only(":v")}},
+		{"NestedGSIKeyThenConditionOperandCountTwo", op{upd: "SET g.x = :v", cond: "attribute_exists(a, :v)", values: only(":v")}},
+		{"NestedPKTargetThenConditionOperandCount", op{upd: "SET pk.x = :v", cond: "begins_with(a)", values: only(":v")}},
 		{"MissingNonKeyOperandWithNestedCondition", op{upd: "SET zz = a", cond: "attribute_exists(g.x)"}},
 	}
 

@@ -208,7 +208,8 @@ ADRs for the layers:
     used by `Table.Update`, `Put` and `Delete`, and so by a `TransactWriteItems`
     item): its syntax (the list index rules above, a bare `SET`), its list index
     range, its undeclared names, its undefined values, its function operand
-    counts, then the condition. So an undefined value in the update beats a
+    counts, then the condition in the same order (its operand counts too, so
+    they come before the key paths below, whatever the write). So an undefined value in the update beats a
     syntax error, a range error or an undeclared name in the condition, and the
     update's syntax error is reported before the condition is evaluated against
     the item. An undeclared name or an undefined value comes before an unused

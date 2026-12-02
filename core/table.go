@@ -3303,14 +3303,6 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 	}
 
 	if input.ConditionExpression != nil && *input.ConditionExpression != "" {
-		aliases := map[string]string{}
-
-		for k, v := range input.ExpressionAttributeNames {
-			if v != nil {
-				aliases[k] = *v
-			}
-		}
-
 		_, matched, merr := t.matchKey(QueryInput{
 			Index:                     PrimaryIndexName,
 			ExpressionAttributeValues: input.ExpressionAttributeValues,

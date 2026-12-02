@@ -5,10 +5,21 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
 
+const operandCountErr = "Invalid ConditionExpression: Incorrect number of operands for operator or function; operator or function: %s, number of operands: %d"
+
 const tableKeyUpdateErr = "One or more parameter values were invalid: Cannot update attribute %s. This attribute is part of the key"
+
+func itemState(withItem bool) string {
+	if withItem {
+		return "Existing"
+	}
+
+	return "Missing"
+}
 
 func nkwItem() map[string]*types.Item {
 	return map[string]*types.Item{"id": {S: new("p")}, "name": {S: new("n")}}
@@ -44,6 +55,13 @@ func TestWritesRejectNestedKeyPathsInConditions(t *testing.T) { //nolint:gocogni
 		{name: "LocalBeforeGlobal", cond: "attribute_exists(g.x) AND attribute_exists(l.x)", wantErr: nestedKeyErr + "IndexKey: l"},
 		{name: "NonKeyNestedIsFine", cond: "a.x = :v", values: []string{":v"}},
 		{name: "WholeKeyIsFine", cond: "attribute_exists(id)"},
+		// The operand count of a function comes before the nested key paths.
+		{name: "OperandCountAlone", cond: "begins_with(a)", wantErr: fmt.Sprintf(operandCountErr, "begins_with", 1)},
+		{name: "NestedIndexKeyOperandCount", cond: "attribute_exists(g.x, :v)", values: []string{":v"}, wantErr: fmt.Sprintf(operandCountErr, "attribute_exists", 2)},
+		{name: "NestedTableKeyOperandCount", cond: "attribute_exists(id.x, :v)", values: []string{":v"}, wantErr: fmt.Sprintf(operandCountErr, "attribute_exists", 2)},
+		{name: "NestedKeyThenOperandCount", cond: "attribute_exists(g.x) AND begins_with(a)", wantErr: fmt.Sprintf(operandCountErr, "begins_with", 1)},
+		{name: "NestedTableKeyThenOperandCount", cond: "attribute_exists(id.x) AND begins_with(a)", wantErr: fmt.Sprintf(operandCountErr, "begins_with", 1)},
+		{name: "OperandCountThenNestedKey", cond: "begins_with(a) AND attribute_exists(g.x)", wantErr: fmt.Sprintf(operandCountErr, "begins_with", 1)},
 	}
 
 	ops := map[string]func(t *Table, cond string, aliases map[string]string, values map[string]*types.Item) error{
@@ -83,7 +101,7 @@ func TestWritesRejectNestedKeyPathsInConditions(t *testing.T) { //nolint:gocogni
 	for _, tt := range tests {
 		for opName, op := range ops {
 			for _, withItem := range []bool{true, false} {
-				t.Run(tt.name+"/"+opName, func(t *testing.T) {
+				t.Run(tt.name+"/"+opName+"/"+itemState(withItem), func(t *testing.T) {
 					table := createProjectionTable(t, false)
 					if withItem {
 						_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: nkwItem()})
@@ -135,6 +153,11 @@ func TestUpdateRejectsNestedKeyPaths(t *testing.T) { //nolint:gocognit // one ta
 		{name: "ConditionBeforeUpdateIndexKey", update: "SET l.x = :v", cond: "attribute_exists(g.x)", wantErr: nestedKeyErr + "IndexKey: g"},
 		{name: "ConditionBeforeWholeTableKeyTarget", update: "REMOVE id", cond: "attribute_exists(g.x)", wantErr: nestedKeyErr + "IndexKey: g"},
 		{name: "ConditionTableKeyAfterUpdateIndexKey", update: "SET g.x = :v", cond: "attribute_exists(id.x)", wantErr: nestedKeyErr + "Key: id"},
+		// The operand count of the condition comes before every key path.
+		{name: "OperandCountBeforeIndexKeyTarget", update: "SET g.x = :v", cond: "begins_with(a)", wantErr: fmt.Sprintf(operandCountErr, "begins_with", 1)},
+		{name: "OperandCountTwoBeforeIndexKeyTarget", update: "SET g.x = :v", cond: "attribute_exists(a, :v)", wantErr: fmt.Sprintf(operandCountErr, "attribute_exists", 2)},
+		{name: "OperandCountBeforeTableKeyTarget", update: "SET id.x = :v", cond: "begins_with(a)", wantErr: fmt.Sprintf(operandCountErr, "begins_with", 1)},
+		{name: "OperandCountBeforeWholeTableKeyTarget", update: "REMOVE id", cond: "begins_with(a)", wantErr: fmt.Sprintf(operandCountErr, "begins_with", 1)},
 		{name: "UndefinedValueFirst", update: "SET g.x = :nope", wantErr: "Invalid UpdateExpression: An expression attribute value used in expression is not defined; attribute value: :nope"},
 		{name: "NonKeyNestedIsFine", update: "SET a.x = :v, zz = b.y"},
 		{name: "WholeIndexKeyIsFine", update: "SET g = :v, zz = l"},
@@ -142,7 +165,7 @@ func TestUpdateRejectsNestedKeyPaths(t *testing.T) { //nolint:gocognit // one ta
 
 	for _, tt := range tests {
 		for _, withItem := range []bool{true, false} {
-			t.Run(tt.name, func(t *testing.T) {
+			t.Run(tt.name+"/"+itemState(withItem), func(t *testing.T) {
 				table := createProjectionTable(t, false)
 				if withItem {
 					_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: nkwItem()})
@@ -203,4 +226,58 @@ func requireWriteValidationError(t *testing.T, err error, want string) {
 	require.ErrorAs(t, err, &tErr)
 	require.Equal(t, "ValidationException", tErr.Code())
 	require.Equal(t, want, CancellationReasonMessage(err))
+}
+
+// With the native interpreter, the text of a registered matcher or updater is not DynamoDB
+// syntax: a '.' or a '[' in it is no nested key path (#322). The expressions that are not
+// registered are still checked.
+func TestWritesWithNativeInterpreterSkipNestedKeyPathsOfNativeTexts(t *testing.T) {
+	const (
+		nativeCond   = "native.cond[0] id.x"
+		nativeUpdate = "native.update[0] g.x"
+	)
+
+	newTable := func(t *testing.T) *Table {
+		t.Helper()
+
+		table := createProjectionTable(t, false)
+		table.UseNativeInterpreter = true
+		table.NativeInterpreter.AddMatcher(table.Name, interpreter.ExpressionTypeConditional, nativeCond,
+			func(_, _ map[string]*types.Item) bool { return true })
+		table.NativeInterpreter.AddUpdater(table.Name, nativeUpdate, func(_, _ map[string]*types.Item) {})
+
+		return table
+	}
+
+	t.Run("NativeTextsAreNotRejected", func(t *testing.T) {
+		table := newTable(t)
+		cond := nativeCond
+
+		_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: nkwItem(), ConditionExpression: &cond})
+		require.NoError(t, err)
+
+		_, err = table.Update(&types.UpdateItemInput{
+			TableName: &table.Name, Key: nkwItem(), UpdateExpression: nativeUpdate, ConditionExpression: &cond,
+		})
+		require.NoError(t, err)
+
+		_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: nkwItem(), ConditionExpression: &cond})
+		require.NoError(t, err)
+	})
+
+	t.Run("OtherTextsAreStillRejected", func(t *testing.T) {
+		table := newTable(t)
+		cond := "attribute_exists(id.x)"
+
+		_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: nkwItem(), ConditionExpression: &cond})
+		requireWriteValidationError(t, err, nestedKeyErr+"Key: id")
+
+		_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: nkwItem(), ConditionExpression: &cond})
+		requireWriteValidationError(t, err, nestedKeyErr+"Key: id")
+
+		_, err = table.Update(&types.UpdateItemInput{
+			TableName: &table.Name, Key: nkwItem(), UpdateExpression: "SET g.x = :v", ExpressionAttributeValues: nkwValues(":v"),
+		})
+		requireWriteValidationError(t, err, nestedKeyErr+"IndexKey: g")
+	})
 }

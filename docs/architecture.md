@@ -722,17 +722,21 @@ ADRs for the layers:
   exactly one operation is checked with the numbers, item by item in request
   order (`core.ValidateWriteValues`), after the emulated failure, because
   Local reports an invalid number in an earlier item before the shape of a
-  later one. Both come before the table lookup. A `ClientRequestToken` over 36
-  UTF-16 code units (#319) is rejected right after the count, before
-  `ReturnConsumedCapacity` (`core.ValidateClientRequestToken`). For
+  later one. Both come before the table lookup. A `ClientRequestToken` that is
+  set and empty or over 36 UTF-16 code units (#319) is rejected right after
+  the count, before `ReturnConsumedCapacity`
+  (`core.ValidateClientRequestToken`; the empty one is a divergence from
+  Local, which accepts it: the API reference gives a length of 1 to 36). For
   `TransactGetItems` the input shape is the count (`core.ValidateTransactGetCount`:
   Local words an empty list as a null one). Then the entries are walked in
   request order: an entry without a Get (what a null entry decodes to,
-  `core.TransactGetNoGetError`) or with an empty table name answers before
-  `ReturnConsumedCapacity` and the emulated failure, and the first other
-  problem (a missing table, an invalid key, a duplicate) answers after them;
-  the walk stops at the first error of either kind. Local answers a missing
-  table before an invalid mode too; that order is #243.
+  `core.TransactGetNoGetError`) answers before `ReturnConsumedCapacity` and
+  the emulated failure, and the first other problem (a missing table, an
+  empty table name included, an invalid key, a duplicate) answers after them,
+  as in the batches; the walk stops at the first error of either kind.
+  DynamoDB Local ignores an invalid `ReturnConsumedCapacity` on transactions
+  (see `e2e/README.md`), so the order of the mode against the items is
+  pinned by unit tests only.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.

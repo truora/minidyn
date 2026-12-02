@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/interpreter/language"
@@ -42,7 +41,8 @@ const (
 	// one. The over-100 text is TransactWriteItems'.
 	msgTransactGetNull = "Value null at 'transactItems' failed to satisfy constraint: Member must not be null"
 
-	msgClientRequestToken = "Value %s at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36" //nolint:gosec // an error text, not a credential
+	msgClientRequestTokenEmpty = "Value '' at 'clientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1" //nolint:gosec // an error text, not a credential
+	msgClientRequestToken      = "Value %s at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"   //nolint:gosec // an error text, not a credential
 
 	// transactWriteItemLimit is the most items a TransactWriteItems or a TransactGetItems may
 	// hold.
@@ -2744,15 +2744,35 @@ func ValidateTransactGetCount(count int) error {
 // which is what a null entry looks like once decoded. DynamoDB Local answers it with the text of
 // a null list, at the position of the entry among the table and key checks of the items.
 func TransactGetNoGetError(index int) error {
-	return validationError(msgTransactGetNull, "index", strconv.Itoa(index))
+	return validationError(msgTransactGetNull, "index", strconv.Itoa(index), "field", "Get")
 }
 
-// ValidateClientRequestToken rejects a TransactWriteItems ClientRequestToken longer than 36
-// characters. DynamoDB counts UTF-16 code units, so an emoji is two. It comes right after the
-// item count check, before every other check of the request.
-func ValidateClientRequestToken(token string) error {
-	if len(utf16.Encode([]rune(token))) > clientRequestTokenLimit {
-		return validationError(fmt.Sprintf(msgClientRequestToken, token))
+// ValidateClientRequestToken rejects a TransactWriteItems ClientRequestToken that is set and
+// empty or longer than 36 characters. The API reference gives it a length of 1 to 36 (D1);
+// DynamoDB Local accepts an empty one. A nil token is no token: the SDK fills one in when the
+// caller sets none. DynamoDB counts UTF-16 code units, so an emoji is two. It comes right after
+// the item count check, before every other check of the request.
+func ValidateClientRequestToken(token *string) error {
+	if token == nil {
+		return nil
+	}
+
+	if *token == "" {
+		return validationError(msgClientRequestTokenEmpty)
+	}
+
+	units := 0
+
+	for _, r := range *token {
+		units++
+
+		if r > 0xFFFF {
+			units++
+		}
+
+		if units > clientRequestTokenLimit {
+			return validationError(fmt.Sprintf(msgClientRequestToken, *token))
+		}
 	}
 
 	return nil

@@ -2632,26 +2632,29 @@ func TestValidateTransactGetItems(t *testing.T) {
 	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{}))
 
 	// too many items.
+	const overLimit = 101
+
 	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
-		TransactItems: make([]dynamodbtypes.TransactGetItem, batchGetItemRequestsLimit+1),
+		TransactItems: make([]dynamodbtypes.TransactGetItem, overLimit),
 	}))
 
-	// missing Get and empty table name: entry errors, which answer before the mode (#319).
+	// missing Get: an entry error, which answers before the mode (#319).
 	entryErr, itemErr := validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
 	})
 	c.Error(entryErr)
 	c.NoError(itemErr)
 
-	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
-		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(""), Key: id}}},
-	})
-	c.Error(entryErr)
-	c.NoError(itemErr)
-
-	// non-existent table: an item error, which answers after the mode and the failure.
+	// non-existent table, and an empty table name, which is one: item errors, which answer after
+	// the mode and the failure.
 	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String("ghost"), Key: id}}},
+	})
+	c.NoError(entryErr)
+	c.Error(itemErr)
+
+	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
+		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(""), Key: id}}},
 	})
 	c.NoError(entryErr)
 	c.Error(itemErr)

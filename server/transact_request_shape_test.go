@@ -15,7 +15,8 @@ import (
 const (
 	// DynamoDB Local words an empty TransactGetItems list as a null one (#319).
 	transactGetNullMessage = "Value null at 'transactItems' failed to satisfy constraint: Member must not be null"
-	tokenSuffix            = " at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36" //nolint:gosec // an error text, not a credential
+	tokenEmptyMessage      = "Value '' at 'clientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1" //nolint:gosec // an error text, not a credential
+	tokenSuffix            = " at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"           //nolint:gosec // an error text, not a credential
 )
 
 func getManyItems(n int) []TransactGetItem {
@@ -40,6 +41,8 @@ func TestServerTransactGetItemsCount(t *testing.T) {
 		{"HundredAndOne", getManyItems(101), transactTooManyMessage},
 		{"HundredAndOneBeatsMissingTable", append(getManyItems(100), getTransactItem("missing", "x")), transactTooManyMessage},
 		{"HundredAndOneBeatsNoGet", append(getManyItems(100), TransactGetItem{}), transactTooManyMessage},
+		{"NoGet", []TransactGetItem{{}}, transactGetNullMessage + " | index: 0; field: Get"},
+		{"NoGetAfterValid", []TransactGetItem{getTransactItem("pokemons", "1"), {}}, transactGetNullMessage + " | index: 1; field: Get"},
 	}
 
 	for _, tt := range tests {
@@ -56,7 +59,8 @@ func TestServerTransactGetItemsCount(t *testing.T) {
 	})
 }
 
-// TransactWriteItems rejects a ClientRequestToken over 36 characters (UTF-16 code units, as
+// TransactWriteItems rejects a ClientRequestToken that is set and empty (the API reference gives
+// a minimum length of 1; DynamoDB Local accepts it) or over 36 characters (UTF-16 code units, as
 // DynamoDB counts them) after the item count and before every other check, the mode and the
 // items included (#319).
 func TestServerTransactWriteItemsClientRequestToken(t *testing.T) {
@@ -74,6 +78,9 @@ func TestServerTransactWriteItemsClientRequestToken(t *testing.T) {
 			"Emoji", &TransactWriteItemsInput{ClientRequestToken: aws.String(strings.Repeat("\U0001F600", 19)), TransactItems: putManyItems(1)},
 			"Value " + strings.Repeat("\U0001F600", 19) + tokenSuffix,
 		},
+		{"EmptyToken", &TransactWriteItemsInput{ClientRequestToken: aws.String(""), TransactItems: putManyItems(1)}, tokenEmptyMessage},
+		{"EmptyTokenBeforeMode", &TransactWriteItemsInput{ClientRequestToken: aws.String(""), ReturnConsumedCapacity: "FOO", TransactItems: putManyItems(1)}, tokenEmptyMessage},
+		{"EmptyTokenAfterEmptyList", &TransactWriteItemsInput{ClientRequestToken: aws.String(""), TransactItems: []TransactWriteItem{}}, transactEmptyMessage},
 		{"EmptyListFirst", &TransactWriteItemsInput{ClientRequestToken: aws.String(long), TransactItems: []TransactWriteItem{}}, transactEmptyMessage},
 		{"TooManyFirst", &TransactWriteItemsInput{ClientRequestToken: aws.String(long), TransactItems: putManyItems(101)}, transactTooManyMessage},
 		{
@@ -110,7 +117,7 @@ func TestServerTransactWriteItemsClientRequestToken(t *testing.T) {
 	}
 
 	for name, token := range map[string]string{
-		"AtLimit": strings.Repeat("x", 36), "AccentsAtLimit": strings.Repeat("é", 36), "Empty": "",
+		"AtLimit": strings.Repeat("x", 36), "AccentsAtLimit": strings.Repeat("é", 36), "OneCharacter": "x",
 	} {
 		t.Run(name+"IsAccepted", func(t *testing.T) {
 			_, err := newServerWithPokemonTable(t).TransactWriteItems(context.Background(),

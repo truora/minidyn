@@ -15,7 +15,8 @@ import (
 const (
 	// DynamoDB Local words an empty TransactGetItems list as a null one (#319).
 	transactGetNullMessage = "Value null at 'transactItems' failed to satisfy constraint: Member must not be null"
-	tokenSuffix            = " at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36" //nolint:gosec // an error text, not a credential
+	tokenEmptyMessage      = "Value '' at 'clientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1" //nolint:gosec // an error text, not a credential
+	tokenSuffix            = " at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"           //nolint:gosec // an error text, not a credential
 )
 
 func getManyItems(n int) []dynamodbtypes.TransactGetItem {
@@ -41,9 +42,9 @@ func TestTransactGetItemsCount(t *testing.T) {
 		{"HundredAndOne", getManyItems(101), transactTooManyMessage},
 		{"HundredAndOneBeatsMissingTable", append(getManyItems(100), getTransactItem("missing", "x")), transactTooManyMessage},
 		{"HundredAndOneBeatsNoGet", append(getManyItems(100), dynamodbtypes.TransactGetItem{}), transactTooManyMessage},
-		{"NoGet", []dynamodbtypes.TransactGetItem{{}}, transactGetNullMessage},
-		{"NoGetAfterValid", []dynamodbtypes.TransactGetItem{getTransactItem(tableName, "1"), {}}, transactGetNullMessage},
-		{"NoGetBeforeValid", []dynamodbtypes.TransactGetItem{{}, getTransactItem(tableName, "1")}, transactGetNullMessage},
+		{"NoGet", []dynamodbtypes.TransactGetItem{{}}, transactGetNullMessage + " | index: 0; field: Get"},
+		{"NoGetAfterValid", []dynamodbtypes.TransactGetItem{getTransactItem(tableName, "1"), {}}, transactGetNullMessage + " | index: 1; field: Get"},
+		{"NoGetBeforeValid", []dynamodbtypes.TransactGetItem{{}, getTransactItem(tableName, "1")}, transactGetNullMessage + " | index: 0; field: Get"},
 	}
 
 	for _, tt := range tests {
@@ -66,7 +67,8 @@ func TestTransactGetItemsCount(t *testing.T) {
 	})
 }
 
-// TransactWriteItems rejects a ClientRequestToken over 36 characters (UTF-16 code units, as
+// TransactWriteItems rejects a ClientRequestToken that is set and empty (the API reference gives
+// a minimum length of 1; DynamoDB Local accepts it) or over 36 characters (UTF-16 code units, as
 // DynamoDB counts them) after the item count and before every other check, the mode and the
 // items included (#319).
 func TestTransactWriteItemsClientRequestToken(t *testing.T) {
@@ -82,6 +84,9 @@ func TestTransactWriteItemsClientRequestToken(t *testing.T) {
 	}{
 		{"OverLimit", &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(long), TransactItems: putManyItems(1)}, "Value " + long + tokenSuffix},
 		{"Emoji", &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(emoji), TransactItems: putManyItems(1)}, "Value " + emoji + tokenSuffix},
+		{"EmptyToken", &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(""), TransactItems: putManyItems(1)}, tokenEmptyMessage},
+		{"EmptyTokenBeforeMode", &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(""), ReturnConsumedCapacity: "FOO", TransactItems: putManyItems(1)}, tokenEmptyMessage},
+		{"EmptyTokenAfterEmptyList", &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(""), TransactItems: []dynamodbtypes.TransactWriteItem{}}, transactEmptyMessage},
 		{"EmptyListFirst", &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(long), TransactItems: []dynamodbtypes.TransactWriteItem{}}, transactEmptyMessage},
 		{"TooManyFirst", &dynamodb.TransactWriteItemsInput{ClientRequestToken: aws.String(long), TransactItems: putManyItems(101)}, transactTooManyMessage},
 		{
@@ -119,7 +124,7 @@ func TestTransactWriteItemsClientRequestToken(t *testing.T) {
 	}
 
 	for name, token := range map[string]string{
-		"AtLimit": strings.Repeat("x", 36), "AccentsAtLimit": strings.Repeat("é", 36), "Empty": "",
+		"AtLimit": strings.Repeat("x", 36), "AccentsAtLimit": strings.Repeat("é", 36), "OneCharacter": "x",
 	} {
 		t.Run(name+"IsAccepted", func(t *testing.T) {
 			client := NewClient()

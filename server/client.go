@@ -773,7 +773,6 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 
 const (
 	batchWriteItemRequestsLimit = 25
-	batchGetItemRequestsLimit   = 100
 )
 
 // DynamoDB returns this message when a WriteRequest has both Put and Delete, or neither.
@@ -1223,7 +1222,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		return nil, mapKnownError(err)
 	}
 
-	if err := core.ValidateClientRequestToken(aws.ToString(input.ClientRequestToken)); err != nil {
+	if err := core.ValidateClientRequestToken(input.ClientRequestToken); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -1410,11 +1409,11 @@ func transactGetTableNames(input *TransactGetItemsInput) []string {
 }
 
 // validateTransactGetItems walks the items in request order, as DynamoDB Local does, and
-// returns two errors: entryErr for an entry without a Get or with an empty table name, which
-// answers before ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the
-// first other problem (a missing table, an invalid key, a duplicate), which answers after them
-// (that order is #243). The walk stops at the first error of either kind, so an item that comes
-// after an itemErr is never examined. The caller must hold c.mu.
+// returns two errors: entryErr for an entry without a Get, which answers before
+// ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the first other
+// problem (a missing table, an empty table name included, an invalid key, a duplicate), which
+// answers after them (D13). The walk stops at the first error of either kind, so an item that
+// comes after an itemErr is never examined. The caller must hold c.mu.
 func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 
@@ -1428,10 +1427,6 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr
 
 		table, err := c.getTable(tableName)
 		if err != nil {
-			if tableName == "" {
-				return mapKnownError(err), nil
-			}
-
 			return nil, mapKnownError(err)
 		}
 
@@ -1461,8 +1456,8 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 	defer c.mu.Unlock()
 
 	// The order is the batches' (D13): input shape, ReturnConsumedCapacity, the emulated
-	// failure, then each item, except that an entry without a Get or a table name answers
-	// before ReturnConsumedCapacity, as in DynamoDB Local (#319).
+	// failure, then each item, except that an entry without a Get answers before
+	// ReturnConsumedCapacity, as in DynamoDB Local (#319).
 	if err := validateTransactGetItemsShape(input); err != nil {
 		return nil, err
 	}

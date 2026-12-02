@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -101,6 +102,32 @@ func TestTransactWriteItemsCheckOrder(t *testing.T) {
 				}), transactInvalidModeMessage)
 			})
 
+			// The ClientRequestToken is checked right after the item count, before the mode and the
+			// failure.
+			t.Run("TokenBeatsFailure", func(t *testing.T) {
+				for name, tt := range map[string]struct{ token, want string }{
+					"TooLong": {strings.Repeat("x", 37), "Value " + strings.Repeat("x", 37) + tokenSuffix},
+					"Empty":   {"", tokenEmptyMessage},
+				} {
+					t.Run(name, func(t *testing.T) {
+						requireTransactValidation(t, run(&dynamodb.TransactWriteItemsInput{
+							ClientRequestToken: aws.String(tt.token),
+							TransactItems:      []dynamodbtypes.TransactWriteItem{putTransactItem(tableName, "001")},
+						}), tt.want)
+					})
+				}
+			})
+
+			t.Run("TokenBeatsInvalidMode", func(t *testing.T) {
+				long := strings.Repeat("x", 37)
+
+				requireTransactValidation(t, run(&dynamodb.TransactWriteItemsInput{
+					ClientRequestToken:     aws.String(long),
+					ReturnConsumedCapacity: "FOO",
+					TransactItems:          []dynamodbtypes.TransactWriteItem{putTransactItem(tableName, "001")},
+				}), "Value "+long+tokenSuffix)
+			})
+
 			t.Run("FailureBeatsMissingTable", func(t *testing.T) {
 				err := run(&dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{
 					putTransactItem("missing", "001"), putTransactItem(tableName, "002"),
@@ -163,6 +190,16 @@ func TestTransactGetItemsCheckOrder(t *testing.T) {
 				require.ErrorIs(t, err, &emulatedInternalServeError)
 			})
 
+			// An empty table name is a missing table: it answers after the failure, as a named one
+			// does.
+			t.Run("FailureBeatsEmptyTableName", func(t *testing.T) {
+				err := run(&dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{
+					getTransactItem(tableName, "001"), getTransactItem("", "002"),
+				}})
+
+				require.ErrorIs(t, err, &emulatedInternalServeError)
+			})
+
 			t.Run("FailureBeatsDuplicateItems", func(t *testing.T) {
 				err := run(&dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{
 					getTransactItem(tableName, "001"), getTransactItem(tableName, "001"),
@@ -182,9 +219,9 @@ func TestTransactGetItemsCheckOrder(t *testing.T) {
 	}
 }
 
-// The entries are checked in request order before the mode and the emulated failure (#319): a
-// Get-less entry or an empty table name answers first, a missing table named earlier answers
-// before a later Get-less entry, as DynamoDB Local does.
+// The entries are checked in request order (#319): a Get-less entry answers before the mode and
+// the emulated failure, and a missing table (an empty table name is one) answers after them. A
+// missing table named earlier answers before a later Get-less entry, as DynamoDB Local does.
 func TestTransactGetItemsEntriesAreCheckedInOrder(t *testing.T) {
 	run := func(mode dynamodbtypes.ReturnConsumedCapacity, items ...dynamodbtypes.TransactGetItem) error {
 		client := NewClient()
@@ -204,6 +241,6 @@ func TestTransactGetItemsEntriesAreCheckedInOrder(t *testing.T) {
 	requireTransactValidation(t, run("", empty, noTable), transactGetNullMessage)
 	require.ErrorContains(t, run("", noTable, empty), "non-existent table")
 	require.ErrorContains(t, run("", noTable), "non-existent table")
-	require.ErrorContains(t, run("FOO", noTable), "non-existent table")
+	requireTransactValidation(t, run("FOO", noTable), transactInvalidModeMessage)
 	requireTransactValidation(t, run("FOO", getTransactItem("missing", "001")), transactInvalidModeMessage)
 }

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" width="160" alt="minidyn logo: a database cylinder with a four-point star">
+</p>
+
 # minidyn
 
 Amazon DynamoDB testing library written in Go.

@@ -284,8 +284,8 @@ func ExpressionValuePlaceholders(exprs ...string) []string {
 // ValidateExpressionsInOrder checks the expressions of a write one at a time, in the order given,
 // each in full before the next, as DynamoDB Local does for the UpdateExpression and the
 // ConditionExpression of an update (#296): the syntax (a list index that is not a literal, a
-// generic syntax error of an update), a literal index above the range, an undeclared #name, then
-// an undefined :value. Across expressions it is not the order of ValidateExpressionPlaceholders,
+// generic syntax error of an update), a literal index above the range, an undeclared #name, an
+// undefined :value, then a function called with the wrong number of operands. Across expressions it is not the order of ValidateExpressionPlaceholders,
 // which reports every name before any value (#190, a Query).
 func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*types.Item, exprs ...LabeledExpression) error {
 	for _, e := range exprs {
@@ -303,7 +303,7 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 			return err
 		}
 
-		if err := validateUpdateOperandCounts(e); err != nil {
+		if err := validateOperandCounts(e); err != nil {
 			return err
 		}
 	}
@@ -366,16 +366,24 @@ func ValidateSearchPlaceholders(label, expression string, aliases map[string]str
 	return nil
 }
 
-// validateUpdateOperandCounts reports a built-in function of an update expression called with the
-// wrong number of operands. DynamoDB Local looks for it after the undeclared names and undefined
-// values of that expression, and before the condition.
-func validateUpdateOperandCounts(e LabeledExpression) error {
-	if e.Label != "UpdateExpression" || e.SkipSyntax || strings.TrimSpace(e.Expression) == "" {
+// validateOperandCounts reports a built-in function of an update or condition expression called
+// with the wrong number of operands. DynamoDB Local looks for it after the undeclared names and
+// undefined values of that expression, and before the next expression and before the key paths
+// the write checks (#322).
+func validateOperandCounts(e LabeledExpression) error {
+	if e.SkipSyntax || strings.TrimSpace(e.Expression) == "" {
 		return nil
 	}
 
-	if pu := parseUpdate(e.Expression); pu.operandErr != nil {
-		return &operandCountError{expressionType: e.Label, cause: pu.operandErr}
+	switch e.Label {
+	case "UpdateExpression":
+		if pu := parseUpdate(e.Expression); pu.operandErr != nil {
+			return &operandCountError{expressionType: e.Label, cause: pu.operandErr}
+		}
+	case "ConditionExpression":
+		if pc := parseCondition(e.Expression); pc.operandErr != nil {
+			return &operandCountError{expressionType: e.Label, cause: pc.operandErr}
+		}
 	}
 
 	return nil

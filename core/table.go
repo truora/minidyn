@@ -1642,6 +1642,13 @@ func (t *Table) validateNestedKeyPaths(input QueryInput) error {
 		}
 	}
 
+	return t.firstNestedKeyError(nested...)
+}
+
+// firstNestedKeyError names the first key attribute, in keyAttributesInCheckOrder, that the
+// first of the lists of nested roots has, and then the next list, as DynamoDB checks one
+// expression at a time. It is nil when none goes into a key.
+func (t *Table) firstNestedKeyError(nested ...[]string) error {
 	var order []keyAttribute
 
 	for _, roots := range nested {
@@ -1667,6 +1674,33 @@ func (t *Table) validateNestedKeyPaths(input QueryInput) error {
 	}
 
 	return nil
+}
+
+// validateNestedKeyPathsInCondition rejects a write whose ConditionExpression goes into a key
+// attribute of the table or of any index with a map lookup or a list index (#322), as
+// validateNestedKeyPaths does for a filter. A TransactWriteItems ConditionCheck does not apply
+// it: DynamoDB evaluates its condition. It comes after the placeholders and the syntax of the
+// expressions and before everything the write evaluates. A condition without a '.' or a '['
+// allocates nothing.
+func (t *Table) validateNestedKeyPathsInCondition(aliases map[string]string, condition *string) error {
+	if condition == nil || !strings.ContainsAny(*condition, ".[") || t.conditionExpression(condition).SkipSyntax {
+		return nil
+	}
+
+	return t.firstNestedKeyError(interpreter.FilterNestedRootAttributes(*condition, aliases))
+}
+
+// validateNestedKeyPathsInUpdate rejects an UpdateExpression that goes into a key attribute with
+// a map lookup or a list index in a target or an operand (#322). The nested targets of the
+// table's own key are the "part of the key" rejection, which comes before this check, so what
+// is left of them is an operand; an index key is named wherever it sits in the expression.
+func (t *Table) validateNestedKeyPathsInUpdate(aliases map[string]string, update string) error {
+	// The text of a native updater is not DynamoDB syntax.
+	if !strings.ContainsAny(update, ".[") || (t.UseNativeInterpreter && t.NativeInterpreter.HasUpdater(t.Name, update)) {
+		return nil
+	}
+
+	return t.firstNestedKeyError(interpreter.UpdateNestedRootAttributes(update, aliases))
 }
 
 // msgFilterKeyAttribute is DynamoDB's rejection of a Query FilterExpression naming a key attribute.
@@ -2953,6 +2987,10 @@ func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) {
 		return nil, err
 	}
 
+	if err := t.validateNestedKeyPathsInCondition(input.ExpressionAttributeNames, input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
 	item := copyItem(input.Item)
 
 	key, err := t.primaryKeyOf(input.Item)
@@ -3128,6 +3166,12 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
+	// DynamoDB Local reports a nested key path of the condition first, then a target on the
+	// table's key, then a nested key path of the update (#322).
+	if err := t.validateNestedKeyPathsInCondition(input.ExpressionAttributeNames, input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
 	// A parse error leaves no paths: the interpreter reports it later.
 	writtenPaths := interpreter.UpdateTargetPaths(input.UpdateExpression, input.ExpressionAttributeNames)
 
@@ -3137,8 +3181,16 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 			t.KeySchema.HashKey,
 			t.KeySchema.RangeKey,
 		); err != nil {
-			return nil, types.NewError("ValidationException", err.Error(), nil)
+			// Inside a transaction it is the ValidationError cancellation reason of the item.
+			return nil, cancellingError{
+				inner: types.NewError("ValidationException", err.Error(), nil),
+				code:  CancellationReasonCodeValidationError,
+			}
 		}
+	}
+
+	if err := t.validateNestedKeyPathsInUpdate(input.ExpressionAttributeNames, input.UpdateExpression); err != nil {
+		return nil, err
 	}
 
 	// update primary index
@@ -3233,7 +3285,13 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
-	if err := t.validateConditionExpression(deleteAliases(input.ExpressionAttributeNames), input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
+	aliases := deleteAliases(input.ExpressionAttributeNames)
+
+	if err := t.validateConditionExpression(aliases, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
+	if err := t.validateNestedKeyPathsInCondition(aliases, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 
@@ -3245,14 +3303,6 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 	}
 
 	if input.ConditionExpression != nil && *input.ConditionExpression != "" {
-		aliases := map[string]string{}
-
-		for k, v := range input.ExpressionAttributeNames {
-			if v != nil {
-				aliases[k] = *v
-			}
-		}
-
 		_, matched, merr := t.matchKey(QueryInput{
 			Index:                     PrimaryIndexName,
 			ExpressionAttributeValues: input.ExpressionAttributeValues,

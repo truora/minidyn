@@ -75,3 +75,24 @@ func ValidatePathsDoNotTargetPrimaryKey(paths [][]PathElement, hashKey, rangeKey
 
 	return nil
 }
+
+// UpdateNestedRootAttributes returns the top-level attributes a parsed update expression goes
+// into with a map lookup or a list index, in a target or in an operand, once each and in order
+// of first appearance, with expression attribute names resolved through aliases.
+func UpdateNestedRootAttributes(stmt *UpdateStatement, aliases map[string]string) []string {
+	if stmt == nil || stmt.Expression == nil {
+		return nil
+	}
+
+	var exprs []Expression
+
+	walkUpdateActions(stmt.Expression, func(action *ActionExpression) {
+		exprs = append(exprs, action.Left)
+
+		if action.Right != nil {
+			exprs = append(exprs, action.Right)
+		}
+	})
+
+	return NestedRootAttributes(aliases, exprs...)
+}

@@ -1,6 +1,6 @@
 # Reject invalid table names and tables with too many indexes
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

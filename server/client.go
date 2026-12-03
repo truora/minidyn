@@ -1550,7 +1550,7 @@ func (c *Client) runTransactPut(i, n int, put *Put) error {
 		Item:                                mapAttributeValueMapToTypes(put.Item),
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(put.ReturnValuesOnConditionCheckFailure)),
 	}); opErr != nil {
-		return newServerTransactionCancelledError(i, n, opErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemPut, opErr)
 	}
 
 	return nil
@@ -1576,7 +1576,7 @@ func (c *Client) runTransactUpdate(i, n int, update *Update) error {
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(update.ReturnValuesOnConditionCheckFailure)),
 	})
 	if opErr != nil {
-		return newServerTransactionCancelledError(i, n, opErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemUpdate, opErr)
 	}
 
 	return nil
@@ -1600,7 +1600,7 @@ func (c *Client) runTransactDelete(i, n int, del *Delete) error {
 		Key:                                 mapAttributeValueMapToTypes(del.Key),
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(del.ReturnValuesOnConditionCheckFailure)),
 	}); opErr != nil {
-		return newServerTransactionCancelledError(i, n, opErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemDelete, opErr)
 	}
 
 	return nil
@@ -1618,7 +1618,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 	read, kErr := table.GetItem(mapAttributeValueMapToTypes(check.Key), "", nil)
 	if kErr != nil {
-		return newServerTransactionCancelledError(i, n, kErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemConditionCheck, kErr)
 	}
 
 	stored := read.Stored
@@ -1638,13 +1638,13 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 		checkErr := core.ConditionalCheckFailed(&mode, stored)
 
-		return newServerTransactionCancelledError(i, n, checkErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemConditionCheck, checkErr)
 	}
 
 	return nil
 }
 
-func newServerTransactionCancelledError(i, n int, opErr error) error {
+func newServerTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr error) error {
 	// Some validation errors are the cancellation reason of the item, not an error of the request.
 	if code := core.CancellationCodeOf(opErr); code != "" {
 		codes := core.ItemCancellationCodes(i, n, code)
@@ -1674,7 +1674,7 @@ func newServerTransactionCancelledError(i, n int, opErr error) error {
 		reasons[j] = ddbtypes.CancellationReason{Code: aws.String(code)}
 	}
 
-	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage)
+	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage(kind))
 
 	if ccf.Item != nil {
 		reasons[i].Item = mapTypesMapToDDBAttributeValue(ccf.Item)

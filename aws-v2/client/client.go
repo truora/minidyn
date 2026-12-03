@@ -1479,7 +1479,7 @@ func (fd *Client) runTransactPut(i, n int, put *types.Put) error {
 	}
 
 	if _, opErr := table.PutInTransaction(mapDynamoToTypesTransactPut(put)); opErr != nil {
-		return newTransactionCancelledError(i, n, opErr)
+		return newTransactionCancelledError(i, n, core.TransactItemPut, opErr)
 	}
 
 	return nil
@@ -1497,7 +1497,7 @@ func (fd *Client) runTransactUpdate(i, n int, update *types.Update) error {
 
 	_, opErr := table.Update(mapDynamoToTypesTransactUpdate(update))
 	if opErr != nil {
-		return newTransactionCancelledError(i, n, opErr)
+		return newTransactionCancelledError(i, n, core.TransactItemUpdate, opErr)
 	}
 
 	return nil
@@ -1591,7 +1591,7 @@ func (fd *Client) runTransactDelete(i, n int, del *types.Delete) error {
 	}
 
 	if _, opErr := table.Delete(mapDynamoToTypesTransactDelete(del)); opErr != nil {
-		return newTransactionCancelledError(i, n, opErr)
+		return newTransactionCancelledError(i, n, core.TransactItemDelete, opErr)
 	}
 
 	return nil
@@ -1609,7 +1609,7 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 
 	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), "", nil)
 	if kErr != nil {
-		return newTransactionCancelledError(i, n, kErr)
+		return newTransactionCancelledError(i, n, core.TransactItemConditionCheck, kErr)
 	}
 
 	stored := read.Stored
@@ -1629,13 +1629,13 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 
 		checkErr := core.ConditionalCheckFailed(&mode, stored)
 
-		return newTransactionCancelledError(i, n, checkErr)
+		return newTransactionCancelledError(i, n, core.TransactItemConditionCheck, checkErr)
 	}
 
 	return nil
 }
 
-func newTransactionCancelledError(i, n int, opErr error) error {
+func newTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr error) error {
 	// Some validation errors are the cancellation reason of the item, not an error of the request.
 	if code := core.CancellationCodeOf(opErr); code != "" {
 		codes := core.ItemCancellationCodes(i, n, code)
@@ -1665,7 +1665,7 @@ func newTransactionCancelledError(i, n int, opErr error) error {
 		reasons[j] = types.CancellationReason{Code: aws.String(code)}
 	}
 
-	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage)
+	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage(kind))
 
 	if ccf.Item != nil {
 		reasons[i].Item = mapTypesToDynamoMapItem(ccf.Item)

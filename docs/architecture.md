@@ -322,7 +322,13 @@ ADRs for the layers:
   - the key attributes of an item or a key (#163, #213, #274), as Local walks
     them: the table's hash key, then its range key, each missing (which ends
     the walk and is reported where `GetKey` reports it), of another type than
-    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`);
+    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`).
+    A scalar (S, N, B) of another type than declared is "Type mismatch for key"
+    (the `ValidationError` reason of its item in a transaction); any other
+    type (a set, a list, a map, a boolean, a null) is "Invalid attribute value
+    type" (#315), as it is for an index key. A set in a key that has duplicate
+    members or is empty is reported by the value checks above, which come
+    first;
     then the index keys, where one pass over the indexes (LSIs before GSIs, a
     hash key before its range key) reports an empty value, a value of another
     type than the index declares or one over its size limit

@@ -75,12 +75,24 @@ func (ks keySchema) keyAttrValue(attrs map[string]string, item map[string]*types
 	val, err := getItemValue(item, field, attrs[field])
 	if err != nil && !ks.Secondary && errors.Is(err, ErrInvalidAtrributeValue) && attrs[field] != "" {
 		if actual := itemTypeName(item[field]); actual != "" {
-			return nil, fmt.Errorf("%w%s", ErrKeyTypeMismatch,
-				types.Detail("field", field, "expected", attrs[field], "actual", actual))
+			return nil, primaryKeyTypeError(field, attrs[field], actual)
 		}
 	}
 
 	return val, err
+}
+
+// primaryKeyTypeError is the error for the table key attribute field, declared with type want,
+// that holds a value of type actual. DynamoDB words an S, N or B value as a type mismatch and any
+// other type (a set, a list, a map, a boolean, a null) as an invalid attribute value (#315), as it
+// does for an index key (see indexKeyTypeError).
+func primaryKeyTypeError(field, want, actual string) error {
+	cause := ErrInvalidAtrributeValue
+	if isKeyType(actual) {
+		cause = ErrKeyTypeMismatch
+	}
+
+	return fmt.Errorf("%w%s", cause, types.Detail("field", field, "expected", want, "actual", actual))
 }
 
 func itemTypeName(it *types.Item) string {
@@ -303,8 +315,7 @@ func (ks keySchema) firstPrimaryKeyViolation(attrs map[string]string, key map[st
 		}
 
 		if actual := wrongTypeName(value, attrs[attr]); actual != "" {
-			return "", fmt.Errorf("%w%s", ErrKeyTypeMismatch,
-				types.Detail("field", attr, "expected", attrs[attr], "actual", actual))
+			return "", primaryKeyTypeError(attr, attrs[attr], actual)
 		}
 
 		if kind := emptyValueKind(value); kind != "" {

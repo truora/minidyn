@@ -258,6 +258,38 @@ engine's behavior separately:
   index is rejected on both engines with "Size limit exceeded" and a delete
   succeeds. Both tests assert each engine's outcome.
 
+- **An update whose own values are over 400 KB** (#320,
+  `TestE2E_ItemSize_UpdateValuesDivergence`). An item is at most 400 KB (409600
+  bytes), by the developer guide's
+  [item size](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html#limits-items)
+  rules. DynamoDB Local sizes an `UpdateItem` in two steps, with one text, "Item
+  size to update has exceeded the maximum allowed size": it first adds up the
+  target names and the values of the `SET` and `ADD` actions and rejects the
+  request when they are over 409600 bytes by themselves, before the condition,
+  the unused names and values and the `ReturnValuesOnConditionCheckFailure`,
+  and as an error of the whole request in a `TransactWriteItems`; then it sizes
+  the item the update would store, after the condition passed, which is the
+  `ValidationError` reason of the item in a transaction. minidyn does only the
+  second step: a failing condition, an unused name and the transaction's
+  cancellation come first, and the update is rejected when it is the item that
+  is over the limit. Both engines reject every update that would store an item
+  over the limit, and agree on a growing update, at the limit and over it. The
+  test asserts each engine's outcome.
+
+- **An attribute name of about 400 KB** (#320,
+  `TestE2E_ItemSize_LongAttributeNameDivergence`). An item is at most 400 KB
+  (409600 bytes), names included. DynamoDB Local fails a `PutItem` whose item has
+  an attribute name of over 50000 bytes (50001 or more) with a 500
+  `InternalFailure` ("The request processing has failed because of an unknown
+  error, exception or failure"), whatever the size of the item; a name of 50000
+  bytes is stored. It is a limit of Local's JSON parser (Jackson's default
+  maximum field name length, a `StreamConstraintsException`), not DynamoDB's
+  documented limit on attribute names (#344). minidyn has no such limit of its
+  own and reports a name that makes the item over 409600 bytes with
+  the size error, "Item size has exceeded the maximum allowed size", a
+  `ValidationException` like any item over the limit; a name under it is stored.
+  The test asserts each engine's outcome.
+
 - **The on-demand limits of a table in an `UpdateTable` that does not mention
   them** (`TestE2E_UpdateTableKeepsOnDemandThroughput`). DynamoDB Local removes
   the `OnDemandThroughput` of a table in any `UpdateTable` that does not carry

@@ -2898,6 +2898,9 @@ type WriteValues struct {
 	Expressions []string
 	// Item is the Item of a Put and the Key of an Update, a Delete and a ConditionCheck.
 	Item map[string]*types.Item
+	// Put is true when the item is a Put, whose Item is sized (#320). The Key of the other
+	// operations is not.
+	Put bool
 }
 
 // ValidateTransactWriteCount rejects a TransactWriteItems request whose item list is null (null
@@ -2988,6 +2991,13 @@ func ValidateWriteValues(ops []WriteValues) error {
 		if err := validateItemValues(op.Item); err != nil {
 			return err
 		}
+
+		// An item over 400 KB is an error of the whole request, not a cancellation (#320).
+		if op.Put {
+			if err := validateItemSize(op.Item); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil
@@ -3010,6 +3020,13 @@ func validateBatchValues(names []string, requests map[string][]WriteRequest) err
 
 			if err := validateItemValues(values); err != nil {
 				return err
+			}
+
+			// Each put is sized after its numbers, before the keys of any request (#320).
+			if req.Put != nil {
+				if err := validateItemSize(req.Put); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -3162,11 +3179,14 @@ func validateItemValues(m map[string]*types.Item) error {
 // expression before those of the next; with no expression, or for the placeholders they do not
 // name, the one with the lowest name (DynamoDB Local's own choice is not stable).
 func validateExpressionValues(m map[string]*types.Item, exprs ...string) error {
+	// The numbers and sets come first, the size second. Local has no stable order between them
+	// (#341); sizing a value no one has validated would also cost time and memory, a number such
+	// as 1e1000000 inside a list being sized as a big.Rat (#320).
 	if err := types.ValidateExpressionAttributeValues(m, func() []string { return interpreter.ExpressionValuePlaceholders(exprs...) }); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
-	return nil
+	return validateExpressionValuesSize(m)
 }
 
 // checkItemKeyValues rejects an item whose primary key or index key attributes hold an empty value,
@@ -3212,7 +3232,18 @@ func (t *Table) checkedIndexKeysOf(item map[string]*types.Item) (map[string]stri
 
 // Put puts an item into the table. It returns the item it replaced when
 // ReturnValues is ALL_OLD, and nil otherwise (or when there was none).
-func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) { //nolint:gocognit // conditional write, key resolution, GSI updates
+func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) {
+	return t.put(input, true)
+}
+
+// PutInTransaction is Put for the Put of a TransactWriteItems, whose item ValidateWriteValues has
+// already sized: it does not size it again (#320). Do not call it for a request that has not run
+// ValidateWriteValues.
+func (t *Table) PutInTransaction(input *types.PutItemInput) (map[string]*types.Item, error) {
+	return t.put(input, false)
+}
+
+func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types.Item, error) { //nolint:gocognit // conditional write, key resolution, GSI updates
 	if err := ValidateNoneOrAllOldReturnValues(input.ReturnValues); err != nil {
 		return nil, err
 	}
@@ -3221,6 +3252,13 @@ func (t *Table) Put(input *types.PutItemInput) (map[string]*types.Item, error) {
 	// condition values.
 	if err := validateItemValues(input.Item); err != nil {
 		return nil, err
+	}
+
+	// DynamoDB reports an item over 400 KB right after its numbers and sets (#320).
+	if sizeItem {
+		if err := validateItemSize(input.Item); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
@@ -3491,6 +3529,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		Attributes: input.ExpressionAttributeValues,
 		Aliases:    input.ExpressionAttributeNames,
 	})
+	// The size of the result comes after the update has run, and before its index keys (#320).
+	if err == nil {
+		err = validateUpdatedItemSize(item)
+	}
+
 	if err == nil {
 		err = t.validateUpdatedIndexKeys(item)
 	}

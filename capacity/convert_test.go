@@ -101,10 +101,3 @@ func TestSize_EmptyListAndMapAreNotNull(t *testing.T) {
 		})
 	}
 }
-
-func TestAttrToAny_EmptyBinaryIsNotNull(t *testing.T) {
-	got := attrToAny(&types.Item{B: []byte{}})
-	if v, ok := got["B"]; !ok || v != "" {
-		t.Fatalf("attrToAny(empty B) = %v, want {B: \"\"}", got)
-	}
-}

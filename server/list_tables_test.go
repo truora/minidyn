@@ -62,7 +62,7 @@ func TestServerListTablesWithSDKv2(t *testing.T) {
 	require.Len(t, out.TableNames, 6)
 	require.Nil(t, out.LastEvaluatedTableName)
 
-	out, err = cli.ListTables(ctx, &dynamodb.ListTablesInput{ExclusiveStartTableName: aws.String("b")})
+	out, err = cli.ListTables(ctx, &dynamodb.ListTablesInput{ExclusiveStartTableName: aws.String("bbb")})
 	require.NoError(t, err)
 	require.Equal(t, []string{"gamma_1", "zeta"}, out.TableNames)
 

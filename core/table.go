@@ -399,7 +399,8 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 		}
 	}
 
-	return nil
+	// the names come after every key, as DynamoDB Local reads them, and before any table is looked up
+	return validateTableReferences(slices.Sorted(maps.Keys(requests)))
 }
 
 // validateKeyValues rejects the first invalid value of a key of a BatchGetItem, by attribute
@@ -1053,10 +1054,46 @@ func (t *Table) validateIndexThroughput(indexName string, pt *types.ProvisionedT
 	return nil
 }
 
+// validateGlobalIndexCount rejects the creation of an index on a table that already has the most
+// global indexes it can: DynamoDB Local reads it before the capacity, name and key schema of the
+// index to create, as a LimitExceededException (CreateTable's ValidationException has another
+// text).
+func (t *Table) validateGlobalIndexCount(changes []*types.GlobalSecondaryIndexUpdate) error {
+	creates := 0
+
+	for _, change := range changes {
+		if change.Create != nil {
+			creates++
+		}
+	}
+
+	if creates == 0 {
+		return nil
+	}
+
+	existing := 0
+
+	for _, idx := range t.Indexes {
+		if idx.typ == indexTypeGlobal {
+			existing++
+		}
+	}
+
+	if existing+creates > maxGlobalIndexes {
+		return types.NewError("LimitExceededException", types.WithDetail(msgGSILimit, "table", t.Name, "limit", strconv.Itoa(maxGlobalIndexes)), nil)
+	}
+
+	return nil
+}
+
 // buildCreatedIndexes builds, without registering them, the indexes the changes create, checking
 // each one against the attribute definitions the table has once the request applies.
 func (t *Table) buildCreatedIndexes(changes []*types.GlobalSecondaryIndexUpdate, definitions map[string]string, onDemand bool) (map[string]*index, error) {
 	created := map[string]*index{}
+
+	if err := t.validateGlobalIndexCount(changes); err != nil {
+		return nil, err
+	}
 
 	for _, change := range changes {
 		if change.Create == nil {
@@ -1388,6 +1425,11 @@ func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.Loc
 		return validationError(msgLSIOnHashTable, "table", t.Name)
 	}
 
+	// DynamoDB Local counts the local indexes before it reads any of them
+	if len(lsis) > maxLocalIndexes {
+		return validationError(msgTooManyLSIs, "table", t.Name)
+	}
+
 	built := map[string]*index{}
 
 	for _, lsi := range lsis {
@@ -1397,6 +1439,11 @@ func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.Loc
 		}
 
 		built[name] = i
+	}
+
+	// DynamoDB Local counts the global indexes once the local ones were read in full
+	if len(gsis) > maxGlobalIndexes {
+		return validationError(msgTooManyGSIs, "table", t.Name)
 	}
 
 	if gsis != nil && len(gsis) == 0 {
@@ -3092,6 +3139,11 @@ func ValidateBatchWrite(lookup func(name string) (*Table, bool), requests map[st
 		return err
 	}
 
+	// DynamoDB Local checks the name of every table before it looks for any of them
+	if err := validateTableReferences(names); err != nil {
+		return err
+	}
+
 	for _, name := range names {
 		table, ok := lookup(name)
 		if !ok {
@@ -3108,6 +3160,17 @@ func ValidateBatchWrite(lookup func(name string) (*Table, bool), requests map[st
 	}
 
 	return missing
+}
+
+// validateTableReferences checks the table names of a batch request.
+func validateTableReferences(names []string) error {
+	for _, name := range names {
+		if err := ValidateTableReference(name); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // validateWriteRequests validates the requests of one table in order, each one before it is

@@ -41,7 +41,7 @@ func keySizeClient(t *testing.T) *Client {
 	}
 
 	_, err := client.CreateTable(context.Background(), &dynamodb.CreateTableInput{
-		TableName:            aws.String("ks"),
+		TableName:            aws.String("keysz"),
 		BillingMode:          ddbtypes.BillingModePayPerRequest,
 		KeySchema:            []ddbtypes.KeySchemaElement{key("pk", hash), key("sk", rng)},
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{attr("pk"), attr("sk"), attr("g"), attr("gs"), attr("l")},
@@ -80,7 +80,7 @@ func requireCancelled(t *testing.T, err error, reason, message string) {
 func TestKeySizeLimits(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 
 	// at the limits everything works
 	atLimit := keySizeItem(map[string]ddbtypes.AttributeValue{"pk": keySizeS(2048), "sk": keySizeS(1024), "g": keySizeS(2048), "gs": keySizeS(1024), "l": keySizeS(1024)})
@@ -133,7 +133,7 @@ func TestKeySizeLimits(t *testing.T) {
 			})
 			requireErrorMessagePrefix(t, err, "ValidationException", primaryKeySizeText)
 
-			_, err = client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]ddbtypes.KeysAndAttributes{"ks": {Keys: []map[string]ddbtypes.AttributeValue{key}}}})
+			_, err = client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]ddbtypes.KeysAndAttributes{"keysz": {Keys: []map[string]ddbtypes.AttributeValue{key}}}})
 			requireErrorMessagePrefix(t, err, "ValidationException", primaryKeySizeText)
 		}
 	})
@@ -176,7 +176,7 @@ func TestKeySizeLimits(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				_, err := client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]ddbtypes.WriteRequest{
-					"ks": {put(map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "valid"}}), req.req},
+					"keysz": {put(map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "valid"}}), req.req},
 				}})
 				requireErrorMessagePrefix(t, err, "ValidationException", req.want)
 
@@ -228,7 +228,7 @@ func TestQueryRangeKeySize(t *testing.T) {
 	p := &ddbtypes.AttributeValueMemberS{Value: "p"}
 
 	query := func(index, cond string, values map[string]ddbtypes.AttributeValue) error {
-		in := &dynamodb.QueryInput{TableName: aws.String("ks"), KeyConditionExpression: aws.String(cond), ExpressionAttributeValues: values}
+		in := &dynamodb.QueryInput{TableName: aws.String("keysz"), KeyConditionExpression: aws.String(cond), ExpressionAttributeValues: values}
 		if index != "" {
 			in.IndexName = aws.String(index)
 		}
@@ -260,14 +260,14 @@ func TestQueryRangeKeySize(t *testing.T) {
 
 	// an ExclusiveStartKey is not measured
 	_, err := client.Query(ctx, &dynamodb.QueryInput{
-		TableName: aws.String("ks"), KeyConditionExpression: aws.String("pk = :a"),
+		TableName: aws.String("keysz"), KeyConditionExpression: aws.String("pk = :a"),
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":a": keySizeS(2049)},
 		ExclusiveStartKey:         map[string]ddbtypes.AttributeValue{"pk": keySizeS(2049), "sk": &ddbtypes.AttributeValueMemberS{Value: "s"}},
 	})
 	require.NoError(t, err)
 
 	_, err = client.Scan(ctx, &dynamodb.ScanInput{
-		TableName:         aws.String("ks"),
+		TableName:         aws.String("keysz"),
 		ExclusiveStartKey: map[string]ddbtypes.AttributeValue{"pk": p, "sk": keySizeS(1025)},
 	})
 	require.NoError(t, err)
@@ -280,7 +280,7 @@ func TestUpdateTableBackfillSkipsOversizedKeys(t *testing.T) {
 	client := NewClient()
 
 	_, err := client.CreateTable(ctx, &dynamodb.CreateTableInput{
-		TableName:   aws.String("bf"),
+		TableName:   aws.String("bkf"),
 		BillingMode: ddbtypes.BillingModePayPerRequest,
 		KeySchema:   []ddbtypes.KeySchemaElement{{AttributeName: aws.String("id"), KeyType: ddbtypes.KeyTypeHash}},
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{
@@ -295,12 +295,12 @@ func TestUpdateTableBackfillSkipsOversizedKeys(t *testing.T) {
 			item["big"] = v
 		}
 
-		_, err = client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("bf"), Item: item})
+		_, err = client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("bkf"), Item: item})
 		require.NoError(t, err)
 	}
 
 	_, err = client.UpdateTable(ctx, &dynamodb.UpdateTableInput{
-		TableName:            aws.String("bf"),
+		TableName:            aws.String("bkf"),
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{{AttributeName: aws.String("big"), AttributeType: ddbtypes.ScalarAttributeTypeS}},
 		GlobalSecondaryIndexUpdates: []ddbtypes.GlobalSecondaryIndexUpdate{{Create: &ddbtypes.CreateGlobalSecondaryIndexAction{
 			IndexName:  aws.String("by-big"),
@@ -310,24 +310,24 @@ func TestUpdateTableBackfillSkipsOversizedKeys(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	indexed, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String("bf"), IndexName: aws.String("by-big")})
+	indexed, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String("bkf"), IndexName: aws.String("by-big")})
 	require.NoError(t, err)
 	require.Len(t, indexed.Items, 1)
 	require.Equal(t, "ok", indexed.Items[0]["id"].(*ddbtypes.AttributeValueMemberS).Value)
 
-	all, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String("bf")})
+	all, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String("bkf")})
 	require.NoError(t, err)
 	require.Len(t, all.Items, 3)
 
 	// the item that was left out still violates the index: updating it is rejected
 	_, err = client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: aws.String("bf"), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "big"}},
+		TableName: aws.String("bkf"), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "big"}},
 		UpdateExpression:          aws.String("SET x = :v"),
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "1"}},
 	})
 	requireErrorMessagePrefix(t, err, "ValidationException", indexKeySizeText)
 
-	_, err = client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String("bf"), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "big"}}})
+	_, err = client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String("bkf"), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "big"}}})
 	require.NoError(t, err)
 }
 

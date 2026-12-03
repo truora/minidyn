@@ -246,56 +246,56 @@ func TestValidateBatchGetKeys(t *testing.T) {
 		reqs    reqs
 		message string
 	}{
-		{"valid", reqs{"t": keys(key("1", "a"), key("1", "b")), "u": keys(key("1", "a"))}, ""},
-		{"duplicate", reqs{"t": keys(key("1", "a"), key("1", "a"))}, dupMsg},
-		{"not adjacent", reqs{"t": keys(key("1", "a"), key("2", "a"), key("1", "a"))}, dupMsg},
-		{"duplicate with extra attributes", reqs{"t": keys(key("1", "a", "x", "1"), key("1", "a", "x", "1"))}, dupMsg},
-		{"different extra attributes are not duplicates", reqs{"t": keys(key("1", "a", "x", "1"), key("1", "a", "x", "2"))}, ""},
-		{"duplicate of an empty key", reqs{"t": keys(key("", "a"), key("", "a"))}, dupMsg},
+		{"valid", reqs{"tbl": keys(key("1", "a"), key("1", "b")), "other": keys(key("1", "a"))}, ""},
+		{"duplicate", reqs{"tbl": keys(key("1", "a"), key("1", "a"))}, dupMsg},
+		{"not adjacent", reqs{"tbl": keys(key("1", "a"), key("2", "a"), key("1", "a"))}, dupMsg},
+		{"duplicate with extra attributes", reqs{"tbl": keys(key("1", "a", "x", "1"), key("1", "a", "x", "1"))}, dupMsg},
+		{"different extra attributes are not duplicates", reqs{"tbl": keys(key("1", "a", "x", "1"), key("1", "a", "x", "2"))}, ""},
+		{"duplicate of an empty key", reqs{"tbl": keys(key("", "a"), key("", "a"))}, dupMsg},
 		{"duplicate of a key with a missing attribute", reqs{
-			"t": keys(map[string]*types.Item{"id": s("1")}, map[string]*types.Item{"id": s("1")}),
+			"tbl": keys(map[string]*types.Item{"id": s("1")}, map[string]*types.Item{"id": s("1")}),
 		}, dupMsg},
 		{"duplicate of a key of the wrong type", reqs{
-			"t": keys(map[string]*types.Item{"id": n("1")}, map[string]*types.Item{"id": n("1")}),
+			"tbl": keys(map[string]*types.Item{"id": n("1")}, map[string]*types.Item{"id": n("1")}),
 		}, dupMsg},
 		// the request is compared as it is spelled
 		{"equal numbers spelled differently", reqs{
-			"t": keys(map[string]*types.Item{"id": n("1")}, map[string]*types.Item{"id": n("1.0")}),
+			"tbl": keys(map[string]*types.Item{"id": n("1")}, map[string]*types.Item{"id": n("1.0")}),
 		}, ""},
 		// each key's numbers are read before the key is compared with the earlier ones
-		{"unparsable number twice", reqs{"t": keys(nkey("abc"), nkey("abc"))}, numMsg},
-		{"unparsable number after a duplicate", reqs{"t": keys(nkey("1"), nkey("1"), nkey("abc"))}, dupMsg},
-		{"unparsable number before a duplicate", reqs{"t": keys(nkey("abc"), nkey("1"), nkey("1"))}, numMsg},
-		{"number over 38 digits twice", reqs{"t": keys(nkey(strings.Repeat("1", 39)), nkey(strings.Repeat("1", 39)))}, precisionMsg},
-		{"number out of range twice", reqs{"t": keys(nkey("1e126"), nkey("1e126"))}, overflowMsg},
+		{"unparsable number twice", reqs{"tbl": keys(nkey("abc"), nkey("abc"))}, numMsg},
+		{"unparsable number after a duplicate", reqs{"tbl": keys(nkey("1"), nkey("1"), nkey("abc"))}, dupMsg},
+		{"unparsable number before a duplicate", reqs{"tbl": keys(nkey("abc"), nkey("1"), nkey("1"))}, numMsg},
+		{"number over 38 digits twice", reqs{"tbl": keys(nkey(strings.Repeat("1", 39)), nkey(strings.Repeat("1", 39)))}, precisionMsg},
+		{"number out of range twice", reqs{"tbl": keys(nkey("1e126"), nkey("1e126"))}, overflowMsg},
 		// an empty set is read with the numbers of its key, ahead of the duplicate it makes, and
 		// ahead of the tables and the limit, as on Local (#294)
-		{"empty set twice", reqs{"t": keys(ekey(), ekey())}, emptySetMsg},
-		{"empty set before a duplicate", reqs{"t": keys(ekey(), nkey("1"), nkey("1"))}, emptySetMsg},
-		{"empty set after a duplicate", reqs{"t": keys(nkey("1"), nkey("1"), ekey())}, dupMsg},
-		{"empty set before an unparsable number", reqs{"t": keys(ekey(), nkey("abc"))}, emptySetMsg},
-		{"empty set after an unparsable number", reqs{"t": keys(nkey("abc"), ekey())}, numMsg},
-		{"empty set as the 101st key", reqs{"t": append(many(100), ekey())}, emptySetMsg},
-		{"empty set in a key of a later table", reqs{"t": many(100), "u": keys(ekey())}, emptySetMsg},
-		{"empty number set", reqs{"t": keys(map[string]*types.Item{"id": {NS: []*string{}}})}, "An number set  may not be empty"},
-		{"empty binary set", reqs{"t": keys(map[string]*types.Item{"id": {BS: [][]byte{}}})}, "Binary sets should not be empty"},
-		{"empty set nested in a key", reqs{"t": keys(map[string]*types.Item{"id": {L: []*types.Item{{SS: []*string{}}}}})}, emptySetMsg},
-		{"duplicate in the second table", reqs{"t": keys(key("1", "a")), "u": keys(key("2", "a"), key("2", "a"))}, dupMsg},
+		{"empty set twice", reqs{"tbl": keys(ekey(), ekey())}, emptySetMsg},
+		{"empty set before a duplicate", reqs{"tbl": keys(ekey(), nkey("1"), nkey("1"))}, emptySetMsg},
+		{"empty set after a duplicate", reqs{"tbl": keys(nkey("1"), nkey("1"), ekey())}, dupMsg},
+		{"empty set before an unparsable number", reqs{"tbl": keys(ekey(), nkey("abc"))}, emptySetMsg},
+		{"empty set after an unparsable number", reqs{"tbl": keys(nkey("abc"), ekey())}, numMsg},
+		{"empty set as the 101st key", reqs{"tbl": append(many(100), ekey())}, emptySetMsg},
+		{"empty set in a key of a later table", reqs{"tbl": many(100), "uuu": keys(ekey())}, emptySetMsg},
+		{"empty number set", reqs{"tbl": keys(map[string]*types.Item{"id": {NS: []*string{}}})}, "An number set  may not be empty"},
+		{"empty binary set", reqs{"tbl": keys(map[string]*types.Item{"id": {BS: [][]byte{}}})}, "Binary sets should not be empty"},
+		{"empty set nested in a key", reqs{"tbl": keys(map[string]*types.Item{"id": {L: []*types.Item{{SS: []*string{}}}}})}, emptySetMsg},
+		{"duplicate in the second table", reqs{"tbl": keys(key("1", "a")), "uuu": keys(key("2", "a"), key("2", "a"))}, dupMsg},
 		{"duplicate in an unknown table", reqs{"zzz": keys(key("1", "a"), key("1", "a"))}, dupMsg},
 		{"no tables", reqs{}, "BatchGetItem must have some requests set"},
-		{"no keys", reqs{"t": nil}, "The list of keys in RequestItems for BatchGetItem is required: t has empty list"},
+		{"no keys", reqs{"tbl": nil}, "The list of keys in RequestItems for BatchGetItem is required: tbl has empty list"},
 		{
 			"no keys in the second table",
-			reqs{"t": keys(key("1", "a")), "u": {}},
-			"The list of keys in RequestItems for BatchGetItem is required: u has empty list",
+			reqs{"tbl": keys(key("1", "a")), "uuu": {}},
+			"The list of keys in RequestItems for BatchGetItem is required: uuu has empty list",
 		},
-		{"100 keys", reqs{"t": many(100)}, ""},
-		{"101 keys", reqs{"t": many(101)}, limitMsg},
-		{"101 keys over two tables", reqs{"t": many(60), "u": many(41)}, limitMsg},
+		{"100 keys", reqs{"tbl": many(100)}, ""},
+		{"101 keys", reqs{"tbl": many(101)}, limitMsg},
+		{"101 keys over two tables", reqs{"tbl": many(60), "uuu": many(41)}, limitMsg},
 		// within a table each key is compared before it is counted
-		{"duplicate as the 101st key", reqs{"t": append(many(100), key("a", "1"))}, dupMsg},
+		{"duplicate as the 101st key", reqs{"tbl": append(many(100), key("a", "1"))}, dupMsg},
 		// tables go by name: t has 100 keys, so the first key of u is the 101st
-		{"duplicate in the table after the limit", reqs{"t": many(100), "u": keys(key("1", "a"), key("1", "a"))}, limitMsg},
+		{"duplicate in the table after the limit", reqs{"tbl": many(100), "uuu": keys(key("1", "a"), key("1", "a"))}, limitMsg},
 	}
 
 	for _, tt := range tests {
@@ -324,7 +324,7 @@ func benchBatchGetKeys(count int) map[string][]map[string]*types.Item {
 		keys[i] = map[string]*types.Item{"id": {S: &a}, "name": {S: &b}}
 	}
 
-	return map[string][]map[string]*types.Item{"t": keys}
+	return map[string][]map[string]*types.Item{"tbl": keys}
 }
 
 // BenchmarkValidateBatchGetKeys100 pins the cost of the duplicate scan of a full BatchGetItem:

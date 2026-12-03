@@ -8,25 +8,25 @@ import (
 )
 
 func TestListTableNames(t *testing.T) {
-	tables := map[string]*Table{"b": nil, "A": nil, "a": nil, "c": nil}
+	tables := map[string]*Table{"bbb": nil, "AAA": nil, "aaa": nil, "ccc": nil}
 	limit := func(n int32) *int32 { return &n }
 
-	names, last, err := ListTableNames(tables, "", nil)
+	names, last, err := ListTableNames(tables, nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, []string{"A", "a", "b", "c"}, names)
+	require.Equal(t, []string{"AAA", "aaa", "bbb", "ccc"}, names)
 	require.Nil(t, last)
 
-	names, last, err = ListTableNames(tables, "", limit(2))
+	names, last, err = ListTableNames(tables, nil, limit(2))
 	require.NoError(t, err)
-	require.Equal(t, []string{"A", "a"}, names)
-	require.Equal(t, "a", *last)
+	require.Equal(t, []string{"AAA", "aaa"}, names)
+	require.Equal(t, "aaa", *last)
 
-	names, last, err = ListTableNames(tables, "a", limit(2))
+	names, last, err = ListTableNames(tables, new("aaa"), limit(2))
 	require.NoError(t, err)
-	require.Equal(t, []string{"b", "c"}, names)
+	require.Equal(t, []string{"bbb", "ccc"}, names)
 	require.Nil(t, last)
 
-	names, last, err = ListTableNames(tables, "c", nil)
+	names, last, err = ListTableNames(tables, new("ccc"), nil)
 	require.NoError(t, err)
 	require.NotNil(t, names)
 	require.Empty(t, names)
@@ -36,7 +36,7 @@ func TestListTableNames(t *testing.T) {
 		0:   "Limit must be greater than or equal to 1",
 		101: "Limit in ListTables must be <= 100",
 	} {
-		_, _, err = ListTableNames(tables, "", limit(n))
+		_, _, err = ListTableNames(tables, nil, limit(n))
 
 		var tErr types.Error
 		require.ErrorAs(t, err, &tErr)

@@ -212,15 +212,15 @@ func TestFailedDeleteOfRegisteredTableKeepsNativeRegistrations(t *testing.T) {
 func TestResetDropsNativeRegistrations(t *testing.T) {
 	c := NewClient()
 
-	lockTestTable(t, c, "a")
-	lockTestTable(t, c, "b")
-	registerNative(c, "a")
-	registerNative(c, "b")
+	lockTestTable(t, c, "tba")
+	lockTestTable(t, c, "tbb")
+	registerNative(c, "tba")
+	registerNative(c, "tbb")
 
 	c.Reset()
 
-	require.False(t, hasNative(c, "a"))
-	require.False(t, hasNative(c, "b"))
+	require.False(t, hasNative(c, "tba"))
+	require.False(t, hasNative(c, "tbb"))
 }
 
 func TestClearTableKeepsNativeRegistrations(t *testing.T) {

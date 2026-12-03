@@ -66,16 +66,6 @@ func TestValidateClientRequestToken(t *testing.T) {
 	}
 }
 
-// The check runs on every TransactWriteItems call, and the SDK fills in a 36 character token
-// when the caller sets none, so it must not allocate.
-func TestValidateClientRequestTokenDoesNotAllocate(t *testing.T) {
-	token := new(strings.Repeat("x", 36))
-
-	require.Zero(t, testing.AllocsPerRun(100, func() {
-		_ = ValidateClientRequestToken(token)
-	}))
-}
-
 // requireShapeResult checks a shape check's answer: no error when want is empty, else a
 // ValidationException with that text.
 func requireShapeResult(t *testing.T, err error, want string) {

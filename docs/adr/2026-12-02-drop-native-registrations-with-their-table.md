@@ -1,6 +1,6 @@
 # Drop native registrations with their table, and let SetInterpreter take any Interpreter
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

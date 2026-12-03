@@ -66,7 +66,7 @@ type Client struct {
 	mu                    sync.Mutex
 	itemCollectionMetrics map[string][]types.ItemCollectionMetrics
 	langInterpreter       *interpreter.Language
-	nativeInterpreter     *interpreter.Native
+	nativeInterpreter     interpreter.Interpreter
 	useNativeInterpreter  bool
 	forceFailureErr       error
 	tableFailureErrs      map[string]error
@@ -249,29 +249,34 @@ func (fd *Client) setIndexActivationDelay(delay time.Duration) {
 	}
 }
 
-// SetInterpreter assigns a native interpreter
+// SetInterpreter assigns the interpreter that tables use once ActivateNativeInterpreter is
+// called. It accepts any Interpreter. A nil one, or a nil *interpreter.Native, panics: it would
+// fail later inside Match or Update.
 func (fd *Client) SetInterpreter(i interpreter.Interpreter) {
-	native, ok := i.(*interpreter.Native)
-	if !ok || native == nil {
+	if native, isNative := i.(*interpreter.Native); i == nil || (isNative && native == nil) {
 		panic("invalid interpreter type")
 	}
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	fd.nativeInterpreter = native
+	fd.nativeInterpreter = i
 
 	for _, table := range fd.tables {
-		table.NativeInterpreter = native
+		table.NativeInterpreter = i
 	}
 }
 
-// GetNativeInterpreter returns native interpreter
+// GetNativeInterpreter returns the native interpreter, which AddMatcher and AddUpdater register
+// expressions on. It returns nil after SetInterpreter was given an Interpreter that is not a
+// *interpreter.Native: register on the one you set.
 func (fd *Client) GetNativeInterpreter() *interpreter.Native {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	return fd.nativeInterpreter
+	native, _ := fd.nativeInterpreter.(*interpreter.Native)
+
+	return native
 }
 
 // CreateTable creates a new table
@@ -355,6 +360,7 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 	desc := mapTypesToDynamoTableDescription(table.Description(tableName))
 
+	table.ForgetNativeRegistrations()
 	delete(fd.tables, tableName)
 
 	return &dynamodb.DeleteTableOutput{

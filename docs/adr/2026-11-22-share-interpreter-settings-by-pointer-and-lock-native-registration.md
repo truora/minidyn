@@ -63,6 +63,10 @@ registration may see the old or the new matcher.
 
 **Neutral.** `NewTable` allocates defaults that the front ends then replace.
 
+**Update 2026-12-02 (#297, #298):** `core.Table.NativeInterpreter` is now an
+`interpreter.Interpreter`, and a table's registrations are dropped when it is deleted. See
+`2026-12-02-drop-native-registrations-with-their-table.md`.
+
 ## References
 
 - `core/table.go` — the `Table` fields and `NewTable`

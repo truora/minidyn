@@ -115,3 +115,87 @@ func TestNativeRegistrationRacesOperations(t *testing.T) {
 
 	wg.Wait()
 }
+
+func registerNative(c *Client, table string) {
+	native := c.nativeInterpreter
+	native.AddMatcher(table, interpreter.ExpressionTypeConditional, "always_false", func(_, _ map[string]*types.Item) bool { return false })
+	native.AddMatcher(table, interpreter.ExpressionTypeFilter, "f", func(_, _ map[string]*types.Item) bool { return true })
+	native.AddMatcher(table, interpreter.ExpressionTypeKey, "k", func(_, _ map[string]*types.Item) bool { return true })
+	native.AddUpdater(table, "SET x = :v", func(_, _ map[string]*types.Item) {})
+}
+
+func hasNative(c *Client, table string) bool {
+	native := c.nativeInterpreter
+
+	return native.HasMatcher(table, "always_false", interpreter.ExpressionTypeConditional) ||
+		native.HasMatcher(table, "f", interpreter.ExpressionTypeFilter) ||
+		native.HasMatcher(table, "k", interpreter.ExpressionTypeKey) ||
+		native.HasUpdater(table, "SET x = :v")
+}
+
+// #298: the registrations live as long as the table.
+func TestDeleteTableDropsNativeRegistrations(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+
+	lockTestTable(t, c, "gone")
+	lockTestTable(t, c, "kept")
+	registerNative(c, "gone")
+	registerNative(c, "kept")
+
+	_, err := c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("gone")})
+	require.NoError(t, err)
+
+	require.False(t, hasNative(c, "gone"))
+	require.True(t, hasNative(c, "kept"))
+
+	lockTestTable(t, c, "gone")
+	c.mu.Lock()
+	c.tables["gone"].UseNativeInterpreter = true
+	c.mu.Unlock()
+
+	_, err = c.PutItem(ctx, &PutItemInput{
+		TableName:           aws.String("gone"),
+		Item:                lockTestItem("1"),
+		ConditionExpression: aws.String("always_false"),
+	})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "ConditionalCheckFailed")
+}
+
+func TestFailedDeleteTableKeepsNativeRegistrations(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+
+	lockTestTable(t, c, "main")
+	registerNative(c, "main")
+
+	_, err := c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("nope")})
+	require.Error(t, err)
+	require.True(t, hasNative(c, "main"))
+}
+
+func TestResetDropsNativeRegistrations(t *testing.T) {
+	c := NewClient()
+
+	lockTestTable(t, c, "a")
+	lockTestTable(t, c, "b")
+	registerNative(c, "a")
+	registerNative(c, "b")
+
+	c.Reset()
+
+	require.False(t, hasNative(c, "a"))
+	require.False(t, hasNative(c, "b"))
+}
+
+func TestClearTableKeepsNativeRegistrations(t *testing.T) {
+	c := NewClient()
+
+	lockTestTable(t, c, "main")
+	registerNative(c, "main")
+
+	require.NoError(t, c.ClearTable("main"))
+	c.ClearAllTables()
+	require.True(t, hasNative(c, "main"))
+}

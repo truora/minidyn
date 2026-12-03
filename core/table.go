@@ -113,7 +113,7 @@ type Table struct {
 	// billing mode summary after the table goes back to provisioned.
 	wasPayPerRequest     bool
 	UseNativeInterpreter bool
-	NativeInterpreter    *interpreter.Native
+	NativeInterpreter    interpreter.Interpreter
 	LangInterpreter      *interpreter.Language
 	IndexActivationDelay time.Duration
 }
@@ -1502,7 +1502,7 @@ func (t *Table) conditionExpression(condition *string) interpreter.LabeledExpres
 
 	return interpreter.LabeledExpression{
 		Label: "ConditionExpression", Expression: expression,
-		SkipSyntax: t.UseNativeInterpreter && t.NativeInterpreter.HasMatcher(t.Name, expression, interpreter.ExpressionTypeConditional),
+		SkipSyntax: t.nativeHasMatcher(expression, interpreter.ExpressionTypeConditional),
 	}
 }
 
@@ -1897,7 +1897,7 @@ func (t *Table) validateNestedKeyPathsInCondition(aliases map[string]string, con
 // is left of them is an operand; an index key is named wherever it sits in the expression.
 func (t *Table) validateNestedKeyPathsInUpdate(aliases map[string]string, update string) error {
 	// The text of a native updater is not DynamoDB syntax.
-	if !strings.ContainsAny(update, ".[") || (t.UseNativeInterpreter && t.NativeInterpreter.HasUpdater(t.Name, update)) {
+	if !strings.ContainsAny(update, ".[") || t.nativeHasUpdater(update) {
 		return nil
 	}
 
@@ -2583,6 +2583,28 @@ func (t *Table) getLastKey(item map[string]*types.Item, limit, count, scanned, k
 	}
 
 	return key
+}
+
+// nativeHasMatcher reports whether the native interpreter is on and owns the text of the expression.
+func (t *Table) nativeHasMatcher(expression string, kind interpreter.ExpressionType) bool {
+	lookup, ok := t.NativeInterpreter.(interpreter.MatcherLookup)
+
+	return t.UseNativeInterpreter && ok && lookup.HasMatcher(t.Name, expression, kind)
+}
+
+// nativeHasUpdater is nativeHasMatcher for update expressions.
+func (t *Table) nativeHasUpdater(expression string) bool {
+	lookup, ok := t.NativeInterpreter.(interpreter.UpdaterLookup)
+
+	return t.UseNativeInterpreter && ok && lookup.HasUpdater(t.Name, expression)
+}
+
+// ForgetNativeRegistrations drops what the native interpreter holds for this table, when it
+// keeps state per table. The front ends call it when they delete the table (#298).
+func (t *Table) ForgetNativeRegistrations() {
+	if forgetter, ok := t.NativeInterpreter.(interpreter.TableForgetter); ok {
+		forgetter.ForgetTable(t.Name)
+	}
 }
 
 // InterpreterMatch evaluates a match expression against an item
@@ -3450,7 +3472,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		interpreter.LabeledExpression{
 			Label: "UpdateExpression", Expression: input.UpdateExpression,
 			// The text of a native updater is not DynamoDB syntax.
-			SkipSyntax: t.UseNativeInterpreter && t.NativeInterpreter.HasUpdater(t.Name, input.UpdateExpression),
+			SkipSyntax: t.nativeHasUpdater(input.UpdateExpression),
 		},
 		t.conditionExpression(input.ConditionExpression),
 	); err != nil {

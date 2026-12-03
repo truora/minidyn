@@ -18,6 +18,8 @@ type MatcherFunc func(map[string]*types.Item, map[string]*types.Item) bool
 // Native simple interpreter using pure go functions. A Native is shared by pointer with
 // every table of a client, and its maps are guarded by its own mutex, so registering
 // expressions is safe while operations run. Matchers and updaters run outside that mutex.
+// A registration lives as long as its table: deleting the table, or resetting the client,
+// drops it (ForgetTable). Clearing the data of a table keeps it.
 type Native struct {
 	mu                   sync.RWMutex
 	filterExpressions    map[string]MatcherFunc
@@ -148,5 +150,27 @@ func (ni *Native) AddMatcher(tablename string, t ExpressionType, expr string, ma
 		ni.writeCondExpressions[tablename+"|"+key] = matcher
 	default:
 		panic("NativeInterpreter: unsupported expression type")
+	}
+}
+
+// ForgetTable drops every matcher and updater registered for the table. The front ends call it
+// when the table is deleted, so a table created again with the same name does not inherit them.
+func (ni *Native) ForgetTable(tablename string) {
+	prefix := tablename + "|"
+
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+
+	dropPrefix(ni.filterExpressions, prefix)
+	dropPrefix(ni.keyExpressions, prefix)
+	dropPrefix(ni.writeCondExpressions, prefix)
+	dropPrefix(ni.updateExpressions, prefix)
+}
+
+func dropPrefix[V any](m map[string]V, prefix string) {
+	for key := range m {
+		if strings.HasPrefix(key, prefix) {
+			delete(m, key)
+		}
 	}
 }

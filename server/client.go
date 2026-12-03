@@ -300,6 +300,8 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 	}
 
 	desc := describeTableJSON(table.Description(tableName))
+
+	table.ForgetNativeRegistrations()
 	delete(c.tables, tableName)
 
 	return &DeleteTableOutput{TableDescription: desc}, nil
@@ -380,7 +382,8 @@ func (c *Client) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for name := range c.tables {
+	for name, table := range c.tables {
+		table.ForgetNativeRegistrations()
 		delete(c.tables, name)
 	}
 }

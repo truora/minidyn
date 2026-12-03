@@ -614,31 +614,39 @@ func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt
 }
 
 // getItemLocked is GetItem for callers that hold fd.mu.
-func (fd *Client) getItemLocked(_ context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+func (fd *Client) getItemLocked(ctx context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+	out, _, err := fd.getItemStoredLocked(ctx, input)
+
+	return out, err
+}
+
+// getItemStoredLocked is getItemLocked that also returns the item a read is billed by: the stored
+// item, whatever the projection, or the key when nothing is stored.
+func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, map[string]*mtypes.Item, error) {
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
+		return nil, nil, mapKnownError(modeErr)
 	}
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
+		return nil, nil, ferr
 	}
 
 	err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression))
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	table, err := fd.getTable(aws.ToString(input.TableName))
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	keyMap := mapDynamoToTypesMapItem(input.Key)
 
 	read, err := table.GetItem(keyMap, aws.ToString(input.ProjectionExpression), input.ExpressionAttributeNames)
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	item := mapTypesToDynamoMapItem(read.Projected)
@@ -647,12 +655,12 @@ func (fd *Client) getItemLocked(_ context.Context, input *dynamodb.GetItemInput)
 		Item: copyItem(item),
 	}
 
-	if mode != capacity.ModeNone {
-		sizeSource := read.Stored
-		if len(sizeSource) == 0 {
-			sizeSource = keyMap
-		}
+	sizeSource := read.Stored
+	if len(sizeSource) == 0 {
+		sizeSource = keyMap
+	}
 
+	if mode != capacity.ModeNone {
 		output.ConsumedCapacity = toSDKConsumed(capacity.ForRead(
 			mode,
 			aws.ToString(input.TableName), "", "",
@@ -660,7 +668,7 @@ func (fd *Client) getItemLocked(_ context.Context, input *dynamodb.GetItemInput)
 		))
 	}
 
-	return output, nil
+	return output, sizeSource, nil
 }
 
 // Query mock response for dynamodb
@@ -1430,7 +1438,7 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 	for _, item := range input.TransactItems {
 		get := item.Get
 
-		out, err := fd.getItemLocked(ctx, &dynamodb.GetItemInput{
+		out, stored, err := fd.getItemStoredLocked(ctx, &dynamodb.GetItemInput{
 			TableName:                get.TableName,
 			Key:                      get.Key,
 			ExpressionAttributeNames: get.ExpressionAttributeNames,
@@ -1442,8 +1450,9 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 
 		responses = append(responses, types.ItemResponse{Item: out.Item})
 
+		// A read is billed by the stored item, whatever the projection (#282).
 		if mode != capacity.ModeNone {
-			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(mapDynamoToTypesMapItem(out.Item)))
+			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(stored))
 		}
 	}
 

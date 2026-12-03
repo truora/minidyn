@@ -494,3 +494,28 @@ func TestBatchGetItemBillsTheStoredItem(t *testing.T) {
 		require.Equal(t, tt.want, aws.ToFloat64(out.ConsumedCapacity[0].CapacityUnits))
 	}
 }
+
+// TransactGetItems bills each Get by the stored item, whatever the ProjectionExpression (#282),
+// doubled for the transaction.
+func TestTransactGetItemsBillsTheStoredItem(t *testing.T) {
+	client := NewClient()
+	ctx := context.Background()
+	require.NoError(t, ensurePokemonTable(client))
+
+	_, err := client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(tableName), Item: map[string]dynamodbtypes.AttributeValue{
+		"id": &dynamodbtypes.AttributeValueMemberS{Value: "big"},
+		"t":  &dynamodbtypes.AttributeValueMemberS{Value: "x"},
+		"b":  &dynamodbtypes.AttributeValueMemberS{Value: strings.Repeat("x", 20000)},
+	}})
+	require.NoError(t, err)
+
+	out, err := client.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{
+		ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacityTotal,
+		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{
+			TableName: aws.String(tableName), Key: keyID("big"), ProjectionExpression: aws.String("t"),
+		}}},
+	})
+	require.NoError(t, err)
+	require.Len(t, out.ConsumedCapacity, 1)
+	require.Equal(t, 10.0, aws.ToFloat64(out.ConsumedCapacity[0].CapacityUnits))
+}

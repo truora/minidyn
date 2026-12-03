@@ -605,42 +605,50 @@ func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutp
 }
 
 // getItemLocked is GetItem for callers that hold c.mu.
-func (c *Client) getItemLocked(_ context.Context, input *GetItemInput) (*GetItemOutput, error) {
+func (c *Client) getItemLocked(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
+	out, _, err := c.getItemStoredLocked(ctx, input)
+
+	return out, err
+}
+
+// getItemStoredLocked is getItemLocked that also returns the item a read is billed by: the stored
+// item, whatever the projection, or the key when nothing is stored.
+func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*GetItemOutput, map[string]*types.Item, error) {
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
+		return nil, nil, mapKnownError(modeErr)
 	}
 
 	if ferr := c.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
+		return nil, nil, ferr
 	}
 
 	if err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	table, err := c.getTable(aws.ToString(input.TableName))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	keyMap := mapAttributeValueMapToTypes(input.Key)
 
 	read, err := table.GetItem(keyMap, aws.ToString(input.ProjectionExpression), input.ExpressionAttributeNames)
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	item := mapTypesMapToAttributeValue(read.Projected)
 
 	out := &GetItemOutput{Item: item}
 
-	if mode != capacity.ModeNone {
-		sizeSource := read.Stored
-		if len(sizeSource) == 0 {
-			sizeSource = keyMap
-		}
+	sizeSource := read.Stored
+	if len(sizeSource) == 0 {
+		sizeSource = keyMap
+	}
 
+	if mode != capacity.ModeNone {
 		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
 			mode,
 			aws.ToString(input.TableName), "", "",
@@ -648,7 +656,7 @@ func (c *Client) getItemLocked(_ context.Context, input *GetItemInput) (*GetItem
 		))
 	}
 
-	return out, nil
+	return out, sizeSource, nil
 }
 
 // Query searches items by key condition and optional filter.
@@ -1494,7 +1502,7 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 	for _, item := range input.TransactItems {
 		get := item.Get
 
-		out, err := c.getItemLocked(ctx, &GetItemInput{
+		out, stored, err := c.getItemStoredLocked(ctx, &GetItemInput{
 			TableName:                get.TableName,
 			Key:                      get.Key,
 			ExpressionAttributeNames: get.ExpressionAttributeNames,
@@ -1506,8 +1514,9 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 
 		responses = append(responses, ItemResponse{Item: out.Item})
 
+		// A read is billed by the stored item, whatever the projection (#282).
 		if mode != capacity.ModeNone {
-			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(mapAttributeValueMapToTypes(out.Item)))
+			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(stored))
 		}
 	}
 

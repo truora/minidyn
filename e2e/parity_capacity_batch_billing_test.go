@@ -51,6 +51,38 @@ func TestE2E_BatchGetItemBillsTheStoredItem(t *testing.T) {
 	}
 }
 
+// TestE2E_TransactGetItemsBillsTheStoredItem pins that TransactGetItems bills each Get by the
+// stored size, whatever the ProjectionExpression (#282), as GetItem does (#245) and doubled for
+// the transaction: a 20 KB item read with a projection of one small attribute is 10 units.
+func TestE2E_TransactGetItemsBillsTheStoredItem(t *testing.T) {
+	for _, mode := range []dynamodbtypes.ReturnConsumedCapacity{
+		dynamodbtypes.ReturnConsumedCapacityTotal, dynamodbtypes.ReturnConsumedCapacityIndexes,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			RunE2E(t, func(t *testing.T, client *dynamodb.Client) capacityDetail {
+				t.Helper()
+				ctx := context.Background()
+				parityCreatePokemonTable(ctx, t, client)
+				capacityBigItem(ctx, t, client, "big", 20000)
+
+				out, err := client.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{
+					ReturnConsumedCapacity: mode,
+					TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{
+						TableName:                aws.String(parityPokemonTable),
+						Key:                      capacityKey("big"),
+						ProjectionExpression:     aws.String("#t"),
+						ExpressionAttributeNames: map[string]string{"#t": "type"},
+					}}},
+				})
+				require.NoError(t, err)
+				require.Len(t, out.ConsumedCapacity, 1)
+
+				return detailCapacity(&out.ConsumedCapacity[0])
+			})
+		})
+	}
+}
+
 // batchBillingUnits runs fn against a pay-per-request table keyed by id and returns the TOTAL
 // capacity units of the single ConsumedCapacity entry it reports.
 func batchBillingUnits(t *testing.T, client *dynamodb.Client, fn func(ctx context.Context) ([]dynamodbtypes.ConsumedCapacity, error)) float64 {

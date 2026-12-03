@@ -197,6 +197,14 @@ ADRs for the layers:
     not be empty"). The walk meets it in value order, like the numbers and
     the duplicate members (`types.ValidateItemMap`). A set is empty when its
     slice is non-nil, so the aws-v2 mapper keeps a nil BS empty, not nil;
+  - a duplicate member of a String, Number or Binary Set (#283, #284), worded as
+    Local words it for each type: an SS lists its members as sent (a null one
+    as `null`) in "One or more parameter values were invalid: Input collection
+    [a, b, a] contains duplicates", an NS has no members ("Input collection
+    contains duplicates") and a BS names its type ("... Input collection of type
+    BS contains duplicates."). A Number Set compares its members by value, so
+    `1`, `1.0`, `01`, `1E0` are one member, and so are `0` and `-0`. The
+    attribute path is minidyn's detail after ` | `;
   - a null member of a String, Number or Binary Set (#281), which only raw JSON
     can send: Local words the SS one ("An string set may not have a null string
     as a member") and the NS one (a member that is not a number). A String

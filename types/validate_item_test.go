@@ -77,19 +77,19 @@ func TestValidateItemAttributeValue_stringSet(t *testing.T) {
 		{
 			name:    "duplicate SS top-level",
 			item:    &Item{SS: []*string{new("x"), new("y"), new("x")}},
-			wantErr: "One or more parameter values were invalid: Input collection [x, y, x] contains duplicates.",
+			wantErr: "One or more parameter values were invalid: Input collection [x, y, x] contains duplicates",
 		},
 		{
 			name:    "duplicate SS via nil pointers (empty string)",
 			item:    &Item{SS: []*string{nil, nil}},
-			wantErr: "One or more parameter values were invalid: Input collection [, ] contains duplicates.",
+			wantErr: "One or more parameter values were invalid: Input collection [null, null] contains duplicates",
 		},
 		{
 			name: "nested duplicate SS inside M",
 			item: &Item{M: map[string]*Item{
 				"inner": {SS: []*string{new("p"), new("p")}},
 			}},
-			wantErr: "One or more parameter values were invalid: Input collection [p, p] contains duplicates.",
+			wantErr: "One or more parameter values were invalid: Input collection [p, p] contains duplicates | path: inner",
 		},
 		{
 			name: "nested duplicate SS inside L",
@@ -97,7 +97,7 @@ func TestValidateItemAttributeValue_stringSet(t *testing.T) {
 				{S: new("skip")},
 				{SS: []*string{new("a"), new("b"), new("a")}},
 			}},
-			wantErr: "One or more parameter values were invalid: Input collection [a, b, a] contains duplicates.",
+			wantErr: "One or more parameter values were invalid: Input collection [a, b, a] contains duplicates | path: [1]",
 		},
 	}
 
@@ -127,13 +127,42 @@ func TestValidateItemAttributeValue_numberSet(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name: "unique NS wire strings",
-			item: &Item{NS: []*string{new("1"), new("1.0")}},
+			name: "unique NS values",
+			item: &Item{NS: []*string{new("1"), new("2"), new("1.5")}},
 		},
 		{
-			name:    "duplicate NS compares wire encoding only",
+			name:    "duplicate NS",
 			item:    &Item{NS: []*string{new("42"), new("42")}},
-			wantErr: "One or more parameter values were invalid: Input collection [42, 42] contains duplicates.",
+			wantErr: textDuplicateNumberSet,
+		},
+		{
+			name:    "NS members of the same value in another spelling",
+			item:    &Item{NS: []*string{new("1"), new("1.0")}},
+			wantErr: textDuplicateNumberSet,
+		},
+		{
+			name:    "NS exponent spelling",
+			item:    &Item{NS: []*string{new("100"), new("1E+2")}},
+			wantErr: textDuplicateNumberSet,
+		},
+		{
+			name:    "NS leading zero",
+			item:    &Item{NS: []*string{new("1"), new("01")}},
+			wantErr: textDuplicateNumberSet,
+		},
+		{
+			name:    "NS zero and negative zero",
+			item:    &Item{NS: []*string{new("0"), new("-0")}},
+			wantErr: textDuplicateNumberSet,
+		},
+		{
+			name:    "NS negative trailing zero",
+			item:    &Item{NS: []*string{new("-1"), new("-1.0")}},
+			wantErr: textDuplicateNumberSet,
+		},
+		{
+			name: "NS opposite signs are different",
+			item: &Item{NS: []*string{new("1"), new("-1")}},
 		},
 		{
 			name: "absent NS",
@@ -175,7 +204,7 @@ func TestValidateItemAttributeValue_binarySet(t *testing.T) {
 		{
 			name:    "duplicate BS same bytes",
 			item:    &Item{BS: [][]byte{dup, {9}, dup}},
-			wantErr: "One or more parameter values were invalid: Input collection [AQID, CQ==, AQID] contains duplicates.",
+			wantErr: "One or more parameter values were invalid: Input collection of type BS contains duplicates.",
 		},
 		{
 			name:    "empty BS",
@@ -215,7 +244,7 @@ func TestValidateItemMap(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Equal(t,
-		"One or more parameter values were invalid: Input collection [red, red] contains duplicates.",
+		"One or more parameter values were invalid: Input collection [red, red] contains duplicates | path: colors",
 		err.Error())
 }
 

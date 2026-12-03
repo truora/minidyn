@@ -97,7 +97,7 @@ func TestPut_validatesNumbers(t *testing.T) {
 		"list":      func(n string) *types.Item { return list(nItem("1"), nItem(n)) },
 		"map":       func(n string) *types.Item { return &types.Item{M: map[string]*types.Item{"a": nItem(n)}} },
 		"deep":      func(n string) *types.Item { return list(&types.Item{M: map[string]*types.Item{"a": list(nItem(n))}}) },
-		"set":       func(n string) *types.Item { return ns("1", n) },
+		"set":       func(n string) *types.Item { return ns("-3", n) },
 	}
 
 	for shape, build := range shapes {

@@ -25,7 +25,6 @@ import (
 
 const (
 	batchRequestsLimit                              = 25
-	batchGetItemRequestsLimit                       = 100
 	unusedExpressionAttributeNamesMsg               = "Value provided in ExpressionAttributeNames unused in expressions"
 	unusedExpressionAttributeValuesMsg              = "Value provided in ExpressionAttributeValues unused in expressions"
 	expressionAttributeValuesOnlyWithExpressionsMsg = "ExpressionAttributeValues can only be specified when using expressions"
@@ -1227,12 +1226,16 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	// The order is the batches' (D13): the item count, ReturnConsumedCapacity, the emulated
-	// failure, then each item. That pass checks the numbers and that the item sets exactly one
+	// The order is the batches' (D13): the item count, the ClientRequestToken length
+	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. That pass checks the numbers and that the item sets exactly one
 	// operation together, in request order, as DynamoDB Local does (#291). A
 	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
 	// the single-item operations.
 	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	if err := core.ValidateClientRequestToken(input.ClientRequestToken); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -1319,81 +1322,60 @@ func transactWriteTargets(items []types.TransactWriteItem) []capacity.WriteTarge
 	return targets
 }
 
-// validateTransactGetItemsShape checks the request shape: the number of items, and that each
-// has a Get with a table name.
+// validateTransactGetItemsShape checks the number of items (#319).
 func validateTransactGetItemsShape(input *dynamodb.TransactGetItemsInput) error {
 	if input == nil {
 		return nil
 	}
 
-	count := len(input.TransactItems)
-	if count == 0 {
-		return &smithy.GenericAPIError{
-			Code:    "ValidationException",
-			Message: "1 validation error detected: Value '{}' at 'transactItems' failed to satisfy constraint: Member must have length greater than or equal to 1",
-		}
-	}
-
-	if count > batchGetItemRequestsLimit {
-		return &smithy.GenericAPIError{
-			Code:    "ValidationException",
-			Message: "Too many items requested for the TransactGetItems call",
-		}
-	}
-
-	for _, item := range input.TransactItems {
-		if item.Get == nil {
-			return &smithy.GenericAPIError{
-				Code:    "ValidationException",
-				Message: "transaction item must include Get",
-			}
-		}
-
-		if aws.ToString(item.Get.TableName) == "" {
-			return &smithy.GenericAPIError{
-				Code:    "ValidationException",
-				Message: "TableName must not be null",
-			}
-		}
-	}
-
-	return nil
+	return mapKnownError(core.ValidateTransactGetCount(len(input.TransactItems)))
 }
 
-// transactGetTableNames lists the table of every item of a transaction. The shape is valid.
+// transactGetTableNames lists the table of every item of a transaction that has a Get. The
+// shape is valid.
 func transactGetTableNames(input *dynamodb.TransactGetItemsInput) []string {
 	names := make([]string, 0, len(input.TransactItems))
 
 	for _, item := range input.TransactItems {
-		names = append(names, aws.ToString(item.Get.TableName))
+		if item.Get != nil {
+			names = append(names, aws.ToString(item.Get.TableName))
+		}
 	}
 
 	return names
 }
 
-// validateTransactGetItems checks that every table exists and every key is valid and unique.
-// The caller must hold fd.mu.
-func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput) error {
+// validateTransactGetItems walks the items in request order, as DynamoDB Local does, and
+// returns two errors: entryErr for an entry without a Get, which answers before
+// ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the first other
+// problem (a missing table, an empty table name included, an invalid key, a duplicate), which
+// answers after them (D13). The walk stops at the first error of either kind, so an item that
+// comes after an itemErr is never examined. The caller must hold fd.mu.
+func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput) (entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 
-	for _, item := range input.TransactItems {
+	for i, item := range input.TransactItems {
 		get := item.Get
+		if get == nil {
+			return mapKnownError(core.TransactGetNoGetError(i)), nil
+		}
+
 		tableName := aws.ToString(get.TableName)
 
 		table, err := fd.getTable(tableName)
 		if err != nil {
-			return mapKnownError(err)
+			return nil, mapKnownError(err)
 		}
 
 		key, err := table.CheckedKeyOf(mapDynamoToTypesMapItem(get.Key))
 		if err != nil {
-			return mapKnownError(err)
+			return nil, mapKnownError(err)
 		}
 
 		id := tableName + "|" + key
 
 		if _, exists := seenKeys[id]; exists {
-			return &smithy.GenericAPIError{
+			return nil, &smithy.GenericAPIError{
 				Code:    "ValidationException",
 				Message: "Transaction request cannot include multiple operations on one item",
 			}
@@ -1402,7 +1384,7 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 		seenKeys[id] = struct{}{}
 	}
 
-	return nil
+	return nil, nil
 }
 
 // TransactGetItems mock response for dynamodb.
@@ -1411,9 +1393,15 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 	defer fd.mu.Unlock()
 
 	// The order is the batches' (D13): input shape, ReturnConsumedCapacity, the emulated
-	// failure, then each item.
+	// failure, then each item, except that an entry without a Get answers before
+	// ReturnConsumedCapacity, as in DynamoDB Local (#319).
 	if err := validateTransactGetItemsShape(input); err != nil {
 		return nil, err
+	}
+
+	entryErr, itemErr := validateTransactGetItems(fd, input)
+	if entryErr != nil {
+		return nil, entryErr
 	}
 
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
@@ -1425,8 +1413,8 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 		return nil, emulation.failErr
 	}
 
-	if err := validateTransactGetItems(fd, input); err != nil {
-		return nil, err
+	if itemErr != nil {
+		return nil, itemErr
 	}
 
 	responses := make([]types.ItemResponse, 0, len(input.TransactItems))

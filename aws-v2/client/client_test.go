@@ -2632,24 +2632,32 @@ func TestValidateTransactGetItems(t *testing.T) {
 	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{}))
 
 	// too many items.
+	const overLimit = 101
+
 	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
-		TransactItems: make([]dynamodbtypes.TransactGetItem, batchGetItemRequestsLimit+1),
+		TransactItems: make([]dynamodbtypes.TransactGetItem, overLimit),
 	}))
 
-	// missing Get.
-	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
+	// missing Get: an entry error, which answers before the mode (#319).
+	entryErr, itemErr := validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
-	}))
+	})
+	c.Error(entryErr)
+	c.NoError(itemErr)
 
-	// empty table name.
-	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
-		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(""), Key: id}}},
-	}))
-
-	// non-existent table.
-	c.Error(validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
+	// non-existent table, and an empty table name, which is one: item errors, which answer after
+	// the mode and the failure.
+	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String("ghost"), Key: id}}},
-	}))
+	})
+	c.NoError(entryErr)
+	c.Error(itemErr)
+
+	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
+		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(""), Key: id}}},
+	})
+	c.NoError(entryErr)
+	c.Error(itemErr)
 }
 
 func TestEmulateFailureForTableTransactWriteAtomic(t *testing.T) {
@@ -3541,7 +3549,7 @@ func TestTransactGetItems(t *testing.T) {
 		c.Equal("ValidationException", apiErr.ErrorCode())
 	})
 
-	t.Run("empty table name rejected", func(t *testing.T) {
+	t.Run("empty table name is a missing table", func(t *testing.T) {
 		c := require.New(t)
 		client := NewClient()
 
@@ -3558,7 +3566,7 @@ func TestTransactGetItems(t *testing.T) {
 
 		var apiErr smithy.APIError
 		c.True(errors.As(err, &apiErr))
-		c.Equal("ValidationException", apiErr.ErrorCode())
+		c.Equal("ResourceNotFoundException", apiErr.ErrorCode())
 	})
 
 	t.Run("invalid key rejected", func(t *testing.T) {

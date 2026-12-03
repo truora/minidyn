@@ -121,6 +121,35 @@ engine's behavior separately:
   asserts the error on minidyn and the cancellation on Local. The exact
   message text of the nested path is taken from the documented shape, and
   verification against real DynamoDB is tracked in #224.
+- **A `null` entry in the `TransactItems` of `TransactWriteItems`**
+  (`TestE2E_TransactWriteNullEntry`). DynamoDB Local answers `500
+  InternalFailure` ("The request processing has failed because of an unknown
+  error, exception or failure"), whatever the position of the entry, and
+  applies nothing. A server error tells the caller nothing and invites a retry
+  of a request that can never work, while the
+  [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
+  says each `TransactWriteItem` must set exactly one of `ConditionCheck`,
+  `Put`, `Update` and `Delete`. minidyn answers a `ValidationException` with
+  the text Local gives an item that sets no operation ("Invalid Request:
+  TransactWriteRequest should contain Delete or Put or Update request"). The
+  test asserts the 400 on minidyn and the 500 on Local. A `null` entry in
+  `TransactGetItems` is not a divergence: Local rejects it as a
+  `ValidationException` ("Value null at 'transactItems' failed to satisfy
+  constraint: Member must not be null"), and so does minidyn. Verification
+  against real DynamoDB is tracked in #224.
+- **An empty `ClientRequestToken` in `TransactWriteItems`**
+  (`TestE2E_TransactWriteEmptyClientRequestToken`). DynamoDB Local accepts a
+  token that is set and empty ("") and applies the transaction. The
+  [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
+  gives `ClientRequestToken` "Length Constraints: Minimum length of 1. Maximum
+  length of 36", so minidyn rejects it with a `ValidationException` ("Value ''
+  at 'clientRequestToken' failed to satisfy constraint: Member must have
+  length greater than or equal to 1"), at the same place as the length check,
+  right after the item count. An omitted token is not affected: the SDK fills
+  one in when it is nil. The test asserts the error on minidyn and the
+  success on Local; the 36 character maximum is a plain parity case
+  (`TestE2E_TransactWriteClientRequestToken`). The exact text of real DynamoDB
+  is unverified (#224).
 - **Transactional `ConditionCheck` billing**
   (`TestE2E_ConsumedCapacityConditionCheck`). DynamoDB Local bills 2 x the
   read units of the checked item (20 KB item: 10). The

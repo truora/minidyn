@@ -6,5 +6,6 @@
 .coverage/
 vendor/
 
-# make wasm output
+# make wasm and make site output
 dist/
+site/

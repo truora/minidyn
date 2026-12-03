@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net/http"
 	"strings"
 	"syscall/js"
 	"testing"
@@ -68,4 +69,57 @@ func TestHandleWithoutArguments(t *testing.T) {
 
 	status, _ = call(t, target+"ListTables")
 	require.Equal(t, 400, status)
+}
+
+// JavaScript passes undefined for an argument it leaves out, and null is the usual way to say
+// "none": both read as a missing argument, never as Go's "<undefined>" or "<null>".
+func TestHandleReadsUndefinedAndNullAsMissing(t *testing.T) {
+	register(server.NewServer())
+
+	wantStatus, wantBody := call(t, target+"ListTables")
+
+	for _, v := range []any{js.Undefined(), js.Null()} {
+		status, body := call(t, target+"ListTables", v)
+		require.Equal(t, wantStatus, status)
+		require.Equal(t, wantBody, body)
+	}
+
+	status, body := call(t, js.Null(), `{}`)
+	require.Equal(t, 400, status)
+	require.Equal(t, "unsupported operation", strings.TrimSpace(body))
+}
+
+// The likely mistake is passing the request as an object instead of its JSON text: the answer
+// says so instead of failing to decode "<object>".
+func TestHandleRejectsArgumentsThatAreNotStrings(t *testing.T) {
+	register(server.NewServer())
+
+	status, body := call(t, target+"ListTables", map[string]any{"Limit": 1})
+	require.Equal(t, 400, status)
+	require.JSONEq(t, `{"__type":"InternalFailure","message":"minidynHandle: argument 2 must be a string, got object"}`, body)
+
+	status, body = call(t, 42, `{}`)
+	require.Equal(t, 400, status)
+	require.JSONEq(t, `{"__type":"InternalFailure","message":"minidynHandle: argument 1 must be a string, got number"}`, body)
+}
+
+// The recorder answers like net/http: the first status set wins, and writing the body first
+// sends 200.
+func TestHandleKeepsTheFirstStatus(t *testing.T) {
+	twice := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	status, _ := handle(twice, "", "")
+	require.Equal(t, http.StatusCreated, status)
+
+	late := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{}"))
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	status, body := handle(late, "", "")
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, "{}", body)
 }

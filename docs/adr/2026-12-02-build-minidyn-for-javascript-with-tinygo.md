@@ -1,6 +1,6 @@
 # Build minidyn for JavaScript with TinyGo, as a thin adapter over the server
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

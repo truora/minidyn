@@ -24,11 +24,11 @@ func ratOf(d Decimal) *big.Rat {
 
 	r.SetInt(n)
 
-	return r.Mul(r, pow10Rat(d.Exp-len(d.Digits)))
+	return r.Mul(r, pow10Rat(d.last()))
 }
 
-func pow10Rat(e int) *big.Rat {
-	p := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(max(e, -e))), nil)
+func pow10Rat(e int64) *big.Rat {
+	p := new(big.Int).Exp(big.NewInt(10), big.NewInt(max(e, -e)), nil)
 	if e < 0 {
 		return new(big.Rat).SetFrac(big.NewInt(1), p)
 	}
@@ -48,7 +48,7 @@ func plainNumberText(s string) bool {
 }
 
 // sigDigits counts the significant digits of the exact value r, a decimal number.
-func sigDigits(r *big.Rat, lastDigitExp int) int {
+func sigDigits(r *big.Rat, lastDigitExp int64) int {
 	scaled := new(big.Rat).Quo(r, pow10Rat(lastDigitExp))
 	if !scaled.IsInt() {
 		return 1 << 30
@@ -95,7 +95,7 @@ func FuzzDecimal(f *testing.F) {
 
 		sum, ok := da.Add(db)
 		exact := new(big.Rat).Add(ra, rb)
-		lo := min(da.Exp-len(da.Digits), db.Exp-len(db.Digits))
+		lo := min(da.last(), db.last())
 
 		if wantOK := sigDigits(exact, lo) <= MaxNumberDigits; ok != wantOK {
 			t.Fatalf("%q + %q: ok = %v, but the exact sum %s has %d digits", a, b, ok, exact.RatString(), sigDigits(exact, lo))

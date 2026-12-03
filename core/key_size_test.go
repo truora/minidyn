@@ -426,43 +426,43 @@ func TestQueryRangeKeyConditionSize(t *testing.T) {
 		values map[string]*types.Item
 		want   string
 	}{
-		{"equals at the limit", "", "id = :p AND name = :s", map[string]*types.Item{":p": a, ":s": sizedS(1024)}, ""},
-		{"equals over", "", "id = :p AND name = :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"less than over", "", "id = :p AND name < :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"at most over", "", "id = :p AND name <= :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"at least over", "", "id = :p AND name >= :s", map[string]*types.Item{":p": a, ":s": sizedS(5000)}, rangeKeyConditionSizeMsg},
-		{"reversed operands", "", ":p = id AND :s < name", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"begins_with at the limit", "", "id = :p AND begins_with(name, :s)", map[string]*types.Item{":p": a, ":s": sizedS(1024)}, ""},
-		{"begins_with over", "", "id = :p AND begins_with(name, :s)", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"multibyte at the limit", "", "id = :p AND name = :s", map[string]*types.Item{":p": a, ":s": sizedRunes("é", 512)}, ""},
-		{"multibyte over", "", "id = :p AND name = :s", map[string]*types.Item{":p": a, ":s": sizedRunes("é", 513)}, rangeKeyConditionSizeMsg},
-		{"between each bound at the limit", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1000), ":b": sizedS(1024)}, ""},
-		{"between high over", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": a, ":b": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"between both over", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1025), ":b": sizedS(1026)}, rangeKeyConditionSizeMsg},
-		{"between each half of the limit", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(513), ":b": sizedS(514)}, ""},
+		{"equals at the limit", "", "id = :p AND #name = :s", map[string]*types.Item{":p": a, ":s": sizedS(1024)}, ""},
+		{"equals over", "", "id = :p AND #name = :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"less than over", "", "id = :p AND #name < :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"at most over", "", "id = :p AND #name <= :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"at least over", "", "id = :p AND #name >= :s", map[string]*types.Item{":p": a, ":s": sizedS(5000)}, rangeKeyConditionSizeMsg},
+		{"reversed operands", "", ":p = id AND :s < #name", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"begins_with at the limit", "", "id = :p AND begins_with(#name, :s)", map[string]*types.Item{":p": a, ":s": sizedS(1024)}, ""},
+		{"begins_with over", "", "id = :p AND begins_with(#name, :s)", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"multibyte at the limit", "", "id = :p AND #name = :s", map[string]*types.Item{":p": a, ":s": sizedRunes("é", 512)}, ""},
+		{"multibyte over", "", "id = :p AND #name = :s", map[string]*types.Item{":p": a, ":s": sizedRunes("é", 513)}, rangeKeyConditionSizeMsg},
+		{"between each bound at the limit", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1000), ":b": sizedS(1024)}, ""},
+		{"between high over", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": a, ":b": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"between both over", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1025), ":b": sizedS(1026)}, rangeKeyConditionSizeMsg},
+		{"between each half of the limit", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(513), ":b": sizedS(514)}, ""},
 		{"partition key is not limited", "", "id = :p", map[string]*types.Item{":p": sizedS(3000)}, ""},
-		{"partition key over, range ok", "", "id = :p AND name = :s", map[string]*types.Item{":p": sizedS(3000), ":s": a}, ""},
-		{"partition key over, range over", "", "id = :p AND name = :s", map[string]*types.Item{":p": sizedS(3000), ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"global hash is not limited", "by-type", "type = :p", map[string]*types.Item{":p": sizedS(3000)}, ""},
-		{"global range at the limit", "by-type", "type = :p AND rank = :s", map[string]*types.Item{":p": a, ":s": sizedS(1024)}, ""},
-		{"global range over", "by-type", "type = :p AND rank = :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"global begins_with over", "by-type", "type = :p AND begins_with(rank, :s)", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"partition key over, range ok", "", "id = :p AND #name = :s", map[string]*types.Item{":p": sizedS(3000), ":s": a}, ""},
+		{"partition key over, range over", "", "id = :p AND #name = :s", map[string]*types.Item{":p": sizedS(3000), ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"global hash is not limited", "by-type", "#type = :p", map[string]*types.Item{":p": sizedS(3000)}, ""},
+		{"global range at the limit", "by-type", "#type = :p AND #rank = :s", map[string]*types.Item{":p": a, ":s": sizedS(1024)}, ""},
+		{"global range over", "by-type", "#type = :p AND #rank = :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"global begins_with over", "by-type", "#type = :p AND begins_with(#rank, :s)", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
 		{"local range at the limit", "zz-local", "id = :p AND l = :s", map[string]*types.Item{":p": a, ":s": sizedS(1024)}, ""},
 		{"local range over", "zz-local", "id = :p AND l = :s", map[string]*types.Item{":p": a, ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
 		// the size is read before the type: a binary operand under an S key is over the limit first
-		{"binary operand over under an S key", "", "id = :p AND name = :s", map[string]*types.Item{":p": a, ":s": sizedB(1025)}, rangeKeyConditionSizeMsg},
-		{"binary operand over under a global S key", "by-type", "type = :p AND rank = :s", map[string]*types.Item{":p": a, ":s": sizedB(1025)}, rangeKeyConditionSizeMsg},
-		{"binary operand at the limit under an S key", "", "id = :p AND name = :s", map[string]*types.Item{":p": a, ":s": sizedB(1024)}, errKeyConditionType},
+		{"binary operand over under an S key", "", "id = :p AND #name = :s", map[string]*types.Item{":p": a, ":s": sizedB(1025)}, rangeKeyConditionSizeMsg},
+		{"binary operand over under a global S key", "by-type", "#type = :p AND #rank = :s", map[string]*types.Item{":p": a, ":s": sizedB(1025)}, rangeKeyConditionSizeMsg},
+		{"binary operand at the limit under an S key", "", "id = :p AND #name = :s", map[string]*types.Item{":p": a, ":s": sizedB(1024)}, errKeyConditionType},
 		// the hash key is checked first, empty and type; the range key's size comes before
 		// its own empty value and type
-		{"hash empty, range over", "", "id = :p AND name = :s", map[string]*types.Item{":p": emptyS(), ":s": sizedS(1025)}, emptyStringKeyMsg + " Key: id"},
-		{"hash of another type, range over", "", "id = :p AND name = :s", map[string]*types.Item{":p": {N: new("1")}, ":s": sizedS(1025)}, errKeyConditionType},
-		{"global hash of another type, range over", "by-type", "type = :p AND rank = :s", map[string]*types.Item{":p": sizedB(1), ":s": sizedS(1025)}, errKeyConditionType},
-		{"hash ok, range over, hash over", "", "id = :p AND name = :s", map[string]*types.Item{":p": sizedS(2049), ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"between low empty, high over", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": emptyS(), ":b": sizedS(1025)}, rangeKeyConditionSizeMsg},
-		{"between low over, high empty", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1025), ":b": emptyS()}, "The BETWEEN operator requires upper bound to be greater than or equal to lower bound"},
-		{"between reversed, over", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1025), ":b": {S: new("A")}}, "The BETWEEN operator requires upper bound to be greater than or equal to lower bound"},
-		{"between of two types, over", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": {N: new("1")}, ":b": sizedS(1025)}, "The BETWEEN operator requires same data type for lower and upper bounds"},
+		{"hash empty, range over", "", "id = :p AND #name = :s", map[string]*types.Item{":p": emptyS(), ":s": sizedS(1025)}, emptyStringKeyMsg + " Key: id"},
+		{"hash of another type, range over", "", "id = :p AND #name = :s", map[string]*types.Item{":p": {N: new("1")}, ":s": sizedS(1025)}, errKeyConditionType},
+		{"global hash of another type, range over", "by-type", "#type = :p AND #rank = :s", map[string]*types.Item{":p": sizedB(1), ":s": sizedS(1025)}, errKeyConditionType},
+		{"hash ok, range over, hash over", "", "id = :p AND #name = :s", map[string]*types.Item{":p": sizedS(2049), ":s": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"between low empty, high over", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": emptyS(), ":b": sizedS(1025)}, rangeKeyConditionSizeMsg},
+		{"between low over, high empty", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1025), ":b": emptyS()}, "The BETWEEN operator requires upper bound to be greater than or equal to lower bound"},
+		{"between reversed, over", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": sizedS(1025), ":b": {S: new("A")}}, "The BETWEEN operator requires upper bound to be greater than or equal to lower bound"},
+		{"between of two types, over", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": {N: new("1")}, ":b": sizedS(1025)}, "The BETWEEN operator requires same data type for lower and upper bounds"},
 	}
 
 	for _, tt := range cases {
@@ -472,6 +472,7 @@ func TestQueryRangeKeyConditionSize(t *testing.T) {
 			_, err := table.SearchData(QueryInput{
 				Index:                     tt.index,
 				KeyConditionExpression:    tt.expr,
+				Aliases:                   reservedAliases(tt.expr),
 				ExpressionAttributeValues: tt.values,
 				ScanIndexForward:          true,
 			})
@@ -496,10 +497,10 @@ func TestQueryRangeKeyConditionSizeDetail(t *testing.T) {
 	a := &types.Item{S: new("a")}
 	vals := map[string]*types.Item{":p": a, ":s": sizedS(1025)}
 
-	_, err := ikTable(t).SearchData(QueryInput{KeyConditionExpression: "id = :p AND name = :s", ExpressionAttributeValues: vals, ScanIndexForward: true})
+	_, err := ikTable(t).SearchData(QueryInput{KeyConditionExpression: "id = :p AND #name = :s", Aliases: reservedAliases("#name"), ExpressionAttributeValues: vals, ScanIndexForward: true})
 	require.ErrorContains(t, err, rangeKeyConditionSizeMsg+" | attribute: name; size: 1025")
 
-	_, err = ikTable(t).SearchData(QueryInput{Index: "by-type", KeyConditionExpression: "type = :p AND rank = :s", ExpressionAttributeValues: vals, ScanIndexForward: true})
+	_, err = ikTable(t).SearchData(QueryInput{Index: "by-type", KeyConditionExpression: "#type = :p AND #rank = :s", Aliases: reservedAliases("#type", "#rank"), ExpressionAttributeValues: vals, ScanIndexForward: true})
 	require.ErrorContains(t, err, rangeKeyConditionSizeMsg+" | attribute: rank; index: by-type; size: 1025")
 }
 

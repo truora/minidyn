@@ -48,9 +48,15 @@ them are compared too, as errors and as expressions that evaluate. The
 `...Accepted` cases hold the texts DynamoDB takes (a parenthesized sum, an
 attribute named `size`), and `TestSyntaxCheckAcceptsTheValidLists` checks that
 minidyn's syntax check takes them. A function name, a function used where it is
-not allowed and a reserved word are compared too, but only against a table that
-holds an item, because minidyn finds them when it evaluates the expression; a
-reserved word below the first step of a path (`a.name`) is not found at all.
+not allowed and a reserved word at any step of a path (`a.name`) are compared
+too (`TestE2E_StaticExpressionChecks`, #338), on an empty table and on one that
+holds an item: Local finds them before it reads anything, in one walk of the
+expression from left to right, after the syntax and before the placeholders and
+the operand counts, and so does minidyn. The unused names and values of a write
+are not mixed in (#243: the front ends report them before the expression's own
+problem, for a syntax error too), nor is an operand count against an undefined
+placeholder (Local reads them in text order in a condition and from the last
+action in an update, minidyn counts after the placeholders).
 
 ### Intentional divergences
 
@@ -60,6 +66,13 @@ a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
 
+- **#338, `CONVERT` as an attribute name**
+  (`TestE2E_ConvertIsReservedOnlyInMinidyn`). `CONVERT` is on the
+  [list of reserved words](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ReservedWords.html),
+  but DynamoDB Local takes it as a name in every kind of expression. The other
+  571 words of the list are rejected by both. minidyn follows the documentation:
+  `Attribute name is a reserved keyword; reserved keyword: convert`, at any step
+  of a path.
 - **#153, `LastEvaluatedKey` at the end of the sort key range**
   (`TestE2E_FuzzFindings/QueryLimitEndsAtRangeEnd`). When a `Query` page fills
   at `Limit`, DynamoDB Local leaves out `LastEvaluatedKey` if the last item

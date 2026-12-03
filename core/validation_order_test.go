@@ -222,7 +222,8 @@ func TestSearchData_betweenBoundsOnIndex(t *testing.T) {
 
 	_, err := table.SearchData(QueryInput{
 		Index:                  "by-type",
-		KeyConditionExpression: "type = :p AND rank BETWEEN :a AND :b",
+		KeyConditionExpression: "#type = :p AND #rank BETWEEN :a AND :b",
+		Aliases:                map[string]string{"#type": "type", "#rank": "rank"},
 		ExpressionAttributeValues: map[string]*types.Item{
 			":p": emptyS(), ":a": {S: new("b")}, ":b": {S: new("a")},
 		},
@@ -446,9 +447,9 @@ func TestSearchDataConsistentReadOnIndex(t *testing.T) {
 		},
 		{"query empty hash value", QueryInput{Index: "keys", KeyConditionExpression: keyCond, ExpressionAttributeValues: map[string]*types.Item{":id": emptyS()}, ConsistentRead: true}, gsiConsistentReadMsg},
 		{"query key condition type mismatch", QueryInput{Index: "keys", KeyConditionExpression: keyCond, ExpressionAttributeValues: map[string]*types.Item{":id": nItem("1")}, ConsistentRead: true}, gsiConsistentReadMsg},
-		{"query key condition on a non-key", QueryInput{Index: "keys", KeyConditionExpression: "type = :id", ExpressionAttributeValues: vals, ConsistentRead: true}, gsiConsistentReadMsg},
-		{"query projection the index lacks", QueryInput{Index: "keys", KeyConditionExpression: keyCond, ExpressionAttributeValues: vals, ProjectionExpression: "type", ConsistentRead: true}, gsiConsistentReadMsg},
-		{"scan projection the index lacks", QueryInput{Index: "keys", Scan: true, ProjectionExpression: "type", ConsistentRead: true}, gsiConsistentReadMsg},
+		{"query key condition on a non-key", QueryInput{Index: "keys", KeyConditionExpression: "#type = :id", Aliases: map[string]string{"#type": "type"}, ExpressionAttributeValues: vals, ConsistentRead: true}, gsiConsistentReadMsg},
+		{"query projection the index lacks", QueryInput{Index: "keys", KeyConditionExpression: keyCond, ExpressionAttributeValues: vals, ProjectionExpression: "#type", Aliases: map[string]string{"#type": "type"}, ConsistentRead: true}, gsiConsistentReadMsg},
+		{"scan projection the index lacks", QueryInput{Index: "keys", Scan: true, ProjectionExpression: "#type", Aliases: map[string]string{"#type": "type"}, ConsistentRead: true}, gsiConsistentReadMsg},
 		{"query invalid select", QueryInput{Index: "keys", KeyConditionExpression: keyCond, ExpressionAttributeValues: vals, Select: "BOGUS", ConsistentRead: true}, gsiConsistentReadMsg},
 		{"scan invalid select", QueryInput{Index: "keys", Scan: true, Select: "BOGUS", ConsistentRead: true}, gsiConsistentReadMsg},
 		{"query ALL_ATTRIBUTES on a keys-only GSI", QueryInput{Index: "keys", KeyConditionExpression: keyCond, ExpressionAttributeValues: vals, Select: "ALL_ATTRIBUTES", ConsistentRead: true}, gsiConsistentReadMsg},

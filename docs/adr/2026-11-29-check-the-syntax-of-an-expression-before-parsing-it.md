@@ -102,6 +102,13 @@ report them. The unused names and values are still reported ahead of a generic s
 the pre-check of the write operations (`validateExpressionAttributes`), except where the text has
 a list index error. Query and Scan check the syntax first since #242 (see #243).
 
+**Update 2026-12-02 (#375):** the function name, the function used the wrong way and the reserved
+word are found when the request is validated now, by `language.StaticError`: one walk of the
+parsed tree, from left to right, right after the syntax of each expression and ahead of its
+placeholders and operand counts (see D3 in `docs/architecture.md`), so an empty table reports
+them too. The evaluator keeps its own checks, which only a tree evaluated without the validation
+can reach.
+
 ## References
 
 - `interpreter/language/syntax_check.go` — the lexer and the grammar

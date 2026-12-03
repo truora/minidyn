@@ -31,8 +31,8 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 		return false, conditionParseError(parsed, matchExpressionLabel(input.ExpressionType))
 	}
 
-	if parsed.indexRange != "" {
-		return false, &expressionMessageError{expressionType: matchExpressionLabel(input.ExpressionType), message: parsed.indexRange}
+	if parsed.staticErr != "" {
+		return false, &expressionMessageError{expressionType: matchExpressionLabel(input.ExpressionType), message: parsed.staticErr}
 	}
 
 	// Only "" is no expression: a blank one is a syntax error, found above.
@@ -159,8 +159,8 @@ func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection
 		return nil, projectionParseError(pp)
 	}
 
-	if pp.indexRange != "" {
-		return nil, &expressionMessageError{expressionType: "ProjectionExpression", message: pp.indexRange}
+	if pp.staticErr != "" {
+		return nil, &expressionMessageError{expressionType: "ProjectionExpression", message: pp.staticErr}
 	}
 
 	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "ProjectionExpression", Expression: expr}); err != nil {
@@ -320,8 +320,8 @@ func (li *Language) Update(input UpdateInput) error {
 		return updateParseError(pu)
 	}
 
-	if pu.indexRange != "" {
-		return &expressionMessageError{expressionType: "UpdateExpression", message: pu.indexRange}
+	if pu.staticErr != "" {
+		return &expressionMessageError{expressionType: "UpdateExpression", message: pu.staticErr}
 	}
 
 	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "UpdateExpression", Expression: input.Expression}); err != nil {

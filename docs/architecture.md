@@ -154,9 +154,11 @@ ADRs for the layers:
     then of each value (`#` or `:` and letters, digits, `_`), the number values,
     then each expression in full, one at a time: the `FilterExpression`, the
     `ProjectionExpression`, the `KeyConditionExpression`. Each is checked in
-    this order: syntax (a list index that is not a literal comes with it), a
-    literal list index above the range, the operand count of a function, then the
-    first placeholder the request does not declare, an undeclared `#name` or an
+    this order: syntax (a list index that is not a literal comes with it), the
+    static errors (a literal list index above the range, a function that is not one
+    or is used where it is not allowed, a reserved word in a path: below), the
+    operand count of a function, then the first placeholder the request does not
+    declare, an undeclared `#name` or an
     undefined `:value`, whichever comes first in the text
     (`interpreter.ValidateSearchExpression`). They are followed by the unused
     names and then the unused values (a placeholder is a token of an
@@ -224,15 +226,28 @@ ADRs for the layers:
     Scan above). A write validates its UpdateExpression in full before it looks
     at the ConditionExpression (`interpreter.ValidateExpressionsInOrder`, #296,
     used by `Table.Update`, `Put` and `Delete`, and so by a `TransactWriteItems`
-    item): its syntax (the list index rules above, a bare `SET`), its list index
-    range, its undeclared names, its undefined values, its function operand
-    counts, then the condition in the same order (its operand counts too, so
+    item): its syntax (the list index rules above, a bare `SET`), its static
+    errors (a list index range among them, below), its undeclared names, its
+    undefined values, its function operand counts, then the condition in the same order (its operand counts too, so
     they come before the key paths below, whatever the write). So an undefined value in the update beats a
     syntax error, a range error or an undeclared name in the condition, and the
     update's syntax error is reported before the condition is evaluated against
     the item. An undeclared name or an undefined value comes before an unused
     name or value, which the front ends report last
     (`validateExpressionAttributes`);
+  - the static errors of an expression (#338, `language.StaticError`): a function
+    that is not one of DynamoDB's (`Invalid function name`), a function used where
+    it is not allowed (`size` as a condition, a condition function as an operand,
+    an update function in a condition, a condition function in an update,
+    `list_append` inside a sum or another function) and a reserved word at any step
+    of a path (`a.name`). Local walks the expression once, from left to right, a
+    call before its operands, and reports the first problem; a literal list index
+    above the range is one more of them. The walk is the first check after the
+    syntax of each expression, ahead of its placeholders and operand counts, for
+    every kind (condition, filter, key condition, update, projection) and every
+    operation, on an empty table as on a full one. It reads the parsed tree once
+    per text, with the parse (D6). The `ConditionCheck` of a transaction is
+    checked too (`Match`);
   - function operand counts;
   - a map lookup or list index on a key attribute of the table or of any index in
     a write (#322): the ConditionExpression of a Put, Update or Delete (and the
@@ -410,7 +425,14 @@ ADRs for the layers:
   Scan have no pre-check any more (#242): `SearchData` orders every check. The
   pre-check of the writes carries the front ends' skips for a list index
   DynamoDB rejects (`interpreter.HasInvalidListIndex`) and for an undefined
-  value (`hasUndefinedValue`), so #243 removes them all together.
+  value (`hasUndefinedValue`), so #243 removes them all together. Until then a
+  write whose expression has a syntax error or a static error (#338) and also
+  declares an unused name or value reports the unused one, where Local reports the
+  expression's problem; a Query or a Scan reports the problem, as Local does. The
+  order of an operand count against a placeholder is a second gap: Local reads
+  them in the order of the text in a condition and from the last action in an
+  update (`SET b = :x, a = if_not_exists(a)` is the count), minidyn counts after
+  the placeholders of the expression.
 - **Why:** with per-item checks, the same bad request passes on an empty table
   and fails on a full one, and the error depends on the data.
 - **Check:** is a new validation reachable on an empty table? Does a unit test

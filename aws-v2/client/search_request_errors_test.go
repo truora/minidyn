@@ -54,7 +54,7 @@ func TestQueryAndScanRequestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 		{"KeyConditionSyntax", func(in *dynamodb.QueryInput) { in.KeyConditionExpression = aws.String("id = = :id") }, "Invalid KeyConditionExpression: Syntax error"},
 		{"KeyConditionSyntaxBeforeFilterKeyAttribute", func(in *dynamodb.QueryInput) {
 			in.KeyConditionExpression = aws.String("id = = :id")
-			in.FilterExpression = aws.String("name = :id")
+			in.FilterExpression = aws.String("id = :id")
 		}, "Invalid KeyConditionExpression: Syntax error"},
 		{"FilterSyntax", func(in *dynamodb.QueryInput) { in.FilterExpression = aws.String("x = = :id") }, filterSyn},
 		{"FilterSyntaxBeforeUnusedValue", func(in *dynamodb.QueryInput) {

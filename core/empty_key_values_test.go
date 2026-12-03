@@ -31,28 +31,28 @@ func TestSearchData_emptyKeyConditionValues(t *testing.T) {
 		want   string
 	}{
 		{"hash", "", "id = :p", map[string]*types.Item{":p": emptyS()}, emptyStringKeyMsg + " Key: id"},
-		{"range equals", "", "id = :p AND name = :s", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
-		{"range less", "", "id = :p AND name < :s", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
-		{"reversed operands", "", ":p = id AND :s < name", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
-		{"between low", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": emptyS(), ":b": z}, emptyStringKeyMsg + " Key: name"},
-		{"between both", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": emptyS(), ":b": emptyS()}, emptyStringKeyMsg + " Key: name"},
-		{"between high", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": zero, ":b": emptyS()}, betweenOrderMsg},
+		{"range equals", "", "id = :p AND #name = :s", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
+		{"range less", "", "id = :p AND #name < :s", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
+		{"reversed operands", "", ":p = id AND :s < #name", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
+		{"between low", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": emptyS(), ":b": z}, emptyStringKeyMsg + " Key: name"},
+		{"between both", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": emptyS(), ":b": emptyS()}, emptyStringKeyMsg + " Key: name"},
+		{"between high", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": zero, ":b": emptyS()}, betweenOrderMsg},
 		{
-			"between reversed", "", "id = :p AND name BETWEEN :a AND :b",
+			"between reversed", "", "id = :p AND #name BETWEEN :a AND :b",
 			map[string]*types.Item{":p": a, ":a": z, ":b": a},
 			"Invalid KeyConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: AttributeValue: {S:z}, upper bound operand: AttributeValue: {S:a} | attribute: name",
 		},
 		{
-			"gsi between reversed", "by-type", "type = :p AND rank BETWEEN :a AND :b",
+			"gsi between reversed", "by-type", "#type = :p AND #rank BETWEEN :a AND :b",
 			map[string]*types.Item{":p": a, ":a": z, ":b": a},
 			"Invalid KeyConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: AttributeValue: {S:z}, upper bound operand: AttributeValue: {S:a} | attribute: rank; index: by-type",
 		},
-		{"begins_with", "", "id = :p AND begins_with(name, :s)", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
-		{"both empty reports hash", "", "id = :p AND name = :s", map[string]*types.Item{":p": emptyS(), ":s": emptyS()}, emptyStringKeyMsg + " Key: id"},
-		{"gsi hash", "by-type", "type = :p", map[string]*types.Item{":p": emptyS()}, secondaryKeyMsg + "The AttributeValue for a key attribute cannot contain an empty string value. IndexName: by-type, IndexKey: type"},
-		{"gsi range", "by-type", "type = :p AND begins_with(rank, :s)", map[string]*types.Item{":p": a, ":s": emptyS()}, secondaryKeyMsg + "The AttributeValue for a key attribute cannot contain an empty string value. IndexName: by-type, IndexKey: rank"},
-		{"non-empty", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": a, ":b": z}, ""},
-		{"equal bounds", "", "id = :p AND name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": a, ":b": a}, ""},
+		{"begins_with", "", "id = :p AND begins_with(#name, :s)", map[string]*types.Item{":p": a, ":s": emptyS()}, emptyStringKeyMsg + " Key: name"},
+		{"both empty reports hash", "", "id = :p AND #name = :s", map[string]*types.Item{":p": emptyS(), ":s": emptyS()}, emptyStringKeyMsg + " Key: id"},
+		{"gsi hash", "by-type", "#type = :p", map[string]*types.Item{":p": emptyS()}, secondaryKeyMsg + "The AttributeValue for a key attribute cannot contain an empty string value. IndexName: by-type, IndexKey: type"},
+		{"gsi range", "by-type", "#type = :p AND begins_with(#rank, :s)", map[string]*types.Item{":p": a, ":s": emptyS()}, secondaryKeyMsg + "The AttributeValue for a key attribute cannot contain an empty string value. IndexName: by-type, IndexKey: rank"},
+		{"non-empty", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": a, ":b": z}, ""},
+		{"equal bounds", "", "id = :p AND #name BETWEEN :a AND :b", map[string]*types.Item{":p": a, ":a": a, ":b": a}, ""},
 	}
 
 	for _, tc := range cases {
@@ -60,6 +60,7 @@ func TestSearchData_emptyKeyConditionValues(t *testing.T) {
 			_, err := table.SearchData(QueryInput{
 				Index:                     tc.index,
 				KeyConditionExpression:    tc.expr,
+				Aliases:                   reservedAliases(tc.expr),
 				ExpressionAttributeValues: tc.values,
 				ScanIndexForward:          true,
 			})
@@ -83,7 +84,8 @@ func TestSearchData_emptyBinaryKeyConditionValues(t *testing.T) {
 	one := &types.Item{B: []byte{1}}
 
 	_, err := table.SearchData(QueryInput{
-		KeyConditionExpression:    "id = :p AND begins_with(name, :s)",
+		KeyConditionExpression:    "id = :p AND begins_with(#name, :s)",
+		Aliases:                   map[string]string{"#name": "name"},
 		ExpressionAttributeValues: map[string]*types.Item{":p": one, ":s": emptyB()},
 		ScanIndexForward:          true,
 	})

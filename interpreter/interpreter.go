@@ -96,14 +96,16 @@ func parseError(label, detail string, errs []string) error {
 	return &syntaxErrorAtToken{expressionType: label, detail: strings.TrimPrefix(strings.Join(errs, "; "), syntaxErrorPrefix)}
 }
 
-// listIndexError returns the error of the first syntax error, or list index above the range, that
+// syntaxAndStaticError returns the error of the first syntax error, or static error, that
 // DynamoDB rejects before it checks any placeholder. A syntax error (a list index that is not a
-// literal is one) in any expression comes first, as DynamoDB finds those while parsing; then a
-// literal above the range, or a clause of an update used twice, which it reports once the
-// expression parsed. When that expression has a syntax error elsewhere, that error is the one
-// DynamoDB reports, so it is returned: the error the parse of the same text gives, which no
-// undefined placeholder or evaluation can come before.
-func listIndexError(exprs []LabeledExpression) error {
+// literal is one) in any expression comes first, as DynamoDB finds those while parsing; then the
+// first problem of the text that needs no item (language.StaticError: a list index above the
+// range, a function that is not one or is used where it is not allowed, a reserved word), or a
+// clause of an update used twice, which it reports once the expression parsed. When that
+// expression has a syntax error elsewhere, that error is the one DynamoDB reports, so it is
+// returned: the error the parse of the same text gives, which no undefined placeholder or
+// evaluation can come before.
+func syntaxAndStaticError(exprs []LabeledExpression) error {
 	for _, e := range exprs {
 		if detail := syntaxDetailOf(e); detail != "" {
 			return &syntaxErrorAtToken{expressionType: e.Label, detail: detail}
@@ -115,12 +117,7 @@ func listIndexError(exprs []LabeledExpression) error {
 			continue
 		}
 
-		// An update is parsed in full whatever its indexes: a clause used twice is its error.
-		if e.Label != "UpdateExpression" && exprScan(e.Expression).IndexRange == "" {
-			continue
-		}
-
-		message, parseErr := indexRangeOf(e)
+		message, parseErr := staticErrorOf(e)
 		if parseErr != nil {
 			return parseErr
 		}
@@ -152,11 +149,11 @@ func syntaxDetailOf(e LabeledExpression) string {
 	}
 }
 
-// indexRangeOf returns the range error of e's literal list indexes, parsed with the grammar of
+// staticErrorOf returns the static error of e (language.StaticError), parsed with the grammar of
 // its kind, or the error of the update when it has a clause twice, which DynamoDB reports once the
 // text parsed too. A syntax error is not here: listIndexError returns it first. The parses are
 // cached.
-func indexRangeOf(e LabeledExpression) (message string, parseErr error) {
+func staticErrorOf(e LabeledExpression) (message string, parseErr error) {
 	switch e.Label {
 	case "UpdateExpression":
 		pu := parseUpdate(e.Expression)
@@ -164,11 +161,11 @@ func indexRangeOf(e LabeledExpression) (message string, parseErr error) {
 			return "", updateParseError(pu)
 		}
 
-		return pu.indexRange, nil
+		return pu.staticErr, nil
 	case "ProjectionExpression":
-		return parseProjection(e.Expression).indexRange, nil
+		return parseProjection(e.Expression).staticErr, nil
 	default:
-		return parseCondition(e.Expression).indexRange, nil
+		return parseCondition(e.Expression).staticErr, nil
 	}
 }
 
@@ -225,7 +222,7 @@ type LabeledExpression struct {
 // matching DynamoDB which reports the first undeclared name in the order given. Expressions
 // are scanned once and cached.
 func ValidateExpressionAttributeNamesDeclared(aliases map[string]string, exprs ...LabeledExpression) error {
-	if err := listIndexError(exprs); err != nil {
+	if err := syntaxAndStaticError(exprs); err != nil {
 		return err
 	}
 
@@ -244,7 +241,7 @@ func ValidateExpressionAttributeNamesDeclared(aliases map[string]string, exprs .
 // matching DynamoDB which reports the first undefined value in the order given. Expressions
 // are scanned once and cached.
 func ValidateExpressionAttributeValuesDeclared(values map[string]*types.Item, exprs ...LabeledExpression) error {
-	if err := listIndexError(exprs); err != nil {
+	if err := syntaxAndStaticError(exprs); err != nil {
 		return err
 	}
 
@@ -284,8 +281,10 @@ func ExpressionValuePlaceholders(exprs ...string) []string {
 // ValidateExpressionsInOrder checks the expressions of a write one at a time, in the order given,
 // each in full before the next, as DynamoDB Local does for the UpdateExpression and the
 // ConditionExpression of an update (#296): the syntax (a list index that is not a literal, a
-// generic syntax error of an update), a literal index above the range, an undeclared #name, an
-// undefined :value, then a function called with the wrong number of operands. Across expressions it is not the order of ValidateExpressionPlaceholders,
+// generic syntax error of an update), the static errors (a literal index above the range, a
+// function that is not one or is used where it is not allowed, a reserved word: #338), an
+// undeclared #name, an undefined :value, then a function called with the wrong number of
+// operands. Across expressions it is not the order of ValidateExpressionPlaceholders,
 // which reports every name before any value (#190, a Query).
 func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*types.Item, exprs ...LabeledExpression) error {
 	for _, e := range exprs {
@@ -313,8 +312,9 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 
 // ValidateSearchExpression checks a FilterExpression or KeyConditionExpression of a Query or Scan
 // in full, before any item is read, in the order DynamoDB Local does (#242): the syntax (a list
-// index that is not a literal comes with it), a literal list index above the range, a function
-// called with the wrong number of operands, and then the first placeholder the request does not
+// index that is not a literal comes with it), the static errors (a literal list index above the
+// range, a function that is not one or is used where it is not allowed, a reserved word: #338), a
+// function called with the wrong number of operands, and then the first placeholder the request does not
 // declare, an undeclared #name or an undefined :value, whichever comes first in the text. Local
 // checks the expressions of a search one at a time, each in full, so a caller passes them in
 // request order.
@@ -334,8 +334,8 @@ func ValidateSearchExpression(label, expression string, aliases map[string]strin
 		return &expressionMessageError{expressionType: label, message: emptyExpressionMessage}
 	}
 
-	if parsed.indexRange != "" {
-		return &expressionMessageError{expressionType: label, message: parsed.indexRange}
+	if parsed.staticErr != "" {
+		return &expressionMessageError{expressionType: label, message: parsed.staticErr}
 	}
 
 	if parsed.operandErr != nil {
@@ -395,7 +395,7 @@ func validateOperandCounts(e LabeledExpression) error {
 // to the evaluation.
 func validateExpressionSyntax(e LabeledExpression) error {
 	if e.Label != "UpdateExpression" {
-		return listIndexError([]LabeledExpression{e})
+		return syntaxAndStaticError([]LabeledExpression{e})
 	}
 
 	if e.SkipSyntax {
@@ -416,8 +416,8 @@ func validateExpressionSyntax(e LabeledExpression) error {
 		return updateParseError(pu)
 	}
 
-	if pu.indexRange != "" {
-		return &expressionMessageError{expressionType: e.Label, message: pu.indexRange}
+	if pu.staticErr != "" {
+		return &expressionMessageError{expressionType: e.Label, message: pu.staticErr}
 	}
 
 	return nil

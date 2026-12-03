@@ -17,7 +17,7 @@ func TestSearchData_keyConditionValueTypes(t *testing.T) {
 		values map[string]*types.Item
 		bad    bool
 	}{
-		{"matching", "id = :a AND name = :b", map[string]*types.Item{":a": {S: new("a")}, ":b": {S: new("b")}}, false},
+		{"matching", "id = :a AND #n = :b", map[string]*types.Item{":a": {S: new("a")}, ":b": {S: new("b")}}, false},
 		{"missing placeholder", "id = :a", map[string]*types.Item{}, false},
 		{"hash number", "id = :a", map[string]*types.Item{":a": {N: new("1")}}, true},
 		{"range number", "id = :a AND #n > :b", map[string]*types.Item{":a": {S: new("a")}, ":b": {N: new("1")}}, true},

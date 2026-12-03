@@ -23,8 +23,10 @@ type parsedCondition struct {
 	values []string
 	// operandErr is the first built-in call with the wrong number of operands, if any.
 	operandErr *language.OperandCountError
-	// indexRange is the error for the first literal list index above DynamoDB's range, or "".
-	indexRange string
+	// staticErr is DynamoDB's text for the first problem the expression has before any item is
+	// read (language.StaticError): a list index above the range, a function that is not one or
+	// is used where it is not allowed, or a reserved word in a path. It is "" when there is none.
+	staticErr string
 	// syntaxDetail is the detail (`token: "=", near: "= ="`) of the first syntax error, or "".
 	syntaxDetail string
 }
@@ -116,7 +118,10 @@ func parseCondition(expr string) *parsedCondition {
 		p := language.NewParser(language.NewLexer(expr))
 		pc.conditional = p.ParseConditionalExpression()
 		pc.errs = p.Errors()
-		pc.indexRange = p.IndexRangeError()
+
+		if len(pc.errs) == 0 {
+			pc.staticErr = language.StaticError(language.ConditionSyntax, pc.conditional.Expression)
+		}
 	}
 
 	if len(pc.errs) == 0 && pc.conditional != nil {
@@ -146,7 +151,7 @@ type parsedUpdate struct {
 	errs         []string
 	unsupported  bool
 	operandErr   *language.OperandCountError
-	indexRange   string
+	staticErr    string
 	syntaxDetail string
 	// sectionErr is DynamoDB's text for an update clause that appears twice, or "".
 	sectionErr string
@@ -178,8 +183,11 @@ func parseUpdate(expr string) *parsedUpdate {
 		pu.stmt = p.ParseUpdateExpression()
 		pu.errs = p.Errors()
 		pu.unsupported = p.IsUnsupportedExpression()
-		pu.indexRange = p.IndexRangeError()
 		pu.sectionErr = p.DuplicateClauseError()
+
+		if len(pu.errs) == 0 && pu.stmt != nil {
+			pu.staticErr = language.StaticError(language.UpdateSyntax, pu.stmt.Expression)
+		}
 	}
 
 	if len(pu.errs) == 0 && pu.stmt != nil {
@@ -229,7 +237,7 @@ func validateDeclaredValues(expressionType string, placeholders []string, values
 type parsedProjection struct {
 	exprs        []language.Expression
 	errs         []string
-	indexRange   string
+	staticErr    string
 	syntaxDetail string
 }
 
@@ -258,7 +266,10 @@ func parseProjection(expr string) *parsedProjection {
 		p := language.NewParser(language.NewLexer(expr))
 		pp.exprs = p.ParseProjectionExpression()
 		pp.errs = p.Errors()
-		pp.indexRange = p.IndexRangeError()
+
+		if len(pp.errs) == 0 {
+			pp.staticErr = language.StaticError(language.ProjectionSyntax, pp.exprs...)
+		}
 	}
 
 	if len(projectionCache.m) >= maxParsedExpressions {

@@ -68,7 +68,7 @@ func TestSearchData_requestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 		{"QueryKeyConditionSyntax", QueryInput{KeyConditionExpression: "id = = :id", ExpressionAttributeValues: id}, kcSyn},
 		{
 			"QueryKeyConditionSyntaxBeforeFilterKeyAttribute",
-			QueryInput{KeyConditionExpression: "id = = :id", FilterExpression: "name = :id", ExpressionAttributeValues: id},
+			QueryInput{KeyConditionExpression: "id = = :id", FilterExpression: "id = :id", ExpressionAttributeValues: id},
 			kcSyn,
 		},
 		{

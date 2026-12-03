@@ -1,3 +1,7 @@
+//go:build !tinygo
+
+// Allocation counts measure the gc toolchain's runtime; TinyGo's allocator differs.
+
 package core
 
 import (

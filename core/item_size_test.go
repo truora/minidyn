@@ -452,11 +452,6 @@ func TestValidateExpressionValues_NumbersAndSetsBeforeSize(t *testing.T) {
 	// a huge exponent is rejected as an overflow before the value is sized
 	huge := &types.Item{L: []*types.Item{{N: new("1e1000000")}}}
 	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":v": huge}), "Number overflow")
-
-	// and it is not sized: sizing the number allocates about 10 MB in about 50 allocations
-	values := map[string]*types.Item{":v": huge}
-	allocs := testing.AllocsPerRun(20, func() { _ = validateExpressionValues(values) })
-	require.LessOrEqual(t, allocs, 20.0)
 }
 
 // An empty placeholder key is a name like any other: it is reported, and as the lowest one.

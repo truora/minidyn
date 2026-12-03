@@ -1,3 +1,7 @@
+//go:build !tinygo
+
+// Allocation counts measure the gc toolchain's runtime; TinyGo's allocator differs.
+
 package core
 
 import (
@@ -19,4 +23,13 @@ func TestValidateExpressionValuesAllocatesNothingWhenValid(t *testing.T) {
 	})
 
 	require.Zero(t, allocs)
+}
+
+// A placeholder value with a huge exponent is rejected as an overflow before it is sized: sizing
+// the number would allocate about 10 MB in about 50 allocations.
+func TestValidateExpressionValuesDoesNotSizeAnOverflowingNumber(t *testing.T) {
+	values := map[string]*types.Item{":v": {L: []*types.Item{{N: new("1e1000000")}}}}
+
+	allocs := testing.AllocsPerRun(20, func() { _ = validateExpressionValues(values) })
+	require.LessOrEqual(t, allocs, 20.0)
 }

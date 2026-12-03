@@ -1,6 +1,7 @@
 package types
 
 import (
+	"cmp"
 	"errors"
 	"math"
 	"math/big"
@@ -39,16 +40,19 @@ var (
 
 // Decimal is an N value taken apart: a sign, its significant digits (no leading or trailing
 // zeros) and the exponent Exp such that the value is 0.Digits * 10^Exp. No digits means zero.
+// Exp has 64 bits because the exponents ParseDecimal takes reach just past 32 bits, and int is
+// 32 bits on some platforms (#355).
 type Decimal struct {
 	Neg    bool
 	Digits string
-	Exp    int
+	Exp    int64
 }
 
 // ParseDecimal reads an N value in any of DynamoDB's spellings (sign, point, exponent, leading
 // and trailing zeros). It returns false when s is not a number or its exponent text doesn't fit
 // in 32 bits, which is where DynamoDB stops treating it as a number. The same holds for the
-// exponent of the number in scientific notation.
+// exponent of the number in scientific notation, and for the position of the last digit as
+// written: DynamoDB Local rejects 1.0e-2147483647, whose last digit is at 10^-2147483648.
 func ParseDecimal(s string) (d Decimal, ok bool) {
 	if s != "" && (s[0] == '-' || s[0] == '+') {
 		d.Neg = s[0] == '-'
@@ -63,19 +67,19 @@ func ParseDecimal(s string) (d Decimal, ok bool) {
 			return Decimal{}, false
 		}
 
-		mantissa, d.Exp = s[:i], int(e)
+		mantissa, d.Exp = s[:i], e
 	}
 
 	intPart, frac, _ := strings.Cut(mantissa, ".")
 
 	all := intPart + frac
-	if all == "" || !onlyDigits(all) {
+	if all == "" || !onlyDigits(all) || d.Exp-int64(len(frac)) < -math.MaxInt32 {
 		return Decimal{}, false
 	}
 
 	// Each leading zero moves the point one place right of the first significant digit.
 	trimmed := strings.TrimLeft(all, "0")
-	d.Exp += len(intPart) - (len(all) - len(trimmed))
+	exp := d.Exp + int64(len(intPart)-(len(all)-len(trimmed)))
 	d.Digits = strings.TrimRight(trimmed, "0")
 
 	if d.Digits == "" {
@@ -84,11 +88,12 @@ func ParseDecimal(s string) (d Decimal, ok bool) {
 
 	// String writes an exponent beyond 400 as scientific notation, whose exponent is Exp-1. It
 	// must fit the 32 bits ParseDecimal reads, or the text String writes would not parse back
-	// (10e2147483647). int is 32 bits on some platforms, where the sum above already wrapped for
-	// exponents this large.
-	if sci := int64(d.Exp) - 1; sci > math.MaxInt32 {
+	// (10e2147483647).
+	if exp-1 > math.MaxInt32 {
 		return Decimal{}, false
 	}
+
+	d.Exp = exp
 
 	return d, true
 }
@@ -156,12 +161,12 @@ func (d Decimal) IsZero() bool { return d.Digits == "" }
 func (d Decimal) Cmp(o Decimal) int {
 	ds, os := d.sign(), o.sign()
 	if ds != os || ds == 0 {
-		return cmpInt(ds, os)
+		return cmp.Compare(ds, os)
 	}
 
 	// Same sign: the larger magnitude is the one with the larger exponent, then the larger
 	// digits, which compare as text because neither has trailing zeros.
-	mag := cmpInt(d.Exp, o.Exp)
+	mag := cmp.Compare(d.Exp, o.Exp)
 	if mag == 0 {
 		mag = strings.Compare(d.Digits, o.Digits)
 	}
@@ -181,17 +186,6 @@ func (d Decimal) sign() int {
 	}
 }
 
-func cmpInt(a, b int) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	default:
-		return 0
-	}
-}
-
 // Add returns d + o exactly. It returns false when the sum has more than MaxNumberDigits
 // significant digits, which DynamoDB rejects. The operands are numbers DynamoDB accepts, so each
 // has at most MaxNumberDigits digits.
@@ -206,7 +200,7 @@ func (d Decimal) Add(o Decimal) (Decimal, bool) {
 	// Digits are placed from the highest digit of the larger operand down to the lowest digit of
 	// the smaller one. A wider span cannot yield a sum of at most 38 digits, and cutting it off
 	// here keeps an exponent like 1e2000000000 from asking for billions of zeros.
-	hi, lo := max(d.Exp, o.Exp), min(d.Exp-len(d.Digits), o.Exp-len(o.Digits))
+	hi, lo := max(d.Exp, o.Exp), min(d.last(), o.last())
 	if hi-lo > 2*MaxNumberDigits+1 {
 		return Decimal{}, false
 	}
@@ -218,7 +212,7 @@ func (d Decimal) Add(o Decimal) (Decimal, bool) {
 
 	res := Decimal{Neg: sum.Sign() < 0}
 	text := new(big.Int).Abs(sum).String()
-	res.Exp = len(text) + lo
+	res.Exp = int64(len(text)) + lo
 	res.Digits = strings.TrimRight(text, "0")
 
 	return res, len(res.Digits) <= MaxNumberDigits
@@ -231,9 +225,13 @@ func (d Decimal) Negate() Decimal {
 	return d
 }
 
-// scaled is d as the integer d * 10^-lo, where lo is at most the exponent of d's last digit.
-func (d Decimal) scaled(lo int) *big.Int {
-	n, _ := new(big.Int).SetString(d.Digits+strings.Repeat("0", d.Exp-len(d.Digits)-lo), 10)
+// last is the exponent of d's last digit: d is a whole number times 10^last.
+func (d Decimal) last() int64 { return d.Exp - int64(len(d.Digits)) }
+
+// scaled is d as the integer d * 10^-lo, where lo is at most the exponent of d's last digit and
+// at most 2*MaxNumberDigits+1 below it.
+func (d Decimal) scaled(lo int64) *big.Int {
+	n, _ := new(big.Int).SetString(d.Digits+strings.Repeat("0", int(d.last()-lo)), 10)
 	if d.Neg {
 		n.Neg(n)
 	}
@@ -253,20 +251,25 @@ func (d Decimal) String() string {
 		sign = "-"
 	}
 
-	switch {
-	case d.Exp > maxPlainExp || d.Exp < -maxPlainExp:
+	if d.Exp > maxPlainExp || d.Exp < -maxPlainExp {
 		mantissa := d.Digits[:1]
 		if len(d.Digits) > 1 {
 			mantissa += "." + d.Digits[1:]
 		}
 
-		return sign + mantissa + "E" + strconv.Itoa(d.Exp-1)
-	case d.Exp >= len(d.Digits):
-		return sign + d.Digits + strings.Repeat("0", d.Exp-len(d.Digits))
-	case d.Exp <= 0:
-		return sign + "0." + strings.Repeat("0", -d.Exp) + d.Digits
+		return sign + mantissa + "E" + strconv.FormatInt(d.Exp-1, 10)
+	}
+
+	// Within maxPlainExp, the exponent fits any int.
+	exp := int(d.Exp)
+
+	switch {
+	case exp >= len(d.Digits):
+		return sign + d.Digits + strings.Repeat("0", exp-len(d.Digits))
+	case exp <= 0:
+		return sign + "0." + strings.Repeat("0", -exp) + d.Digits
 	default:
-		return sign + d.Digits[:d.Exp] + "." + d.Digits[d.Exp:]
+		return sign + d.Digits[:exp] + "." + d.Digits[exp:]
 	}
 }
 

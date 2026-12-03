@@ -2,7 +2,6 @@ package types
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -39,6 +38,14 @@ func TestParseDecimal(t *testing.T) {
 		{"1e2147483648", Decimal{}, false},
 		{"10e2147483647", Decimal{}, false},
 		{"0.1e2147483648", Decimal{}, false},
+		// DynamoDB Local rejects a number whose last written digit, trailing zeros included, is
+		// below 1e-2147483647.
+		{"1e-2147483647", Decimal{Digits: "1", Exp: -2147483646}, true},
+		{"10e-2147483647", Decimal{Digits: "1", Exp: -2147483645}, true},
+		{"1.0e-2147483647", Decimal{}, false},
+		{"0.1e-2147483647", Decimal{}, false},
+		{"1.00e-2147483646", Decimal{}, false},
+		{"0.001e-2147483647", Decimal{}, false},
 	}
 
 	for _, tt := range tests {
@@ -50,19 +57,84 @@ func TestParseDecimal(t *testing.T) {
 }
 
 // TestParseDecimalLargestExponent pins that the largest exponent text ParseDecimal takes is read
-// as a number far above the range. The exponent is added to an int in ParseDecimal ("d.Exp +="),
-// so on a 32-bit platform 1e2147483647 would wrap negative and read as an underflow; the
-// check only runs where int has 64 bits.
+// as a number far above the range, also where int has 32 bits and the exponent (2^31) does not
+// fit in it.
 func TestParseDecimalLargestExponent(t *testing.T) {
 	t.Parallel()
 
-	if strconv.IntSize < 64 {
-		t.Skip("the exponent sum needs a 64-bit int")
+	d, ok := ParseDecimal("1e2147483647")
+	if !ok || d.Exp <= maxNumberExp || !errors.Is(d.CheckRange(), ErrNumberOverflow) {
+		t.Errorf("got %+v, %v", d, ok)
+	}
+}
+
+// TestDecimalExtremeExponents pins that the numbers with the largest and smallest exponents
+// ParseDecimal takes are written the same where int has 32 bits, parse back, and add without
+// wrapping (#355).
+func TestDecimalExtremeExponents(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ in, want string }{
+		{"1e2147483647", "1E2147483647"},
+		{"-1.5e2147483647", "-1.5E2147483647"},
+		{"0.10e2147483647", "1E2147483646"},
+		{"1e-2147483647", "1E-2147483647"},
+		{"-10e-2147483647", "-1E-2147483646"},
+		{"123e-2147483645", "1.23E-2147483643"},
 	}
 
-	d, ok := ParseDecimal("1e2147483647")
-	if !ok || d.Exp != 1<<31 || !errors.Is(d.CheckRange(), ErrNumberOverflow) {
-		t.Errorf("got %+v, %v", d, ok)
+	for _, tt := range tests {
+		d, ok := ParseDecimal(tt.in)
+		if !ok {
+			t.Fatalf("ParseDecimal(%q) failed", tt.in)
+		}
+
+		if got := d.String(); got != tt.want {
+			t.Errorf("ParseDecimal(%q).String() = %q, want %q", tt.in, got, tt.want)
+		}
+
+		if back, ok := ParseDecimal(d.String()); !ok || back != d {
+			t.Errorf("ParseDecimal(%q) = %+v, %v; want %+v", d.String(), back, ok, d)
+		}
+
+		if diff, ok := d.Add(d.Negate()); !ok || !diff.IsZero() {
+			t.Errorf("%q - %q = %+v, %v; want 0", tt.in, tt.in, diff, ok)
+		}
+
+		// A number far from d is too far away to add: Add gives up instead of asking for a
+		// negative number of zeros.
+		far := "1e2147483647"
+		if d.Exp > 0 {
+			far = "1e-2147483647"
+		}
+
+		for _, o := range []string{"0.1", far} {
+			other, _ := ParseDecimal(o)
+			if sum, ok := d.Add(other); ok {
+				t.Errorf("%q + %q = %+v, want a span too wide to add", tt.in, o, sum)
+			}
+		}
+	}
+}
+
+func TestDecimalAddExtremeExponents(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ a, b, want string }{
+		{"-1.5e2147483647", "1e2147483647", "-5E2147483646"},
+		{"1e2147483647", "1e2147483647", "2E2147483647"},
+		{"-10e-2147483647", "1e-2147483647", "-9E-2147483647"},
+		{"123e-2147483645", "1e-2147483647", "1.2301E-2147483643"},
+	}
+
+	for _, tt := range tests {
+		a, _ := ParseDecimal(tt.a)
+		b, _ := ParseDecimal(tt.b)
+
+		sum, ok := a.Add(b)
+		if !ok || sum.String() != tt.want {
+			t.Errorf("%q + %q = %s, %v; want %s", tt.a, tt.b, sum, ok, tt.want)
+		}
 	}
 }
 
@@ -219,6 +291,9 @@ func TestDecimalCheckRange(t *testing.T) {
 		{"1e-131", ErrNumberUnderflow},
 		{"-9e-131", ErrNumberUnderflow},
 		{"1e-2147483647", ErrNumberUnderflow},
+		// Exponents past what a 32-bit int holds once the digits are counted in.
+		{"-1.5e2147483647", ErrNumberOverflow},
+		{"10e-2147483647", ErrNumberUnderflow},
 	}
 
 	for _, tt := range tests {

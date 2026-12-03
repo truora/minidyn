@@ -216,6 +216,11 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 		return err
 	}
 
+	// The values of ExpressionAttributeNames come after the numbers of the values (#344).
+	if err := ValidateExpressionNames(input.Aliases); err != nil {
+		return err
+	}
+
 	if err := t.validateSearchExpressions(input); err != nil {
 		return err
 	}
@@ -282,6 +287,11 @@ func (t *Table) validateScanRequest(input *QueryInput) error {
 	}
 
 	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+		return err
+	}
+
+	// The values of ExpressionAttributeNames come after the numbers of the values (#344).
+	if err := ValidateExpressionNames(input.Aliases); err != nil {
 		return err
 	}
 

@@ -312,19 +312,27 @@ engine's behavior separately:
   over the limit, and agree on a growing update, at the limit and over it. The
   test asserts each engine's outcome.
 
-- **An attribute name of about 400 KB** (#320,
-  `TestE2E_ItemSize_LongAttributeNameDivergence`). An item is at most 400 KB
-  (409600 bytes), names included. DynamoDB Local fails a `PutItem` whose item has
-  an attribute name of over 50000 bytes (50001 or more) with a 500
-  `InternalFailure` ("The request processing has failed because of an unknown
-  error, exception or failure"), whatever the size of the item; a name of 50000
-  bytes is stored. It is a limit of Local's JSON parser (Jackson's default
-  maximum field name length, a `StreamConstraintsException`), not DynamoDB's
-  documented limit on attribute names (#344). minidyn has no such limit of its
-  own and reports a name that makes the item over 409600 bytes with
-  the size error, "Item size has exceeded the maximum allowed size", a
-  `ValidationException` like any item over the limit; a name under it is stored.
-  The test asserts each engine's outcome.
+- **An attribute name of an item over 50000 bytes** (#344, #320,
+  `TestE2E_AttributeName_LongItemNameDivergence`,
+  `TestE2E_ItemSize_LongAttributeNameDivergence`). An attribute name is at least 1
+  character and at most 64 KB, by the developer guide's
+  [quotas](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html#limits-attribute-name-lengths).
+  DynamoDB Local fails a `PutItem` whose item has an attribute name of over 50000
+  bytes (50001 or more), at any depth, with a 500 `InternalFailure` ("The request
+  processing has failed because of an unknown error, exception or failure"),
+  whatever the size of the item; a name of 50000 bytes is stored. It is a limit of
+  Local's JSON parser (Jackson's default maximum field name length, a
+  `StreamConstraintsException`: "Name length (50001) exceeds the maximum allowed
+  (50000, ...)"; every run of a fresh container, alone, gave it), not DynamoDB's.
+  Local cannot answer the documented limit, so minidyn follows the guide, and
+  Local's own rule for the value of an `ExpressionAttributeNames` entry, which is
+  not a field name and which Local does check ("Attribute name is too large, must
+  be less than 65536 bytes"): a name of 65535 bytes is stored, and one of 65536
+  bytes or more is a `ValidationException` with that text, reported after the size
+  of the item, so an item that is over 400 KB because of its names gives the size
+  error, "Item size has exceeded the maximum allowed size". The tests assert each
+  engine's outcome. The text of the name error, and where it comes among the other
+  checks, are minidyn's choice: Local never reaches them.
 
 - **The on-demand limits of a table in an `UpdateTable` that does not mention
   them** (`TestE2E_UpdateTableKeepsOnDemandThroughput`). DynamoDB Local removes

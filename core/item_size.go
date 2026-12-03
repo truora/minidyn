@@ -36,7 +36,7 @@ func validateItemSize(item map[string]*types.Item) error {
 		return validationError(itemSizeText, "size", strconv.Itoa(size), "limit", strconv.Itoa(itemSizeLimit))
 	}
 
-	return nil
+	return validateItemNameLengths(item)
 }
 
 // validateUpdatedItemSize rejects the item an update has produced when it is over the size limit.
@@ -94,4 +94,16 @@ func placeholderValueSize(v *types.Item) int {
 	default:
 		return 0
 	}
+}
+
+// ValidateUpdateLimits runs the checks of an UpdateItem that DynamoDB makes after ReturnValues and
+// the key and before ReturnValuesOnConditionCheckFailure, the unused names and values and the
+// condition: the numbers, sets and sizes of the values and the entries of ExpressionAttributeNames
+// (#344). The front ends call it ahead of the checks they make themselves; Update runs it again.
+func (t *Table) ValidateUpdateLimits(input *types.UpdateItemInput) error {
+	if err := validateExpressionValues(input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
+		return err
+	}
+
+	return ValidateExpressionNames(input.ExpressionAttributeNames)
 }

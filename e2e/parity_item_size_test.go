@@ -462,7 +462,9 @@ func TestE2E_ItemSize_UpdateValuesDivergence(t *testing.T) {
 // DynamoDB Local answers an InternalFailure (500) for an item with an attribute name of over 50000
 // bytes, whatever the size of the item: a limit of its JSON parser (Jackson's default maximum field
 // name length), not DynamoDB's documented one (#344). DynamoDB answers a ValidationException for an
-// item over 400 KB, and minidyn gives the size error, so they differ for a name of about 400 KB. See "Intentional divergences" in e2e/README.md.
+// item over 400 KB, and minidyn gives the size error, so they differ for a name of about 400 KB. An
+// item over the size limit is reported as that, ahead of a name that is too long. See
+// TestE2E_AttributeName_LongItemNameDivergence and "Intentional divergences" in e2e/README.md.
 func TestE2E_ItemSize_LongAttributeNameDivergence(t *testing.T) {
 	const (
 		minidyn = "minidyn"

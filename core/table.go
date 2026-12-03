@@ -302,6 +302,10 @@ type ReadItem struct {
 // GetItem reads the item stored under key. Like DynamoDB's GetItem it rejects a bad
 // ProjectionExpression (its syntax, then an undeclared #name) before it looks at the key.
 func (t *Table) GetItem(key map[string]*types.Item, projectionExpr string, aliases map[string]string) (ReadItem, error) {
+	if err := ValidateExpressionNames(aliases); err != nil {
+		return ReadItem{}, err
+	}
+
 	checked, err := checkProjection(projectionExpr, aliases)
 	if err != nil {
 		return ReadItem{}, err
@@ -327,6 +331,11 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr strin
 		}
 
 		storageKeys[i] = storageKey
+	}
+
+	// The entries of ExpressionAttributeNames come after the keys (#344).
+	if err := ValidateExpressionNames(aliases); err != nil {
+		return nil, err
 	}
 
 	checked, err := checkProjection(projectionExpr, aliases)
@@ -517,8 +526,8 @@ func (t *Table) checkAttributeDefinitions(attrs []*types.AttributeDefinition, un
 			return validationError(msgNoKeyAttribute, "table", t.Name)
 		}
 
-		if *attr.AttributeName == "" {
-			return validationError(msgEmptyAttributeName, "table", t.Name)
+		if n := len(*attr.AttributeName); n == 0 || n > keyNameLimit {
+			return validationError(msgKeyAttributeNameSize, "table", t.Name)
 		}
 
 		if unique {
@@ -2971,6 +2980,8 @@ type WriteValues struct {
 	// Put is true when the item is a Put, whose Item is sized (#320). The Key of the other
 	// operations is not.
 	Put bool
+	// Names is the operation's ExpressionAttributeNames.
+	Names map[string]string
 }
 
 // ValidateTransactWriteCount rejects a TransactWriteItems request whose item list is null (null
@@ -3055,6 +3066,12 @@ func ValidateWriteValues(ops []WriteValues) error {
 		}
 
 		if err := validateExpressionValues(op.Expression, op.Expressions...); err != nil {
+			return err
+		}
+
+		// The entries of ExpressionAttributeNames of an operation come after its expression values
+		// and before its item or key (#344).
+		if err := ValidateExpressionNames(op.Names); err != nil {
 			return err
 		}
 
@@ -3253,6 +3270,10 @@ func (t *Table) CheckedKeyOf(key map[string]*types.Item) (string, error) {
 
 // validateItemValues rejects an attribute value DynamoDB does not accept.
 func validateItemValues(m map[string]*types.Item) error {
+	if err := validateItemNames(m); err != nil {
+		return err
+	}
+
 	if err := types.ValidateItemMap(m); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
@@ -3265,6 +3286,10 @@ func validateItemValues(m map[string]*types.Item) error {
 // expression before those of the next; with no expression, or for the placeholders they do not
 // name, the one with the lowest name (DynamoDB Local's own choice is not stable).
 func validateExpressionValues(m map[string]*types.Item, exprs ...string) error {
+	if err := validateValueNames(m); err != nil {
+		return err
+	}
+
 	// The numbers and sets come first, the size second. Local has no stable order between them
 	// (#341); sizing a value no one has validated would also cost time and memory, a number such
 	// as 1e1000000 inside a list being sized as a big.Rat (#320).
@@ -3360,6 +3385,17 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
+	// A key attribute the item lacks is reported before the names and the condition, and the
+	// entries of ExpressionAttributeNames come right after it (#344).
+	key, keyErr := t.primaryKeyOf(input.Item)
+	if keyErr != nil {
+		return nil, keyErr
+	}
+
+	if err := ValidateExpressionNames(input.ExpressionAttributeNames); err != nil {
+		return nil, err
+	}
+
 	if err := t.validateConditionExpression(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
 		return nil, err
 	}
@@ -3369,11 +3405,6 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	}
 
 	item := copyItem(input.Item)
-
-	key, err := t.primaryKeyOf(input.Item)
-	if err != nil {
-		return nil, err
-	}
 
 	// support conditional writes
 	if input.ConditionExpression != nil {
@@ -3523,7 +3554,10 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, keyErr
 	}
 
-	if err := validateExpressionValues(input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
+	// DynamoDB reports the numbers and sizes of the values, the entries of ExpressionAttributeNames
+	// and the size of the SET and ADD operands before RVOCCF, the unused names and values and the
+	// condition.
+	if err := t.ValidateUpdateLimits(input); err != nil {
 		return nil, err
 	}
 
@@ -3668,6 +3702,10 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 	}
 
 	aliases := deleteAliases(input.ExpressionAttributeNames)
+
+	if err := ValidateExpressionNames(aliases); err != nil {
+		return nil, err
+	}
 
 	if err := t.validateConditionExpression(aliases, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
 		return nil, err

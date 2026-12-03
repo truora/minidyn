@@ -616,8 +616,11 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		return nil, err
 	}
 
-	// DynamoDB reports ReturnValues, then the Key, ahead of the rest of the request. An unknown
-	// table is reported where it always was, after the expressions.
+	// DynamoDB reports ReturnValues, then the Key, then the limits of the values, the names and the
+	// SET and ADD operands, ahead of the rest of the request (#343, #344). An unknown table is
+	// reported where it always was, after the expressions.
+	var updateInput *mtypes.UpdateItemInput
+
 	if table, tableErr := fd.getTable(aws.ToString(input.TableName)); tableErr == nil {
 		if err := core.ValidateUpdateItemReturnValues(aws.String(string(input.ReturnValues))); err != nil {
 			return nil, mapKnownError(err)
@@ -625,6 +628,12 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 
 		if err := table.ValidatePrimaryKeyMap(mapDynamoToTypesMapItem(input.Key)); err != nil {
 			return nil, mapKnownError(mtypes.NewError("ValidationException", err.Error(), nil))
+		}
+
+		updateInput = mapDynamoToTypesUpdateItemInput(input)
+
+		if err := table.ValidateUpdateLimits(updateInput); err != nil {
+			return nil, mapKnownError(err)
 		}
 	}
 
@@ -642,7 +651,9 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		return nil, mapKnownError(err)
 	}
 
-	updateInput := mapDynamoToTypesUpdateItemInput(input)
+	if updateInput == nil {
+		updateInput = mapDynamoToTypesUpdateItemInput(input)
+	}
 
 	var before map[string]*mtypes.Item
 	if mode != capacity.ModeNone {
@@ -1479,6 +1490,11 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 			return nil, mapKnownError(err)
 		}
 
+		// The entries of ExpressionAttributeNames come before the key (#344).
+		if err = core.ValidateExpressionNames(get.ExpressionAttributeNames); err != nil {
+			return nil, mapKnownError(err)
+		}
+
 		key, err := table.CheckedKeyOf(mapDynamoToTypesMapItem(get.Key))
 		if err != nil {
 			return nil, mapKnownError(err)
@@ -1630,14 +1646,17 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Put.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Put.Item)
-			op.Put = true
+			op.Put, op.Names = true, item.Put.ExpressionAttributeNames
 		case item.Update != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
+			op.Names = item.Update.ExpressionAttributeNames
 		case item.Delete != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
+			op.Names = item.Delete.ExpressionAttributeNames
 		case item.ConditionCheck != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.ConditionCheck.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.ConditionCheck.Key)
+			op.Names = item.ConditionCheck.ExpressionAttributeNames
 		}
 
 		ops = append(ops, op)
@@ -1825,6 +1844,9 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 	// An undeclared name or an undefined value is reported by the core, ahead of an unused one,
 	// as DynamoDB does (#296).
 	undeclared := hasUndeclaredName(genericExpression, flattenNames) || hasUndefinedValue(genericExpression, flattenValues)
+
+	// An empty or too long name is reported by the core, ahead of an unused one (#344).
+	undeclared = undeclared || core.ValidateExpressionNames(exprNames) != nil
 
 	if len(missingNames) > 0 && !invalidListIndex && !undeclared {
 		sort.Strings(missingNames)

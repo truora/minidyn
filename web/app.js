@@ -50,6 +50,7 @@ function call(op, body, quiet) {
   if (status !== 200) {
     const e = new Error(out.message || out.Message || 'HTTP ' + status);
     e.type = String(out.__type || 'Error').split('#').pop();
+    e.status = status; e.out = out;
     throw e;
   }
   if (MUT.has(op)) scheduleSave();
@@ -81,14 +82,24 @@ function toCreate(d) {
   if (prov) c.ProvisionedThroughput = pt(d.ProvisionedThroughput);
   if (d.GlobalSecondaryIndexes?.length) c.GlobalSecondaryIndexes = d.GlobalSecondaryIndexes.map(g => ({IndexName: g.IndexName, KeySchema: g.KeySchema, Projection: g.Projection, ...(prov ? {ProvisionedThroughput: pt(g.ProvisionedThroughput)} : {})}));
   if (d.LocalSecondaryIndexes?.length) c.LocalSecondaryIndexes = d.LocalSecondaryIndexes.map(l => ({IndexName: l.IndexName, KeySchema: l.KeySchema, Projection: l.Projection}));
+  if (d.DeletionProtectionEnabled) c.DeletionProtectionEnabled = true;
   return c;
 }
 function snapshot() {
   return {format: 'minidyn-playground', version: 1, tables: listTables().map(n => ({create: toCreate(call('DescribeTable', {TableName: n}, true).Table), items: scanAll(n)}))};
 }
+// restore replaces every table with those of snap, all or nothing: when a table or an item of
+// snap fails, the tables as they were come back and the error is thrown.
 function restore(snap) {
   if (!snap || !Array.isArray(snap.tables)) throw new Error('Expected {"tables": [{"create": {...}, "items": [...]}]}');
-  for (const n of listTables()) call('DeleteTable', {TableName: n}, true);
+  const prev = snapshot();
+  try { load(snap); } catch (e) { load(prev); throw e; }
+}
+function load(snap) {
+  for (const n of listTables()) {
+    if (call('DescribeTable', {TableName: n}, true).Table.DeletionProtectionEnabled) call('UpdateTable', {TableName: n, DeletionProtectionEnabled: false}, true);
+    call('DeleteTable', {TableName: n}, true);
+  }
   for (const t of snap.tables) {
     call('CreateTable', t.create, true);
     const items = t.items || [];
@@ -195,7 +206,7 @@ function cellText(av) {
   if (t === 'S' || t === 'N') return x;
   if (t === 'BOOL') return String(x);
   if (t === 'NULL') return 'null';
-  if (t === 'B') return '<' + Math.floor(x.length * 3 / 4) + ' bytes>';
+  if (t === 'B') { const n = Math.floor(x.replace(/=+$/, '').length * 3 / 4); return '<' + n + (n === 1 ? ' byte>' : ' bytes>'); }
   if (t === 'SS' || t === 'NS') return '{' + x.join(', ') + '}';
   if (t === 'BS') return '{' + x.length + ' binary values}';
   return JSON.stringify(unmarshal(av));
@@ -293,7 +304,7 @@ function runQuery(startKey) {
   let req;
   try { req = buildQuery(); if (startKey) req.ExclusiveStartKey = startKey; }
   catch (e) { st.qres = {err: e}; return renderPane(); }
-  try { st.qres = {out: call(st.q.mode, req), req}; } catch (e) { st.qres = {err: e, req}; }
+  try { st.qres = {out: call(st.q.mode, req), req, ms: lastMs}; } catch (e) { st.qres = {err: e, req}; }
   renderPane();
 }
 function queryHTML() {
@@ -305,7 +316,7 @@ function queryHTML() {
   if (r?.err) result = errHTML(r.err);
   else if (r?.out) {
     const o = r.out;
-    result = `<div class="summary"><span>Count <b>${o.Count}</b></span><span>Scanned <b>${o.ScannedCount}</b></span><span>Capacity <b>${o.ConsumedCapacity?.CapacityUnits ?? '–'}</b> RCU</span><span>Time <b>${lastMs.toFixed(2)}</b> ms</span>
+    result = `<div class="summary"><span>Count <b>${o.Count}</b></span><span>Scanned <b>${o.ScannedCount}</b></span><span>Capacity <b>${o.ConsumedCapacity?.CapacityUnits ?? '–'}</b> RCU</span><span>Time <b>${r.ms.toFixed(2)}</b> ms</span>
       ${o.LastEvaluatedKey ? '<button data-act="qmore">Next page</button>' : ''}</div>${gridHTML(o.Items || [], keys, false)}`;
   }
   return `${presets.length ? `<div class="chips">${presets.map((p, i) => `<button data-preset="${i}" class="${p.bad ? 'bad' : ''}">${esc(p.label)}</button>`).join('')}</div>` : ''}
@@ -337,8 +348,8 @@ function tableHTML() {
 }
 
 function sampleKey() {
-  const it = st.items[0], ks = keyNames(st.desc);
-  return it ? Object.fromEntries(ks.map(k => [k, it[k]])) : newItemTemplate();
+  const it = st.items[0] || newItemTemplate();
+  return Object.fromEntries(keyNames(st.desc).map(k => [k, it[k]]));
 }
 function template(op) {
   const t = st.table, key = st.table ? sampleKey() : {}, pk = keyNames(st.desc)[0];
@@ -349,7 +360,7 @@ function template(op) {
     case 'UpdateTable': return {TableName: t, BillingMode: 'PAY_PER_REQUEST'};
     case 'PutItem': return {TableName: t, Item: {...key, Note: {S: 'written from the console'}}, ReturnValues: 'ALL_OLD'};
     case 'GetItem': return {TableName: t, Key: key};
-    case 'UpdateItem': return {TableName: t, Key: key, UpdateExpression: 'SET #n = :v ADD Views :one', ExpressionAttributeNames: {'#n': 'Note'}, ExpressionAttributeValues: {':v': {S: 'updated'}, ':one': {N: '1'}}, ReturnValues: 'ALL_NEW'};
+    case 'UpdateItem': return {TableName: t, Key: key, UpdateExpression: 'SET #n = :v ADD #c :one', ExpressionAttributeNames: {'#n': 'Note', '#c': 'Views'}, ExpressionAttributeValues: {':v': {S: 'updated'}, ':one': {N: '1'}}, ReturnValues: 'ALL_NEW'};
     case 'DeleteItem': return {TableName: t, Key: key, ConditionExpression: 'attribute_exists(#pk)', ExpressionAttributeNames: {'#pk': pk}, ReturnValues: 'ALL_OLD'};
     case 'Query': return {TableName: t, KeyConditionExpression: '#pk = :pk', ExpressionAttributeNames: {'#pk': pk}, ExpressionAttributeValues: {':pk': key[pk]}, ReturnConsumedCapacity: 'TOTAL'};
     case 'Scan': return {TableName: t, Limit: 5, ReturnConsumedCapacity: 'TOTAL'};
@@ -365,7 +376,7 @@ function consoleHTML() {
   return `<div class="bar"><div class="btns"><select id="c-op" aria-label="Operation" style="width:auto">${OPS.map(o => `<option ${o === c.op ? 'selected' : ''}>${o}</option>`).join('')}</select>
     <button data-act="ctpl">Reset to template</button></div><button class="primary" data-act="csend">Send</button></div>
   <div class="two"><div><h4>Request body</h4><textarea id="c-body" rows="18" spellcheck="false">${esc(c.body)}</textarea></div>
-  <div><h4>Response${r ? ` <span class="pill ${r.ok ? '' : 'bad'}">${r.ok ? '200' : '400'}</span> <span class="crumb">${r.ms.toFixed(2)} ms</span>` : ''}</h4>${r ? (r.ok ? '' : errHTML(r.err)) + `<pre>${esc(J(r.out))}</pre>` : '<div class="empty">Pick an operation, edit the body, press Send.</div>'}</div></div>`;
+  <div><h4>Response${r?.status ? ` <span class="pill ${r.ok ? '' : 'bad'}">${r.status}</span> <span class="crumb">${r.ms.toFixed(2)} ms</span>` : ''}</h4>${r ? (r.ok ? '' : errHTML(r.err)) + `<pre>${esc(J(r.out))}</pre>` : '<div class="empty">Pick an operation, edit the body, press Send.</div>'}</div></div>`;
 }
 function logHTML() {
   if (!log.length) return '<div class="empty">No calls yet.</div>';
@@ -456,11 +467,12 @@ document.addEventListener('click', ev => {
   if (a === 'ctpl') { st.con.body = J(template(st.con.op)); st.con.res = null; return renderPane(); }
   if (a === 'csend') {
     const t0 = performance.now(); let body;
-    try { body = JSON.parse($('#c-body').value); } catch (e) { st.con.res = {ok: false, ms: 0, err: {type: 'Input', message: 'Not valid JSON: ' + e.message}, out: {}}; return renderPane(); }
+    try { body = JSON.parse($('#c-body').value); } catch (e) { st.con.res = {ok: false, err: {type: 'Input', message: 'Not valid JSON: ' + e.message}, out: {}}; return renderPane(); }
     st.con.body = $('#c-body').value;
-    try { const out = call(st.con.op, body); st.con.res = {ok: true, out, ms: lastMs}; }
-    catch (e) { st.con.res = {ok: false, err: e, out: log[0]?.out || {}, ms: lastMs ?? performance.now() - t0}; }
-    if (MUT.has(st.con.op)) { afterWrite(); renderSide(); }
+    try { const out = call(st.con.op, body); st.con.res = {ok: true, status: 200, out, ms: lastMs}; }
+    catch (e) { st.con.res = {ok: false, status: e.status, err: e, out: e.out || {}, ms: lastMs ?? performance.now() - t0}; }
+    // A write DynamoDB rejected changed nothing, so there is nothing to refresh.
+    if (st.con.res.ok && MUT.has(st.con.op)) { afterWrite(); renderSide(); }
     return renderPane();
   }
   if (a === 'clearLog') { log.length = 0; renderTabs(); return renderPane(); }
@@ -486,7 +498,8 @@ $('#resetBtn').onclick = ev => {
   const b = ev.currentTarget;
   if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Confirm reset'; b.classList.add('danger'); return; }
   b.dataset.armed = ''; b.textContent = 'Reset sample'; b.classList.remove('danger');
-  restore(SAMPLE); scheduleSave(); refreshTables(); selectTable('Orders');
+  try { restore(SAMPLE); } catch (e) { st.view = 'io'; ioMsg = {err: e}; renderSide(); return renderWork(); }
+  scheduleSave(); refreshTables(); selectTable('Orders');
 };
 document.addEventListener('input', ev => {
   const el = ev.target;

@@ -346,7 +346,7 @@ func TestCreateTableWithGSI(t *testing.T) {
 	}
 
 	_, err = client.CreateTable(context.Background(), input)
-	c.Contains(err.Error(), "Global Secondary Index Range Key not specified in Attribute Definitions")
+	c.Contains(err.Error(), "Attribute no_defined is not defined in AttributeDefinitions")
 
 	input.GlobalSecondaryIndexes[0].KeySchema[1].AttributeName = aws.String("partition")
 
@@ -391,9 +391,14 @@ func TestCreateTableWithLSI(t *testing.T) {
 		TableName:             aws.String(tableName + "-lsi"),
 	}
 
-	_, err := client.CreateTable(context.Background(), input)
-	c.Contains(err.Error(), "LSI list is empty/invalid")
+	// DynamoDB Local takes an empty list of local indexes
+	withoutData := *input
+	withoutData.AttributeDefinitions = input.AttributeDefinitions[:2]
 
+	_, err := client.CreateTable(context.Background(), &withoutData)
+	c.NoError(err)
+
+	input.TableName = aws.String(tableName + "-lsi-again")
 	input.LocalSecondaryIndexes = append(input.LocalSecondaryIndexes, dynamodbtypes.LocalSecondaryIndex{
 		IndexName: aws.String("data"),
 		KeySchema: []dynamodbtypes.KeySchemaElement{
@@ -412,7 +417,7 @@ func TestCreateTableWithLSI(t *testing.T) {
 	})
 
 	_, err = client.CreateTable(context.Background(), input)
-	c.Contains(err.Error(), "Local Secondary Index Range Key not specified in Attribute Definitions")
+	c.Contains(err.Error(), "Local Secondary Index range key not specified in Attribute Definitions.Type unknown.")
 
 	input.LocalSecondaryIndexes[0].KeySchema[1].AttributeName = aws.String("data")
 

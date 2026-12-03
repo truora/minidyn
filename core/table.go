@@ -91,9 +91,15 @@ type QueryInput struct {
 
 // Table struct to mock a dynamodb table
 type Table struct {
-	Name                  string
-	Indexes               map[string]*index
-	AttributesDef         map[string]string
+	Name          string
+	Indexes       map[string]*index
+	AttributesDef map[string]string
+	// attributeOrder is the order of the attribute definitions of the CreateTable request,
+	// which DescribeTable keeps; nil once an index change gives DynamoDB Local a new order.
+	attributeOrder []string
+	// declaredAttributes are the attribute definitions of the last UpdateTable that changed an
+	// index: DynamoDB Local lists them in the description even when no key uses them.
+	declaredAttributes    map[string]struct{}
 	SortedKeys            []string
 	Data                  map[string]map[string]*types.Item
 	KeySchema             keySchema
@@ -461,8 +467,9 @@ func checkProjection(expr string, aliases map[string]string) (*interpreter.Check
 }
 
 // SetAttributeDefinition sets the attribute definitions of a table. It checks all of them first,
-// so a malformed entry leaves the table's definitions unchanged. UpdateTable uses it: DynamoDB
-// Local takes a name that repeats there.
+// so a malformed entry leaves the table's definitions unchanged. It is a helper for tests and
+// direct use of core, and it takes a name that repeats, as DynamoDB Local does in UpdateTable;
+// UpdateTable itself reads its definitions with updatedDefinitions.
 func (t *Table) SetAttributeDefinition(attrs []*types.AttributeDefinition) error {
 	return t.setAttributeDefinitions(attrs, false)
 }
@@ -475,6 +482,29 @@ func (t *Table) SetCreateAttributeDefinitions(attrs []*types.AttributeDefinition
 }
 
 func (t *Table) setAttributeDefinitions(attrs []*types.AttributeDefinition, unique bool) error {
+	// a CreateTable request with no definition at all is rejected before any entry is read
+	if unique && len(attrs) == 0 {
+		return validationError(msgNoAttributeSchema, "table", t.Name)
+	}
+
+	if err := t.checkAttributeDefinitions(attrs, unique); err != nil {
+		return err
+	}
+
+	for _, attr := range attrs {
+		t.AttributesDef[*attr.AttributeName] = *attr.AttributeType
+
+		if unique {
+			t.attributeOrder = append(t.attributeOrder, *attr.AttributeName)
+		}
+	}
+
+	return nil
+}
+
+// checkAttributeDefinitions reads the entries in order, and each one in this order: its name,
+// whether the name came before (when unique), then its type.
+func (t *Table) checkAttributeDefinitions(attrs []*types.AttributeDefinition, unique bool) error {
 	var seen map[string]struct{}
 	if unique {
 		seen = make(map[string]struct{}, len(attrs))
@@ -502,10 +532,6 @@ func (t *Table) setAttributeDefinitions(attrs []*types.AttributeDefinition, uniq
 		}
 	}
 
-	for _, attr := range attrs {
-		t.AttributesDef[*attr.AttributeName] = *attr.AttributeType
-	}
-
 	return nil
 }
 
@@ -522,62 +548,174 @@ func validBillingMode(mode string) bool {
 // noLimit is the on-demand limit that means "none".
 const noLimit int64 = -1
 
-// UpdateTable applies an UpdateTable request, or none of it: the billing mode, the capacity, the
-// deletion protection, the attribute definitions and the global secondary index changes all
-// apply, or, when any part is rejected, the table is left as it was. The description of the
-// table is returned either way.
-//
-// The request is checked in the order DynamoDB Local reports it: that there is something to
-// update, the structure and capacity of every index change, then the settings of the table (the
-// capacity, then the on-demand limits), then the attribute definitions and what depends on them
-// (the key attributes of an index to create must be defined, by the table or by this request).
+// UpdateTable applies the changes of an UpdateTable request. DynamoDB Local reads it in this order:
+// the entries of the index changes, then, when an index changes, the attribute definitions of the
+// request, then each index to create (its capacity, name, projection, key schema and key
+// attributes), and last the settings of the table. Nothing changes when a check fails.
 func (t *Table) UpdateTable(name string, in *types.UpdateTableInput) (*types.TableDescription, error) {
-	if err := t.validateTableUpdate(in); err != nil {
+	return t.updateTable(name, in, true)
+}
+
+// updateTable is UpdateTable. Without needDefinitions, an index to create does not need attribute
+// definitions in the request: the ones the table has are enough.
+func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinitions bool) (*types.TableDescription, error) {
+	onDemand, err := t.validateTableUpdate(in)
+	if err != nil {
 		return t.Description(name), err
 	}
 
-	previous := maps.Clone(t.AttributesDef)
-
-	if err := t.SetAttributeDefinition(in.AttributeDefinitions); err != nil {
+	definitions, err := t.updatedDefinitions(in, needDefinitions)
+	if err != nil {
 		return t.Description(name), err
+	}
+
+	created, err := t.buildCreatedIndexes(in.GlobalSecondaryIndexUpdates, definitions, onDemand)
+	if err != nil {
+		return t.Description(name), err
+	}
+
+	if err := t.validateTableSettings(in, onDemand); err != nil {
+		return t.Description(name), err
+	}
+
+	previous, previousOrder, previousDeclared := t.AttributesDef, t.attributeOrder, t.declaredAttributes
+	if definitions != nil {
+		t.AttributesDef, t.attributeOrder, t.declaredAttributes = definitions, nil, declaredNames(in.AttributeDefinitions)
 	}
 
 	settings := t.settings()
 	t.applySettings(in)
 
-	created, err := t.buildCreatedIndexes(in.GlobalSecondaryIndexUpdates)
-	if err != nil {
-		t.AttributesDef = previous
+	if err := t.backfillCreatedIndexes(created); err != nil {
+		t.AttributesDef, t.attributeOrder, t.declaredAttributes = previous, previousOrder, previousDeclared
 		t.restoreSettings(settings)
 
 		return t.Description(name), err
 	}
 
-	return t.applyIndexChanges(name, in.GlobalSecondaryIndexUpdates, created), nil
+	desc := t.applyIndexChanges(name, in.GlobalSecondaryIndexUpdates, created)
+
+	if definitions != nil && needDefinitions {
+		t.forgetUnlistedAttributes()
+		desc.AttributeDefinitions = t.attributeDefinitionsDescription()
+	}
+
+	return desc, nil
 }
 
-// validateTableUpdate checks everything of an UpdateTable request that does not need the indexes
-// to be built.
-func (t *Table) validateTableUpdate(in *types.UpdateTableInput) error {
+// forgetUnlistedAttributes drops the definitions DescribeTable no longer lists, as DynamoDB Local
+// does once an UpdateTable has changed an index: a later request can't rely on them, and can
+// define them again with another type.
+func (t *Table) forgetUnlistedAttributes() {
+	listed := t.listedAttributes()
+
+	for attrName := range t.AttributesDef {
+		if _, ok := listed[attrName]; !ok {
+			delete(t.AttributesDef, attrName)
+		}
+	}
+}
+
+// listedAttributes are the attributes DescribeTable lists: the ones the key schemas of the table
+// and its indexes use, and the ones the last index change declared, when they have a definition.
+func (t *Table) listedAttributes() map[string]struct{} {
+	listed := t.usedAttributes()
+
+	for attrName := range t.declaredAttributes {
+		listed[attrName] = struct{}{}
+	}
+
+	for attrName := range listed {
+		if _, ok := t.AttributesDef[attrName]; !ok {
+			delete(listed, attrName)
+		}
+	}
+
+	return listed
+}
+
+func declaredNames(attrs []*types.AttributeDefinition) map[string]struct{} {
+	names := make(map[string]struct{}, len(attrs))
+
+	for _, attr := range attrs {
+		names[*attr.AttributeName] = struct{}{}
+	}
+
+	return names
+}
+
+// updatedDefinitions reads the attribute definitions of an UpdateTable request and returns the
+// ones the table has afterwards: those DescribeTable lists and the ones of the request. DynamoDB
+// Local reads them only when the request changes an index: otherwise it ignores them, with no
+// check at all, and keeps none. It forgets the ones no key uses and the request did not declare,
+// so they need a definition again, which may give another type. A name the request repeats is accepted (the last entry wins), but the type of an
+// attribute the table has can't change, and an index to create needs definitions in its own
+// request. The result is nil when the request has none to read.
+func (t *Table) updatedDefinitions(in *types.UpdateTableInput, needDefinitions bool) (map[string]string, error) {
+	if len(in.GlobalSecondaryIndexUpdates) == 0 {
+		return nil, nil
+	}
+
+	if err := t.checkAttributeDefinitions(in.AttributeDefinitions, false); err != nil {
+		return nil, err
+	}
+
+	// ApplyIndexChanges has no request to declare anything: it keeps the definitions of the table
+	definitions := maps.Clone(t.AttributesDef)
+
+	if needDefinitions {
+		listed := t.listedAttributes()
+		definitions = make(map[string]string, len(listed)+len(in.AttributeDefinitions))
+
+		for attrName := range listed {
+			definitions[attrName] = t.AttributesDef[attrName]
+		}
+	}
+
+	known := maps.Clone(definitions)
+
+	for _, attr := range in.AttributeDefinitions {
+		if current, ok := known[*attr.AttributeName]; ok && current != *attr.AttributeType {
+			return nil, validationError(msgTypeRedefined, "attribute", *attr.AttributeName, "table", t.Name)
+		}
+
+		definitions[*attr.AttributeName] = *attr.AttributeType
+	}
+
+	if needDefinitions && len(in.AttributeDefinitions) == 0 && slices.ContainsFunc(in.GlobalSecondaryIndexUpdates, func(c *types.GlobalSecondaryIndexUpdate) bool {
+		return c.Create != nil
+	}) {
+		return nil, validationError(msgNoAttributeSchema, "table", t.Name)
+	}
+
+	return definitions, nil
+}
+
+// validateTableUpdate checks the first things DynamoDB reads of an UpdateTable request: that it
+// changes something, the billing mode, and the entries of the index changes. It returns whether
+// the table is on demand once the request applies.
+func (t *Table) validateTableUpdate(in *types.UpdateTableInput) (bool, error) {
 	if len(in.GlobalSecondaryIndexUpdates) == 0 && in.BillingMode == nil && in.ProvisionedThroughput == nil &&
 		in.OnDemandThroughput == nil && in.DeletionProtectionEnabled == nil && !in.UnsupportedChanges {
-		return validationError(msgNothingToUpdate)
+		return false, validationError(msgNothingToUpdate)
 	}
 
 	onDemand := t.isOnDemand()
 
 	if in.BillingMode != nil {
 		if !validBillingMode(*in.BillingMode) {
-			return validationError(fmt.Sprintf(msgBadBillingMode, *in.BillingMode))
+			return false, validationError(fmt.Sprintf(msgBadBillingMode, *in.BillingMode))
 		}
 
 		onDemand = *in.BillingMode == billingPayPerRequest
 	}
 
-	if err := t.validateIndexChanges(in.GlobalSecondaryIndexUpdates, onDemand); err != nil {
-		return err
-	}
+	return onDemand, t.validateIndexChanges(in.GlobalSecondaryIndexUpdates, onDemand)
+}
 
+// validateTableSettings checks the capacity and the limits of an UpdateTable request, which
+// DynamoDB reads after the indexes to create.
+func (t *Table) validateTableSettings(in *types.UpdateTableInput, onDemand bool) error {
 	if err := t.validateTableThroughput(in, onDemand); err != nil {
 		return err
 	}
@@ -728,7 +866,7 @@ func (t *Table) restoreSettings(s tableSettings) {
 	t.deletionProtected, t.wasPayPerRequest = s.deletionProtected, s.wasPayPerRequest
 }
 
-// applySettings applies the settings of a request that validateTableUpdate accepted. What a
+// applySettings applies the settings of a request that validateTableSettings accepted. What a
 // request does not mention stays as it is. The capacity belongs to a provisioned table and the
 // on-demand limits to an on-demand one, so each goes when the mode changes away from it.
 func (t *Table) applySettings(in *types.UpdateTableInput) {
@@ -865,14 +1003,9 @@ func (t *Table) validateIndexAction(change *types.GlobalSecondaryIndexUpdate, in
 	_, exists := t.Indexes[indexName]
 
 	switch {
-	case change.Create != nil:
-		if err := validateIndexShape(indexName, change.Create.Projection, change.Create.KeySchema); err != nil {
-			return err
-		}
-
-		if exists {
-			return validationError(msgIndexExists, "index", indexName, "table", t.Name)
-		}
+	case change.Create != nil && exists:
+		// the rest of the index is read once the attribute definitions have been
+		return validationError(msgIndexExists, "index", indexName, "table", t.Name)
 	case change.Delete != nil && !exists:
 		return types.NewError("ResourceNotFoundException", types.WithDetail("Requested resource not found", "index", indexName, "table", t.Name), nil)
 	case change.Delete != nil && !t.isGlobalIndex(indexName):
@@ -920,10 +1053,9 @@ func (t *Table) validateIndexThroughput(indexName string, pt *types.ProvisionedT
 	return nil
 }
 
-// buildCreatedIndexes builds, without registering them, the indexes the changes create, and fills
-// them with the items the table holds, so every error applying them could give surfaces before
-// the table is touched.
-func (t *Table) buildCreatedIndexes(changes []*types.GlobalSecondaryIndexUpdate) (map[string]*index, error) {
+// buildCreatedIndexes builds, without registering them, the indexes the changes create, checking
+// each one against the attribute definitions the table has once the request applies.
+func (t *Table) buildCreatedIndexes(changes []*types.GlobalSecondaryIndexUpdate, definitions map[string]string, onDemand bool) (map[string]*index, error) {
 	created := map[string]*index{}
 
 	for _, change := range changes {
@@ -931,17 +1063,13 @@ func (t *Table) buildCreatedIndexes(changes []*types.GlobalSecondaryIndexUpdate)
 			continue
 		}
 
-		i, err := buildGSI(t, &types.GlobalSecondaryIndex{
+		i, err := t.buildGSI(definitions, &types.GlobalSecondaryIndex{
 			IndexName:             change.Create.IndexName,
 			KeySchema:             change.Create.KeySchema,
 			Projection:            change.Create.Projection,
 			ProvisionedThroughput: change.Create.ProvisionedThroughput,
-		})
+		}, nil, onDemand)
 		if err != nil {
-			return nil, err
-		}
-
-		if err := i.backfill(); err != nil {
 			return nil, err
 		}
 
@@ -951,11 +1079,25 @@ func (t *Table) buildCreatedIndexes(changes []*types.GlobalSecondaryIndexUpdate)
 	return created, nil
 }
 
-func parseKeySchema(schema []*types.KeySchemaElement) (keySchema, error) {
+// backfillCreatedIndexes fills the indexes with the items the table holds, so every error
+// applying them could give surfaces before the table is touched.
+func (t *Table) backfillCreatedIndexes(created map[string]*index) error {
+	for _, i := range created {
+		if err := i.backfill(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// parseKeySchema reads the hash and range key of a key schema that has the shape
+// validateKeySchemaShape accepts: one hash and at most one range attribute.
+func parseKeySchema(schema []*types.KeySchemaElement) keySchema {
 	var ks keySchema
 
 	for _, element := range schema {
-		if element.KeyType == "HASH" {
+		if element.KeyType == keyTypeHash {
 			ks.HashKey = element.AttributeName
 			continue
 		}
@@ -963,11 +1105,14 @@ func parseKeySchema(schema []*types.KeySchemaElement) (keySchema, error) {
 		ks.RangeKey = element.AttributeName
 	}
 
-	if ks.HashKey == "" {
-		return ks, types.NewError("ValidationException", "No Hash Key specified in schema. All Dynamo DB Tables must have exactly one hash key", nil)
-	}
+	return ks
+}
 
-	return ks, nil
+// ValidateCreateKeySchema checks the shape of the key schema of a CreateTable request. DynamoDB
+// Local reads it before the attribute definitions, so call it before SetCreateAttributeDefinitions;
+// CreatePrimaryIndex checks it again.
+func (t *Table) ValidateCreateKeySchema(schema []*types.KeySchemaElement) error {
+	return validateKeySchemaShape(schema, false, "table", t.Name)
 }
 
 // CreatePrimaryIndex creates the primary index of a table: the billing mode and the key schema
@@ -981,13 +1126,13 @@ func (t *Table) CreatePrimaryIndex(input *types.CreateTableInput) error {
 		return validationError(fmt.Sprintf(msgBadBillingMode, *t.BillingMode))
 	}
 
-	ks, err := parseKeySchema(input.KeySchema)
-	if err != nil {
+	if err := t.ValidateCreateKeySchema(input.KeySchema); err != nil {
 		return err
 	}
 
-	err = t.validateAttributeDefinition(ks, "")
-	if err != nil {
+	ks := parseKeySchema(input.KeySchema)
+
+	if err := t.validateAttributeDefinition(t.AttributesDef, ks, ownerTable); err != nil {
 		return err
 	}
 
@@ -1091,46 +1236,80 @@ func isValidKeyAttributeType(typ string) bool {
 	}
 }
 
-func (t *Table) validateAttributeDefinition(ks keySchema, message string) error {
-	if _, ok := t.AttributesDef[ks.HashKey]; !ok {
-		return types.NewError("ValidationException", fmt.Sprintf("%sHash Key not specified in Attribute Definitions.  Type unknown.", message), nil)
+// keyOwner is what a key schema belongs to, which words the error for an attribute it names and
+// no definition has.
+type keyOwner int
+
+const (
+	ownerTable keyOwner = iota
+	ownerGlobalIndex
+	ownerLocalIndex
+)
+
+func (o keyOwner) prefix() string {
+	switch o {
+	case ownerGlobalIndex:
+		return "Global Secondary Index "
+	case ownerLocalIndex:
+		return "Local Secondary Index "
 	}
 
-	if _, ok := t.AttributesDef[ks.RangeKey]; ks.RangeKey != "" && !ok {
-		return types.NewError("ValidationException", fmt.Sprintf("%sRange Key not specified in Attribute Definitions.  Type unknown.", message), nil)
+	return ""
+}
+
+// validateAttributeDefinition checks that the attributes of a key schema have a definition, the
+// hash key first, and that their types can be keys.
+func (t *Table) validateAttributeDefinition(definitions map[string]string, ks keySchema, owner keyOwner) error {
+	if _, ok := definitions[ks.HashKey]; !ok {
+		return undefinedKeyError(ks.HashKey, owner, "Hash")
 	}
 
-	hashType := t.AttributesDef[ks.HashKey]
-	if !isValidKeyAttributeType(hashType) {
+	if _, ok := definitions[ks.RangeKey]; ks.RangeKey != "" && !ok {
+		return undefinedKeyError(ks.RangeKey, owner, "Range")
+	}
+
+	if hashType := definitions[ks.HashKey]; !isValidKeyAttributeType(hashType) {
 		return types.NewError("ValidationException", fmt.Sprintf(
 			"%sHash key attribute %q has invalid type %q; key attributes must be scalar types S, N, or B.",
-			message, ks.HashKey, hashType,
+			owner.prefix(), ks.HashKey, hashType,
 		), nil)
 	}
 
-	if ks.RangeKey != "" {
-		rangeType := t.AttributesDef[ks.RangeKey]
-		if !isValidKeyAttributeType(rangeType) {
-			return types.NewError("ValidationException", fmt.Sprintf(
-				"%sRange key attribute %q has invalid type %q; key attributes must be scalar types S, N, or B.",
-				message, ks.RangeKey, rangeType,
-			), nil)
-		}
+	if rangeType := definitions[ks.RangeKey]; ks.RangeKey != "" && !isValidKeyAttributeType(rangeType) {
+		return types.NewError("ValidationException", fmt.Sprintf(
+			"%sRange key attribute %q has invalid type %q; key attributes must be scalar types S, N, or B.",
+			owner.prefix(), ks.RangeKey, rangeType,
+		), nil)
 	}
 
 	return nil
 }
 
+// undefinedKeyError is the error for a key attribute with no definition: part is "Hash" or "Range".
+// DynamoDB Local words it for the key of the table, of a global index and of a local one.
+func undefinedKeyError(name string, owner keyOwner, part string) error {
+	switch {
+	case owner == ownerGlobalIndex:
+		return validationError(fmt.Sprintf(msgUndefinedAttribute, name))
+	case owner == ownerLocalIndex && part == "Range":
+		return validationError(msgLSIRangeUndefined)
+	case owner == ownerLocalIndex:
+		return validationError(fmt.Sprintf(msgUndefinedAttribute, name))
+	}
+
+	return validationError(part + " Key not specified in Attribute Definitions.  Type unknown.")
+}
+
 // validateCreatedIndexThroughput checks the capacity a new global secondary index gets against the
 // billing mode of the table: a provisioned table needs a capacity of at least 1 on both sides
 // and an on-demand one takes none.
-func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIndex) error {
+func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIndex, onDemand bool) error {
 	name, pt := types.StringValue(gsiInput.IndexName), gsiInput.ProvisionedThroughput
 
 	switch {
-	case t.isOnDemand() && pt != nil:
+	case onDemand && pt != nil:
 		return validationError(fmt.Sprintf(msgIndexOnDemand, name), "index", name, "table", t.Name)
-	case t.isOnDemand():
+	case onDemand:
 		return nil
 	case pt == nil:
 		// https://github.com/aws/aws-sdk-go/issues/3140
@@ -1142,24 +1321,43 @@ func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIn
 	return nil
 }
 
-func buildGSI(t *Table, gsiInput *types.GlobalSecondaryIndex) (*index, error) {
-	if err := t.validateCreatedIndexThroughput(gsiInput); err != nil {
+// buildGSI checks and builds a global index of a CreateTable or UpdateTable request, in the order
+// DynamoDB Local reads it: its capacity, its name, whether the name came before (seen holds the
+// indexes built before, nil for UpdateTable), its projection and key schema, then whether its key
+// attributes have a definition.
+func (t *Table) buildGSI(definitions map[string]string, gsiInput *types.GlobalSecondaryIndex, seen map[string]*index, onDemand bool) (*index, error) {
+	if err := t.validateCreatedIndexThroughput(gsiInput, onDemand); err != nil {
 		return nil, err
 	}
 
-	ks, err := parseKeySchema(gsiInput.KeySchema)
-	if err != nil {
+	if err := validateIndexName(gsiInput.IndexName); err != nil {
 		return nil, err
 	}
 
-	err = t.validateAttributeDefinition(ks, "Global Secondary Index ")
-	if err != nil {
+	name := *gsiInput.IndexName
+
+	if prev, ok := seen[name]; ok {
+		if prev.typ == indexTypeLocal {
+			return nil, validationError(msgIndexNameClash, "index", name, "table", t.Name)
+		}
+
+		return nil, validationError(msgDuplicateGSI, "index", name, "table", t.Name)
+	}
+
+	if err := validateIndexShape(name, gsiInput.Projection, gsiInput.KeySchema, true); err != nil {
+		return nil, err
+	}
+
+	ks := parseKeySchema(gsiInput.KeySchema)
+
+	if err := t.validateAttributeDefinition(definitions, ks, ownerGlobalIndex); err != nil {
 		return nil, err
 	}
 
 	i := newIndex(t, indexTypeGlobal, ks)
 	i.projection = gsiInput.Projection
 	i.provisionedThroughput = gsiInput.ProvisionedThroughput
+	i.createdAt = time.Now()
 
 	return i, nil
 }
@@ -1181,22 +1379,19 @@ func (t *Table) AddLocalIndexes(input []*types.LocalSecondaryIndex) error {
 	return t.AddIndexes(nil, input)
 }
 
-// AddIndexes adds the indexes of a CreateTable request, or none of them. DynamoDB Local checks
-// the local indexes (name, definition and key attributes) before the global ones, so a problem
-// with a local index is reported ahead of any with a global one.
+// AddIndexes adds the indexes of a CreateTable request, or none of them. DynamoDB Local reads the
+// local indexes before the global ones, and each index in order, so the first problem is
+// reported: a local index on a table with no range key, then each local index, then the list of
+// global indexes being empty, then each global one.
 func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.LocalSecondaryIndex) error {
-	if gsis != nil && len(gsis) == 0 {
-		return types.NewError("ValidationException", "GSI list is empty/invalid", nil)
-	}
-
-	if lsis != nil && len(lsis) == 0 {
-		return types.NewError("ValidationException", "ValidationException: LSI list is empty/invalid", nil)
+	if len(lsis) > 0 && t.KeySchema.RangeKey == "" {
+		return validationError(msgLSIOnHashTable, "table", t.Name)
 	}
 
 	built := map[string]*index{}
 
 	for _, lsi := range lsis {
-		name, i, err := t.buildCreateTableLSI(lsi)
+		name, i, err := t.buildCreateTableLSI(lsi, built)
 		if err != nil {
 			return err
 		}
@@ -1204,13 +1399,21 @@ func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.Loc
 		built[name] = i
 	}
 
+	if gsis != nil && len(gsis) == 0 {
+		return validationError(msgEmptyGSIList, "table", t.Name)
+	}
+
 	for _, gsi := range gsis {
-		name, i, err := t.buildCreateTableGSI(gsi)
+		if gsi == nil {
+			gsi = &types.GlobalSecondaryIndex{}
+		}
+
+		i, err := t.buildGSI(t.AttributesDef, gsi, built, t.isOnDemand())
 		if err != nil {
 			return err
 		}
 
-		built[name] = i
+		built[*gsi.IndexName] = i
 	}
 
 	maps.Copy(t.Indexes, built)
@@ -1218,9 +1421,11 @@ func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.Loc
 	return nil
 }
 
-// buildCreateTableLSI and buildCreateTableGSI check and build an index of a CreateTable request. A
-// nil entry is an empty index, which has no name.
-func (t *Table) buildCreateTableLSI(lsi *types.LocalSecondaryIndex) (string, *index, error) {
+// buildCreateTableLSI checks and builds a local index of a CreateTable request. A nil entry is an
+// empty index, which has no name. The name comes first, then whether it came before, then the
+// projection and key schema, a range key, the hash key being the one of the table, and the
+// definition of the range key.
+func (t *Table) buildCreateTableLSI(lsi *types.LocalSecondaryIndex, seen map[string]*index) (string, *index, error) {
 	if lsi == nil {
 		lsi = &types.LocalSecondaryIndex{}
 	}
@@ -1229,51 +1434,35 @@ func (t *Table) buildCreateTableLSI(lsi *types.LocalSecondaryIndex) (string, *in
 		return "", nil, err
 	}
 
-	if err := validateIndexShape(*lsi.IndexName, lsi.Projection, lsi.KeySchema); err != nil {
+	name := *lsi.IndexName
+
+	if _, ok := seen[name]; ok {
+		return "", nil, validationError(msgDuplicateLSI, "index", name, "table", t.Name)
+	}
+
+	if err := validateIndexShape(name, lsi.Projection, lsi.KeySchema, false); err != nil {
 		return "", nil, err
 	}
 
-	i, err := buildLSI(t, lsi)
+	ks := parseKeySchema(lsi.KeySchema)
 
-	return *lsi.IndexName, i, err
-}
-
-func (t *Table) buildCreateTableGSI(gsi *types.GlobalSecondaryIndex) (string, *index, error) {
-	if gsi == nil {
-		gsi = &types.GlobalSecondaryIndex{}
+	// parseKeySchema reads any key type but HASH as a range key, as DynamoDB Local does for a
+	// table and a global index; a local index needs a RANGE one
+	switch {
+	case !slices.ContainsFunc(lsi.KeySchema, func(e *types.KeySchemaElement) bool { return e.KeyType == keyTypeRange }):
+		return "", nil, validationError(msgLSINoRange, "index", name, "table", t.Name)
+	case ks.HashKey != t.KeySchema.HashKey:
+		return "", nil, validationError(msgLSIHashMismatch, "index", name, "table", t.Name)
 	}
 
-	if err := validateIndexName(gsi.IndexName); err != nil {
+	if err := t.validateAttributeDefinition(t.AttributesDef, ks, ownerLocalIndex); err != nil {
 		return "", nil, err
-	}
-
-	if err := validateIndexShape(*gsi.IndexName, gsi.Projection, gsi.KeySchema); err != nil {
-		return "", nil, err
-	}
-
-	i, err := buildGSI(t, gsi)
-	if err == nil {
-		i.createdAt = time.Now()
-	}
-
-	return *gsi.IndexName, i, err
-}
-
-func buildLSI(t *Table, lsiInput *types.LocalSecondaryIndex) (*index, error) {
-	ks, err := parseKeySchema(lsiInput.KeySchema)
-	if err != nil {
-		return nil, err
-	}
-
-	err = t.validateAttributeDefinition(ks, "Local Secondary Index ")
-	if err != nil {
-		return nil, err
 	}
 
 	i := newIndex(t, indexTypeLocal, ks)
-	i.projection = lsiInput.Projection
+	i.projection = lsi.Projection
 
-	return i, nil
+	return name, i, nil
 }
 
 // validationException wraps a placeholder validation error as DynamoDB's ValidationException.
@@ -3440,19 +3629,31 @@ func (t *Table) isOnDemand() bool {
 }
 
 // attributeDefinitionsDescription lists the attributes used by the key schemas of the table
-// and its indexes, as DynamoDB does, ordered by name.
+// and its indexes, and the ones the last index change declared, as DynamoDB does: in the order of the CreateTable request, and by name once an
+// index change has given DynamoDB Local its own order.
 func (t *Table) attributeDefinitionsDescription() []types.AttributeDefinition {
-	used := t.usedAttributes()
-
+	used := t.listedAttributes()
 	names := make([]string, 0, len(used))
 
 	for attrName := range used {
-		if _, ok := t.AttributesDef[attrName]; ok {
-			names = append(names, attrName)
-		}
+		names = append(names, attrName)
 	}
 
-	sort.Strings(names)
+	if t.attributeOrder != nil {
+		listed := slices.DeleteFunc(slices.Clone(t.attributeOrder), func(name string) bool {
+			_, ok := used[name]
+
+			return !ok
+		})
+
+		// a used attribute the request order does not list follows it, by name
+		sort.Strings(names)
+
+		unlisted := slices.DeleteFunc(names, func(name string) bool { return slices.Contains(t.attributeOrder, name) })
+		names = append(listed, unlisted...) //nolint:gocritic // listed is a clone
+	} else {
+		sort.Strings(names)
+	}
 
 	defs := make([]types.AttributeDefinition, 0, len(names))
 	for _, attrName := range names {
@@ -3540,7 +3741,7 @@ func (t *Table) globalIndexDescription(indexName string, index *index) types.Glo
 // carry their creation markers and deleted ones are still listed, as DELETING. On error the
 // description of the table is still returned.
 func (t *Table) ApplyIndexChanges(name string, changes []*types.GlobalSecondaryIndexUpdate) (*types.TableDescription, error) {
-	return t.UpdateTable(name, &types.UpdateTableInput{GlobalSecondaryIndexUpdates: changes})
+	return t.updateTable(name, &types.UpdateTableInput{GlobalSecondaryIndexUpdates: changes}, false)
 }
 
 // applyIndexChanges applies changes that validateIndexChanges accepted, registering the indexes

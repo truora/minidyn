@@ -220,8 +220,9 @@ func mapOnDemandThroughput(input *ddbtypes.OnDemandThroughput) *types.OnDemandTh
 	}
 }
 
+// mapGSI keeps an empty list apart from a missing one: CreateTable rejects the first.
 func mapGSI(input []ddbtypes.GlobalSecondaryIndex) []*types.GlobalSecondaryIndex {
-	if len(input) == 0 {
+	if input == nil {
 		return nil
 	}
 
@@ -239,7 +240,7 @@ func mapGSI(input []ddbtypes.GlobalSecondaryIndex) []*types.GlobalSecondaryIndex
 }
 
 func mapLSI(input []ddbtypes.LocalSecondaryIndex) []*types.LocalSecondaryIndex {
-	if len(input) == 0 {
+	if input == nil {
 		return nil
 	}
 

@@ -41,6 +41,10 @@ func lsiOn(name string, ks []*types.KeySchemaElement) *types.LocalSecondaryIndex
 func (r createRequest) run() error {
 	table := NewTable("described")
 
+	if err := table.ValidateCreateKeySchema(r.input.KeySchema); err != nil {
+		return err
+	}
+
 	if err := table.SetCreateAttributeDefinitions(r.attrs); err != nil {
 		return err
 	}
@@ -188,7 +192,7 @@ func TestCreateTableUnusedAttributeOrder(t *testing.T) {
 	r.gsis = []*types.GlobalSecondaryIndex{gsiOn("one", hashKeySchema("missing")[0])}
 	err := r.run()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "Global Secondary Index Hash Key not specified")
+	require.Contains(t, err.Error(), "Attribute missing is not defined in AttributeDefinitions")
 
 	r.gsis = []*types.GlobalSecondaryIndex{{IndexName: new("one"), KeySchema: hashKeySchema("pk")}}
 	requireValidation(t, r.run(), "ValidationException", types.WithDetail(msgNoProjection, "index", "one"))
@@ -215,4 +219,15 @@ func TestCreateTableChecksSettingsAfterAttributes(t *testing.T) {
 
 	r.input.OnDemandThroughput = onDemand(5, 5)
 	require.NoError(t, r.run())
+}
+
+// The front ends read the shape of the key schema before the attribute definitions.
+func TestCreateTableReadsTheKeySchemaBeforeTheAttributeDefinitions(t *testing.T) {
+	r := createRequest{
+		attrs:   []*types.AttributeDefinition{attrDef("pk", "")},
+		billing: "PAY_PER_REQUEST",
+		input:   types.CreateTableInput{KeySchema: []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "RANGE"}}},
+	}
+
+	requireValidation(t, r.run(), "ValidationException", types.WithDetail(msgNoHashKey, "table", "described"))
 }

@@ -176,8 +176,7 @@ func TestUpdateTableCreateIndexBackfillsNothingWhenRejected(t *testing.T) {
 	_, err := updateIndexes(table, table.Name,
 		[]*types.AttributeDefinition{{AttributeName: new("other"), AttributeType: new("S")}},
 		[]*types.GlobalSecondaryIndexUpdate{gsiCreate(new(backfillIndex), gsiHashKey(), gsiAllProjection())})
-	requireValidation(t, err, "ValidationException",
-		"Global Secondary Index Hash Key not specified in Attribute Definitions.  Type unknown.")
+	requireValidation(t, err, "ValidationException", "Attribute gk is not defined in AttributeDefinitions")
 	require.Empty(t, table.Indexes)
 	require.Equal(t, previous, table.AttributesDef)
 	require.Equal(t, data, table.Data)
@@ -187,9 +186,9 @@ func TestIndexBackfillReportsUnexpectedKeyErrors(t *testing.T) {
 	table := newBackfillTable(t, &types.Item{S: new("a")}, nil)
 	table.AttributesDef["gk"] = "S"
 
-	i, err := buildGSI(table, &types.GlobalSecondaryIndex{
+	i, err := table.buildGSI(table.AttributesDef, &types.GlobalSecondaryIndex{
 		IndexName: new(backfillIndex), KeySchema: gsiHashKey(), Projection: gsiAllProjection(),
-	})
+	}, nil, true)
 	require.NoError(t, err)
 
 	// a primary schema is not sparse: the missing gk of i1 is an error GetKey never gives an

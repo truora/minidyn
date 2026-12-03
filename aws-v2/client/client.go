@@ -290,6 +290,14 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	}
 
 	newTable := core.NewTable(tableName)
+
+	primary := mapDynamoToTypesCreateTableInput(input)
+
+	// DynamoDB reads the shape of the key schema before the attribute definitions
+	if err := newTable.ValidateCreateKeySchema(primary.KeySchema); err != nil {
+		return nil, mapKnownError(err)
+	}
+
 	if err := newTable.SetCreateAttributeDefinitions(mapDynamoToTypesAttributeDefinitionSlice(input.AttributeDefinitions)); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -302,8 +310,6 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	newTable.UseNativeInterpreter = fd.useNativeInterpreter
 	newTable.LangInterpreter = fd.langInterpreter
 	newTable.IndexActivationDelay = fd.indexActivationDelay
-
-	primary := mapDynamoToTypesCreateTableInput(input)
 
 	if err := newTable.CreatePrimaryIndex(primary); err != nil {
 		return nil, mapKnownError(err)

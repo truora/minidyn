@@ -601,7 +601,7 @@ func TestUpdateTableCreatedIndexFollowsTheNewBillingMode(t *testing.T) {
 // A local secondary index has no capacity to change: an index update that names it is answered as
 // one that names an index the table does not have.
 func TestUpdateTableIndexChangesIgnoreLocalIndexes(t *testing.T) {
-	table := newDescribedTable(t, "PROVISIONED", throughput(5, 5))
+	table := newDescribedRangeTable(t, "PROVISIONED", throughput(5, 5))
 	require.NoError(t, table.AddLocalIndexes([]*types.LocalSecondaryIndex{{
 		IndexName:  new("by-local"),
 		KeySchema:  []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "HASH"}, {AttributeName: "gk", KeyType: "RANGE"}},
@@ -619,7 +619,7 @@ func TestUpdateTableIndexChangesIgnoreLocalIndexes(t *testing.T) {
 // Deleting a local secondary index through UpdateTable is refused with DynamoDB Local's message,
 // after the check for an unknown name, and leaves the index in place.
 func TestUpdateTableDeleteLocalIndexIsRefused(t *testing.T) {
-	table := newDescribedTable(t, "PROVISIONED", throughput(5, 5))
+	table := newDescribedRangeTable(t, "PROVISIONED", throughput(5, 5))
 	require.NoError(t, table.AddLocalIndexes([]*types.LocalSecondaryIndex{{
 		IndexName:  new("by-local"),
 		KeySchema:  []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "HASH"}, {AttributeName: "gk", KeyType: "RANGE"}},

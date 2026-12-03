@@ -110,9 +110,9 @@ func TestE2E_UpdateTableGSIValidationBeforeAttributeDefinitions(t *testing.T) {
 
 // TestE2E_UpdateTableRejectedKeepsAttributeDefinitions shows that the attribute definitions of a
 // rejected UpdateTable are not kept: creating an index on the attribute they defined, without
-// defining it again, fails. The message differs, see #212.
+// defining it again, fails.
 func TestE2E_UpdateTableRejectedKeepsAttributeDefinitions(t *testing.T) {
-	RunE2EKnown(t, "#212", func(t *testing.T, client *dynamodb.Client) any {
+	RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 		t.Helper()
 
 		ctx := context.Background()

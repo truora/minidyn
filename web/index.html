@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>minidyn playground</title>
+<meta name="description" content="DynamoDB's API running in your browser: minidyn compiled to WebAssembly with TinyGo. No server, no Docker, no AWS account.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top band">
+  <div class="toprow">
+    <div class="brand">
+      <img src="logo.svg" alt="minidyn logo" width="88" height="88">
+      <div>
+        <h1>minidyn <span>playground</span></h1>
+        <p class="lede">DynamoDB's API, running inside this tab. <b>minidyn compiled with TinyGo to WebAssembly</b>: no server, no Docker, no AWS account. Every click is a real API call; the Log tab shows each one. Open source from Truora: <a href="https://github.com/truora/minidyn">github.com/truora/minidyn</a></p>
+      </div>
+    </div>
+    <dl class="stats">
+      <div><dt>Version</dt><dd class="version">__MINIDYN_VERSION__</dd></div>
+      <div><dt>Engine</dt><dd id="stEngine">…</dd></div>
+      <div><dt>Tables</dt><dd id="stTables">0</dd></div>
+      <div><dt>Items</dt><dd id="stItems">0</dd></div>
+      <div><dt>Last call</dt><dd id="stLast">–</dd></div>
+    </dl>
+  </div>
+  <div class="bootbar" id="boot"><span class="meter"><i id="bootMeter"></i></span><span id="bootText">Loading the minidyn engine…</span></div>
+</header>
+
+<main class="app band">
+  <aside class="side">
+    <div class="sidehead"><h2>Tables</h2><button id="newTable" class="primary">New table</button></div>
+    <ul id="tableList"></ul>
+    <div class="sidefoot">
+      <button id="ioBtn">Export / import</button>
+      <button id="resetBtn">Reset sample</button>
+    </div>
+    <p class="note">Starts with sample Orders and Products tables. Your changes are kept in this browser.</p>
+  </aside>
+  <section class="work" id="work"><div class="empty">Starting the engine…</div></section>
+</main>
+
+<script src="wasm_exec.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

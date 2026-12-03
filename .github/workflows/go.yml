@@ -69,6 +69,35 @@ jobs:
     - name: Test with a 32-bit int
       run: GOARCH=386 go test $(go list ./... | grep -v -E '/(e2e|tools)(/|$)')
 
+  # minidyn for JavaScript (wasm/): the glue is tested with both toolchains, the packages TinyGo
+  # can build run their tests under it, and the module must build.
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.27'
+
+    - name: Set up TinyGo
+      uses: ./.github/actions/setup-tinygo
+
+    - name: Vet the glue
+      run: GOOS=js GOARCH=wasm go vet ./wasm
+
+    - name: Test the glue with the gc toolchain
+      run: GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./wasm
+
+    - name: Test with TinyGo
+      run: make test-tinygo
+
+    - name: Build
+      run: |
+        make wasm
+        ls -l dist
+
 
 
 

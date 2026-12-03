@@ -61,11 +61,11 @@ There is a second lock, so "the interpreter does no locking" is weaker. A `Nativ
 to `SetInterpreter` on two clients is shared by both. An operation running during a
 registration may see the old or the new matcher.
 
-**Neutral.** `NewTable` allocates defaults that the front ends then replace.
+**Update 2026-12-02 (#371):** The field type stated in the Decision changed:
+`core.Table.NativeInterpreter` is now an `interpreter.Interpreter`. See
+`docs/adr/2026-12-02-drop-native-registrations-with-their-table.md`.
 
-**Update 2026-12-02 (#297, #298):** `core.Table.NativeInterpreter` is now an
-`interpreter.Interpreter`, and a table's registrations are dropped when it is deleted. See
-`2026-12-02-drop-native-registrations-with-their-table.md`.
+**Neutral.** `NewTable` allocates defaults that the front ends then replace.
 
 ## References
 

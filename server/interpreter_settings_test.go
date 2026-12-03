@@ -199,3 +199,45 @@ func TestClearTableKeepsNativeRegistrations(t *testing.T) {
 	c.ClearAllTables()
 	require.True(t, hasNative(c, "main"))
 }
+
+// fakeInterpreter is an Interpreter that is not *interpreter.Native (#297).
+type fakeInterpreter struct {
+	matches int
+	updates int
+}
+
+func (f *fakeInterpreter) Match(interpreter.MatchInput) (bool, error) {
+	f.matches++
+
+	return false, nil
+}
+
+func (f *fakeInterpreter) Update(interpreter.UpdateInput) error {
+	f.updates++
+
+	return nil
+}
+
+// The server has no SetInterpreter, so the test assigns the table's interpreter directly.
+func TestCustomInterpreterKeepsSyntaxChecks(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+	fake := &fakeInterpreter{}
+
+	lockTestTable(t, c, "main")
+
+	c.mu.Lock()
+	c.tables["main"].NativeInterpreter = fake
+	c.tables["main"].UseNativeInterpreter = true
+	c.mu.Unlock()
+
+	_, err := c.PutItem(ctx, &PutItemInput{
+		TableName:           aws.String("main"),
+		Item:                lockTestItem("1"),
+		ConditionExpression: aws.String("not valid ("),
+	})
+
+	require.ErrorContains(t, err, "ValidationException")
+	require.ErrorContains(t, err, "Invalid ConditionExpression: Syntax error")
+	require.Equal(t, 0, fake.matches, "the syntax check runs before the custom interpreter")
+}

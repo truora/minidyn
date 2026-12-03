@@ -174,6 +174,26 @@ func TestSetInterpreterAcceptsAnyInterpreter(t *testing.T) {
 	require.Nil(t, c.GetNativeInterpreter(), "no *Native is in use")
 }
 
+func TestCustomInterpreterKeepsSyntaxChecks(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+	fake := &fakeInterpreter{}
+
+	require.NoError(t, AddTable(ctx, c, "main", "id", ""))
+	c.SetInterpreter(fake)
+	c.ActivateNativeInterpreter()
+
+	_, err := c.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName:           aws.String("main"),
+		Item:                lockTestItem("1"),
+		ConditionExpression: aws.String("not valid ("),
+	})
+
+	require.ErrorContains(t, err, "ValidationException")
+	require.ErrorContains(t, err, "Invalid ConditionExpression: Syntax error")
+	require.Equal(t, 0, fake.matches, "the syntax check runs before the custom interpreter")
+}
+
 func TestSetInterpreterRejectsNilInterfaces(t *testing.T) {
 	c := NewClient()
 

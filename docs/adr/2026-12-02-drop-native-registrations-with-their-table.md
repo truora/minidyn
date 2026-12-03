@@ -16,6 +16,10 @@ Two bugs in the native interpreter, both found while reviewing #250
   removed the table but not its entries, so a table created again under the same name
   inherited them, and a test that registered an override leaked it into the next test.
 
+This ADR replaces only the field-type part of
+`2026-11-22-share-interpreter-settings-by-pointer-and-lock-native-registration.md`; that
+ADR's sharing by pointer and its registration lock still hold.
+
 `core` is not supported API (`2026-11-23-treat-core-and-internal-packages-as-unsupported-api.md`).
 The front ends are.
 

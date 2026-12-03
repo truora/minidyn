@@ -49,8 +49,8 @@ The supported build is TinyGo (`make wasm`). The module keeps panic messages:
 the 140 KB (gzipped) they cost is worth a readable failure in a page.
 
 CI tests the adapter under both toolchains (`GOOS=js` run in Node, and
-`tinygo test`), runs the unit tests of `types`, `capacity`, `interpreter/...`
-and `core` under TinyGo, and builds the module. TinyGo and Binaryen (whose
+`tinygo test`), runs the unit tests of `types`, `calculate-size`, `capacity`,
+`interpreter/...` and `core` under TinyGo, and builds the module. TinyGo and Binaryen (whose
 `wasm-opt` TinyGo needs) are pinned by version and checksum.
 
 The alternatives were considered and rejected:

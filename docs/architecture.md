@@ -550,7 +550,9 @@ ADRs for the layers:
     (placeholders, conditions, updates, projections) each have their own
     mutex, and `interpreter.Native`, whose matcher and updater maps are
     guarded by its own `RWMutex` (#250). Every table of a client holds the
-    client's `*Native` and `*Language` by pointer, so `AddMatcher`,
+    client's `interpreter.Interpreter` (the `*Native` when native is used,
+    see [`2026-12-02-drop-native-registrations-with-their-table.md`](adr/2026-12-02-drop-native-registrations-with-their-table.md))
+    and its `*Language`, shared by pointer, so `AddMatcher`,
     `AddUpdater` (callable on the object `GetNativeInterpreter` returns) and
     `ActivateDebug` reach existing and later tables, and registration is safe
     while operations run (an operation may still see the old or the new

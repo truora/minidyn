@@ -200,6 +200,13 @@ func TestSetInterpreterRejectsNilInterfaces(t *testing.T) {
 	require.PanicsWithValue(t, "invalid interpreter type", func() { c.SetInterpreter(nil) })
 }
 
+func TestSetInterpreterRejectsTypedNilPointers(t *testing.T) {
+	c := NewClient()
+
+	require.PanicsWithValue(t, "invalid interpreter type", func() { c.SetInterpreter((*interpreter.Language)(nil)) })
+	require.PanicsWithValue(t, "invalid interpreter type", func() { c.SetInterpreter((*fakeInterpreter)(nil)) })
+}
+
 func TestSetInterpreterNativeAgainReturnsIt(t *testing.T) {
 	c := NewClient()
 	native := interpreter.NewNativeInterpreter()
@@ -267,6 +274,40 @@ func TestFailedDeleteTableKeepsNativeRegistrations(t *testing.T) {
 	_, err := c.DeleteTable(ctx, &dynamodb.DeleteTableInput{TableName: aws.String("nope")})
 	require.Error(t, err)
 	require.True(t, hasNative(c, "main"))
+}
+
+// A DeleteTable that fails on the registered table itself keeps its registrations.
+func TestFailedDeleteOfRegisteredTableKeepsNativeRegistrations(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deletion protection", func(t *testing.T) {
+		c := NewClient()
+
+		require.NoError(t, AddTable(ctx, c, "main", "id", ""))
+		registerNative(c, "main")
+
+		_, err := c.UpdateTable(ctx, &dynamodb.UpdateTableInput{
+			TableName:                 aws.String("main"),
+			DeletionProtectionEnabled: aws.Bool(true),
+		})
+		require.NoError(t, err)
+
+		_, err = c.DeleteTable(ctx, &dynamodb.DeleteTableInput{TableName: aws.String("main")})
+		require.Error(t, err)
+		require.True(t, hasNative(c, "main"))
+	})
+
+	t.Run("emulated table failure", func(t *testing.T) {
+		c := NewClient()
+
+		require.NoError(t, AddTable(ctx, c, "main", "id", ""))
+		registerNative(c, "main")
+		EmulateFailureForTable(c, "main", FailureConditionInternalServerError)
+
+		_, err := c.DeleteTable(ctx, &dynamodb.DeleteTableInput{TableName: aws.String("main")})
+		require.Error(t, err)
+		require.True(t, hasNative(c, "main"))
+	})
 }
 
 // ClearTable keeps the table, so it keeps its registrations.

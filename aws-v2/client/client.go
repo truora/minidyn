@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -250,10 +251,11 @@ func (fd *Client) setIndexActivationDelay(delay time.Duration) {
 }
 
 // SetInterpreter assigns the interpreter that tables use once ActivateNativeInterpreter is
-// called. It accepts any Interpreter. A nil one, or a nil *interpreter.Native, panics: it would
-// fail later inside Match or Update.
+// called. It accepts any Interpreter. A nil one panics, whether a nil interface or a typed nil
+// pointer (or map, func, slice, channel) of any Interpreter: it would fail later inside Match or
+// Update.
 func (fd *Client) SetInterpreter(i interpreter.Interpreter) {
-	if native, isNative := i.(*interpreter.Native); i == nil || (isNative && native == nil) {
+	if isNilInterpreter(i) {
 		panic("invalid interpreter type")
 	}
 
@@ -264,6 +266,20 @@ func (fd *Client) SetInterpreter(i interpreter.Interpreter) {
 
 	for _, table := range fd.tables {
 		table.NativeInterpreter = i
+	}
+}
+
+func isNilInterpreter(i interpreter.Interpreter) bool {
+	if i == nil {
+		return true
+	}
+
+	v := reflect.ValueOf(i)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	default:
+		return false
 	}
 }
 

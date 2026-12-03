@@ -175,6 +175,40 @@ func TestFailedDeleteTableKeepsNativeRegistrations(t *testing.T) {
 	require.True(t, hasNative(c, "main"))
 }
 
+// A DeleteTable that fails on the registered table itself keeps its registrations.
+func TestFailedDeleteOfRegisteredTableKeepsNativeRegistrations(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deletion protection", func(t *testing.T) {
+		c := NewClient()
+
+		lockTestTable(t, c, "main")
+		registerNative(c, "main")
+
+		_, err := c.UpdateTable(ctx, &UpdateTableInput{
+			TableName:                 aws.String("main"),
+			DeletionProtectionEnabled: aws.Bool(true),
+		})
+		require.NoError(t, err)
+
+		_, err = c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("main")})
+		require.Error(t, err)
+		require.True(t, hasNative(c, "main"))
+	})
+
+	t.Run("emulated table failure", func(t *testing.T) {
+		c := NewClient()
+
+		lockTestTable(t, c, "main")
+		registerNative(c, "main")
+		c.setTableFailureCondition("main", "", emulatingErrors[FailureConditionInternalServerError])
+
+		_, err := c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("main")})
+		require.Error(t, err)
+		require.True(t, hasNative(c, "main"))
+	})
+}
+
 func TestResetDropsNativeRegistrations(t *testing.T) {
 	c := NewClient()
 

@@ -1080,8 +1080,9 @@ func (c *Client) batchGetItemForTable(ctx context.Context, tableName string, req
 
 		item := mapTypesMapToAttributeValue(read[i].Projected)
 
+		// A read is billed by the stored item, whatever the projection (#282).
 		if mode != capacity.ModeNone {
-			units += capacity.ReadUnits(capacity.Size(read[i].Projected), consistent)
+			units += capacity.ReadUnits(capacity.Size(read[i].Stored), consistent)
 		}
 
 		if len(item) > 0 {

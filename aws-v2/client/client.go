@@ -1002,8 +1002,9 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 
 			item := mapTypesToDynamoMapItem(read[i].Projected)
 
+			// A read is billed by the stored item, whatever the projection (#282).
 			if mode != capacity.ModeNone {
-				unitsByTable[tableName] += capacity.ReadUnits(capacity.Size(read[i].Projected), consistent)
+				unitsByTable[tableName] += capacity.ReadUnits(capacity.Size(read[i].Stored), consistent)
 			}
 
 			if len(item) > 0 {

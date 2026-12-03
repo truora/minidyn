@@ -2982,6 +2982,10 @@ type WriteValues struct {
 	Put bool
 	// Names is the operation's ExpressionAttributeNames.
 	Names map[string]string
+	// Update is true when the item is an Update, whose UpdateExpression is sized (#343).
+	Update bool
+	// UpdateExpression is the UpdateExpression of an Update.
+	UpdateExpression string
 }
 
 // ValidateTransactWriteCount rejects a TransactWriteItems request whose item list is null (null
@@ -3082,6 +3086,13 @@ func ValidateWriteValues(ops []WriteValues) error {
 		// An item over 400 KB is an error of the whole request, not a cancellation (#320).
 		if op.Put {
 			if err := validateItemSize(op.Item); err != nil {
+				return err
+			}
+		}
+
+		// An Update whose SET and ADD operands are over 400 KB fails the whole request (#343).
+		if op.Update {
+			if err := validateUpdateOperandsSize(op.UpdateExpression, op.Names, op.Expression); err != nil {
 				return err
 			}
 		}

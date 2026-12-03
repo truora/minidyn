@@ -294,24 +294,6 @@ engine's behavior separately:
   index is rejected on both engines with "Size limit exceeded" and a delete
   succeeds. Both tests assert each engine's outcome.
 
-- **An update whose own values are over 400 KB** (#320,
-  `TestE2E_ItemSize_UpdateValuesDivergence`). An item is at most 400 KB (409600
-  bytes), by the developer guide's
-  [item size](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html#limits-items)
-  rules. DynamoDB Local sizes an `UpdateItem` in two steps, with one text, "Item
-  size to update has exceeded the maximum allowed size": it first adds up the
-  target names and the values of the `SET` and `ADD` actions and rejects the
-  request when they are over 409600 bytes by themselves, before the condition,
-  the unused names and values and the `ReturnValuesOnConditionCheckFailure`,
-  and as an error of the whole request in a `TransactWriteItems`; then it sizes
-  the item the update would store, after the condition passed, which is the
-  `ValidationError` reason of the item in a transaction. minidyn does only the
-  second step: a failing condition, an unused name and the transaction's
-  cancellation come first, and the update is rejected when it is the item that
-  is over the limit. Both engines reject every update that would store an item
-  over the limit, and agree on a growing update, at the limit and over it. The
-  test asserts each engine's outcome.
-
 - **An attribute name of an item over 50000 bytes** (#344, #320,
   `TestE2E_AttributeName_LongItemNameDivergence`,
   `TestE2E_ItemSize_LongAttributeNameDivergence`). An attribute name is at least 1

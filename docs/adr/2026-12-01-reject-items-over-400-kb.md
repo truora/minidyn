@@ -75,6 +75,25 @@ item it would store, so an update that grows an item over the limit is caught.
 test that stored an item over 400 KB now fails, which is the point of the change.
 The divergence above remains.
 
+**Update 2026-12-02 (#377):** the divergence no longer remains. The first check of
+Local's update is reproduced (`validateUpdateOperandsSize`, called by
+`Table.ValidateUpdateLimits` and by `ValidateWriteValues`), after probing the rule
+that the Decision called unknown: it adds up, for each SET and ADD action, the UTF-8
+bytes of the names of the target path (each name once, a list index nothing) and the
+size of every value placeholder of the operand, each time it appears, with the item
+size rules (a list or a map is 3 bytes plus 1 per element and its content); the
+operands of `if_not_exists`, `list_append` and `+`/`-` count, a path operand does not,
+and REMOVE and DELETE count nothing, nor do the values of DELETE or of the condition.
+It comes after ReturnValues, the key, the numbers and sets of the values, the names of
+`ExpressionAttributeNames` and the update expression's own errors (syntax, undeclared
+names and undefined values, operand counts), and ahead of the unused names and values,
+every check of the condition, `ReturnValuesOnConditionCheckFailure` and the key
+attributes an update may not target. In a `TransactWriteItems` it fails the whole
+request, in the order of the items. `TestE2E_ItemSize_UpdateValuesDivergence` became the
+parity tests `TestE2E_ItemSize_UpdateOperands*`. An attribute name over 50000 bytes in an
+item is now a ValidationException from 65536 bytes (#344), which the paragraph below
+and `TestE2E_AttributeName_LongItemNameDivergence` cover.
+
 **Neutral.** `calculate-size` now imports `types`. Local fails with a 500 on an
 attribute name of over 50000 bytes (a limit of its JSON parser, not DynamoDB's,
 #344; an intentional divergence, asserted by
@@ -88,5 +107,6 @@ does neither.
   `validateUpdatedItemSize` and `validateExpressionValuesSize`
 - `calculate-size/item.go` — `ItemSize`
 - `e2e/parity_item_size_test.go` — the parity cases and the divergence
+- `e2e/parity_item_size_update_values_test.go` — the early size check of an update (#343)
 - `docs/architecture.md` — D3
 - #320

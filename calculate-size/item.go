@@ -112,3 +112,7 @@ func ListContentSize(l []*types.Item) int {
 
 	return total
 }
+
+// ValueSize is the size of one attribute value by the same rules as ItemSize: a list or a map is
+// 3 bytes plus 1 byte per element and what it holds.
+func ValueSize(value *types.Item) int { return valueSize(value) }

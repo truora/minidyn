@@ -1650,7 +1650,7 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 		case item.Update != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
-			op.Names = item.Update.ExpressionAttributeNames
+			op.Update, op.UpdateExpression, op.Names = true, aws.ToString(item.Update.UpdateExpression), item.Update.ExpressionAttributeNames
 		case item.Delete != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
 			op.Names = item.Delete.ExpressionAttributeNames

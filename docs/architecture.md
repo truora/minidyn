@@ -177,10 +177,17 @@ ADRs for the layers:
     else: the key, the index keys, the placeholders and the condition. A batch
     sizes each request, in order, in the same pass as the numbers, and a
     transaction each item, in order, in the one pass of `ValidateWriteValues`;
-    both fail the whole request. An update is sized on the item it would store
-    (`validateUpdatedItemSize`), after its condition passed and the update ran
-    and before the index keys of the result, and inside a transaction it is the
-    `ValidationError` reason of its item. A top-level list or map in
+    both fail the whole request. An update is sized twice, with one text. First,
+    before it looks at the item (#343, `validateUpdateOperandsSize`), by the bytes
+    of the target names and the values of its SET and ADD actions: after its
+    numbers, its names and its own expression (syntax, undeclared names, undefined
+    values, operators), and ahead of the unused names and values, the condition,
+    `ReturnValuesOnConditionCheckFailure` and the key attributes it may not target;
+    in a transaction it fails the whole request, in the order of the items.
+    Then on the item it would store (`validateUpdatedItemSize`), after its
+    condition passed and the update ran and before the index keys of the result,
+    and inside a transaction it is the `ValidationError` reason of its item. A
+    top-level list or map in
     `ExpressionAttributeValues` over 400 KB is rejected
     (`validateExpressionValuesSize`), after the numbers and sets of the values.
     [`docs/adr/2026-12-01-reject-items-over-400-kb.md`](adr/2026-12-01-reject-items-over-400-kb.md);

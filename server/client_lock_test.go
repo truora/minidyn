@@ -187,13 +187,13 @@ func probeLockReleased(c *Client) (match func(int, map[string]*AttributeValue) b
 func TestBatchWriteItemHoldsLockWhileMatcherRuns(t *testing.T) {
 	c := NewClient()
 
-	lockTestTable(t, c, "t")
+	lockTestTable(t, c, "tbt")
 
 	match, released, calls := probeLockReleased(c)
-	c.setUnprocessedMatcher("t", match)
+	c.setUnprocessedMatcher("tbt", match)
 
 	_, err := c.BatchWriteItem(context.Background(), &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{
-		"t": {
+		"tbt": {
 			{PutRequest: &PutRequest{Item: lockTestItem("1")}},
 			{PutRequest: &PutRequest{Item: lockTestItem("2")}},
 		},
@@ -207,16 +207,16 @@ func TestBatchWriteItemHoldsLockWhileMatcherRuns(t *testing.T) {
 func TestBatchGetItemHoldsLockAcrossTables(t *testing.T) {
 	c := NewClient()
 
-	lockTestTable(t, c, "a")
-	lockTestTable(t, c, "b")
+	lockTestTable(t, c, "tba")
+	lockTestTable(t, c, "tbb")
 
 	match, released, calls := probeLockReleased(c)
-	c.setUnprocessedMatcher("a", match)
-	c.setUnprocessedMatcher("b", match)
+	c.setUnprocessedMatcher("tba", match)
+	c.setUnprocessedMatcher("tbb", match)
 
 	_, err := c.BatchGetItem(context.Background(), &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{
-		"a": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
-		"b": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
+		"tba": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
+		"tbb": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
 	}})
 	require.NoError(t, err)
 
@@ -230,15 +230,15 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 	ctx := context.Background()
 	c := NewClient()
 
-	lockTestTable(t, c, "a")
-	lockTestTable(t, c, "b")
+	lockTestTable(t, c, "tba")
+	lockTestTable(t, c, "tbb")
 
 	for _, mode := range []ddbtypes.ReturnConsumedCapacity{"", ddbtypes.ReturnConsumedCapacityTotal, ddbtypes.ReturnConsumedCapacityIndexes} {
 		_, err := c.BatchWriteItem(ctx, &BatchWriteItemInput{
 			ReturnConsumedCapacity: mode,
 			RequestItems: map[string][]WriteRequest{
-				"a": {{PutRequest: &PutRequest{Item: lockTestItem("1")}}, {DeleteRequest: &DeleteRequest{Key: lockTestKey("9")}}},
-				"b": {{PutRequest: &PutRequest{Item: lockTestItem("1")}}},
+				"tba": {{PutRequest: &PutRequest{Item: lockTestItem("1")}}, {DeleteRequest: &DeleteRequest{Key: lockTestKey("9")}}},
+				"tbb": {{PutRequest: &PutRequest{Item: lockTestItem("1")}}},
 			},
 		})
 		require.NoError(t, err)
@@ -246,8 +246,8 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 		_, err = c.BatchGetItem(ctx, &BatchGetItemInput{
 			ReturnConsumedCapacity: mode,
 			RequestItems: map[string]KeysAndAttributes{
-				"a": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
-				"b": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
+				"tba": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
+				"tbb": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
 			},
 		})
 		require.NoError(t, err)
@@ -255,8 +255,8 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 		_, err = c.TransactGetItems(ctx, &TransactGetItemsInput{
 			ReturnConsumedCapacity: mode,
 			TransactItems: []TransactGetItem{
-				{Get: &Get{TableName: aws.String("a"), Key: lockTestKey("1")}},
-				{Get: &Get{TableName: aws.String("b"), Key: lockTestKey("1")}},
+				{Get: &Get{TableName: aws.String("tba"), Key: lockTestKey("1")}},
+				{Get: &Get{TableName: aws.String("tbb"), Key: lockTestKey("1")}},
 			},
 		})
 		require.NoError(t, err)
@@ -264,8 +264,8 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 		_, err = c.TransactWriteItems(ctx, &TransactWriteItemsInput{
 			ReturnConsumedCapacity: mode,
 			TransactItems: []TransactWriteItem{
-				{Put: &Put{TableName: aws.String("a"), Item: lockTestItem("2")}},
-				{Delete: &Delete{TableName: aws.String("b"), Key: lockTestKey("1")}},
+				{Put: &Put{TableName: aws.String("tba"), Item: lockTestItem("2")}},
+				{Delete: &Delete{TableName: aws.String("tbb"), Key: lockTestKey("1")}},
 			},
 		})
 		require.NoError(t, err)

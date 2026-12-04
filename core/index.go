@@ -77,15 +77,9 @@ const (
 )
 
 // validateIndexName checks the name of an index sent to CreateTable or to UpdateTable. The rules
-// are the ones of a table name: 3 to 255 characters, among letters, digits, '_', '-' and '.'.
+// are the ones of a table name (ValidateTableName).
 func validateIndexName(name *string) error {
-	n := types.StringValue(name)
-
-	if len(n) < 3 || len(n) > 255 || strings.ContainsFunc(n, func(r rune) bool { return !validNameRune(r) }) {
-		return validationError(msgInvalidIndexName)
-	}
-
-	return nil
+	return ValidateTableName(types.StringValue(name))
 }
 
 func validNameRune(r rune) bool {

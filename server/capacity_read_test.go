@@ -31,7 +31,7 @@ func readCapacityClient(t *testing.T, items bool) *Client {
 	keysOnly := &ddbtypes.Projection{ProjectionType: ddbtypes.ProjectionTypeKeysOnly}
 
 	_, err := client.CreateTable(ctx, &CreateTableInput{
-		TableName:            aws.String("rc"),
+		TableName:            aws.String("rcap"),
 		BillingMode:          ddbtypes.BillingModePayPerRequest,
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{s("pk"), s("sk"), s("g"), s("l")},
 		KeySchema:            []ddbtypes.KeySchemaElement{ks("pk", ddbtypes.KeyTypeHash), ks("sk", ddbtypes.KeyTypeRange)},
@@ -52,7 +52,7 @@ func readCapacityClient(t *testing.T, items bool) *Client {
 	str := func(v string) *AttributeValue { return &AttributeValue{S: aws.String(v)} }
 
 	for _, n := range []string{"1", "2", "3"} {
-		_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("rc"), Item: map[string]*AttributeValue{
+		_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("rcap"), Item: map[string]*AttributeValue{
 			"pk": str("p"), "sk": str("s" + n), "g": str("g"), "l": str("l" + n), "a": str("a" + n),
 			"big": str(strings.Repeat("x", 5000)),
 		}})
@@ -109,7 +109,7 @@ func (tt readCase) run(t *testing.T, client *Client) *ConsumedCapacity {
 
 	if tt.key == "" {
 		out, err := client.Scan(ctx, &ScanInput{
-			TableName: aws.String("rc"), IndexName: index,
+			TableName: aws.String("rcap"), IndexName: index,
 			FilterExpression: filter, ProjectionExpression: projection,
 			ExpressionAttributeNames: names, ExpressionAttributeValues: values,
 			Select: tt.selectAll, Limit: limit, ConsistentRead: aws.Bool(tt.consistent),
@@ -124,7 +124,7 @@ func (tt readCase) run(t *testing.T, client *Client) *ConsumedCapacity {
 	values[":k"] = &AttributeValue{S: aws.String(tt.key)}
 
 	out, err := client.Query(ctx, &QueryInput{
-		TableName: aws.String("rc"), IndexName: index, KeyConditionExpression: aws.String("#k = :k"),
+		TableName: aws.String("rcap"), IndexName: index, KeyConditionExpression: aws.String("#k = :k"),
 		FilterExpression: filter, ProjectionExpression: projection,
 		ExpressionAttributeNames: names, ExpressionAttributeValues: values,
 		Select: tt.selectAll, Limit: limit, ConsistentRead: aws.Bool(tt.consistent),

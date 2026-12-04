@@ -21,7 +21,7 @@ const (
 func TestServerWritesRejectNestedKeyPaths(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
 	v := map[string]*AttributeValue{":v": {S: aws.String("x")}}
 
@@ -121,7 +121,7 @@ const operandCountText = "Invalid ConditionExpression: Incorrect number of opera
 func TestServerWritesCheckConditionOperandCountBeforeNestedKeyPaths(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
 	v := map[string]*AttributeValue{":v": {S: aws.String("x")}}
 
@@ -154,7 +154,7 @@ func TestServerWritesCheckConditionOperandCountBeforeNestedKeyPaths(t *testing.T
 func TestServerTransactionRollsBackBeforeTableKeyTarget(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
 	v := map[string]*AttributeValue{":v": {S: aws.String("x")}}
 

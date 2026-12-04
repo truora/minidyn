@@ -184,6 +184,22 @@ ADRs for the layers:
     `ExpressionAttributeValues` over 400 KB is rejected
     (`validateExpressionValuesSize`), after the numbers and sets of the values.
     [`docs/adr/2026-12-01-reject-items-over-400-kb.md`](adr/2026-12-01-reject-items-over-400-kb.md);
+  - the name of a table (#356, #342, `core.ValidateTableName` and
+    `ValidateTableReference`): 3 to 255 letters, digits, `_`, `-` and `.`, the
+    rule of an index name. It is the first check of `CreateTable`, of
+    `ListTables` (the `ExclusiveStartTableName`, after `Limit`, and an empty one
+    is invalid) and of every operation that takes a table, ahead of the
+    placeholders, the capacity mode's enum excepted (minidyn reads
+    `ReturnConsumedCapacity` first, as it did) and after an emulated failure
+    (D13). A batch checks the names of all its tables after the shape of the
+    request, the numbers and the keys, and before it looks for any table; a
+    `TransactWriteItems` checks each item where it looks the table up, in
+    request order; a `TransactGetItems` does not check the format: Local answers
+    a missing table. A name that starts with `arn:` passes every check but
+    `CreateTable`'s and `ListTables`', which leaves the table ARNs of #348 to the
+    lookup. Local also rejects a null name differently ("Value null at
+    'tableName'..."), which the front ends can't tell from an empty one;
+    [`docs/adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md`](adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md);
   - the N values DynamoDB cannot store (#226, #273): not a number, out of range, or
     over 38 digits, in any item, key, set member or expression value
     (`types.ValidateItemMap`, `types.ValidateExpressionAttributeValues`, which
@@ -397,9 +413,12 @@ ADRs for the layers:
     changed an index declared; once such a request commits Local forgets the
     others, so a later request can define them again with another type, and
     can't rely on them (`Table.listedAttributes`). A name a request repeats is
-    accepted, and the last entry wins. Then each index to
-    create: its capacity, name (3 to 255 letters, digits, `_`, `-`, `.`),
-    projection, key schema shape and key attributes. Last, the settings of the
+    accepted, and the last entry wins. Then, when it creates an index, the
+    number of global indexes (#342): a table that has 20 can't take another
+    (`LimitExceededException`, "Number of global secondary indexes exceeds
+    per-table limit"; the one-index-per-request check came before). Then each
+    index to create: its capacity, name (3 to 255 letters, digits, `_`, `-`,
+    `.`), projection, key schema shape and key attributes. Last, the settings of the
     table (capacity, then the on-demand limits). A problem with an index change
     is reported ahead of one with the table settings, as Local does;
   - `CreateTable` (#272, #212; the two caller-breaking checks, definitions in an
@@ -413,10 +432,15 @@ ADRs for the layers:
     each entry's name, whether a name repeats, then its type:
     `Table.SetCreateAttributeDefinitions`), then the key attributes of the table
     (`Table.CreatePrimaryIndex`), then the indexes (`Table.AddIndexes`). A local
-    index on a table with no sort key comes first. Then each LSI in order
-    completely: its name (3 to 255 letters, digits, `_`, `-`, `.`), whether the
+    index on a table with no sort key comes first. Then the number of local
+    indexes (#342): more than 5 fail with "Cannot have more than 5 local
+    secondary indexes per table", before any of them is read. Then each LSI in
+    order completely: its name (3 to 255 letters, digits, `_`, `-`, `.`), whether the
     name came before, projection, key schema shape, a range key, the table's
-    hash key, the definition of its range key. Then an empty list of GSIs, an
+    hash key, the definition of its range key. Then the number of global
+    indexes: more than 20 fail with "GlobalSecondaryIndex count exceeds the
+    per-table limit" (a `ValidationException`, unlike `UpdateTable`'s), before
+    any of them is read. Then an empty list of GSIs, an
     error as Local has it (an empty LSI list is fine), then each GSI: its
     capacity first, then the same name checks (also against the LSIs),
     projection, key schema shape, then that each key attribute is defined.

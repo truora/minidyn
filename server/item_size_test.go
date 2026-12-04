@@ -23,7 +23,7 @@ const (
 func TestItemSizeLimit(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
 	withX := func(n int) map[string]*AttributeValue {
 		return keySizeItem(map[string]*AttributeValue{"x": keySizeS(n)})
@@ -95,12 +95,12 @@ func TestItemSizeLimit(t *testing.T) {
 		}
 
 		_, err := client.BatchWriteItem(ctx, &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{
-			"ks": {put(other), put(withX(itemAtLimit + 1))},
+			"keysz": {put(other), put(withX(itemAtLimit + 1))},
 		}})
 		requireErrorMessagePrefix(t, err, "ValidationException", putItemSizeText)
 		require.Zero(t, stored(t), "the valid request of a rejected batch is not written")
 
-		_, err = client.BatchWriteItem(ctx, &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{"ks": {put(withX(itemAtLimit))}}})
+		_, err = client.BatchWriteItem(ctx, &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{"keysz": {put(withX(itemAtLimit))}}})
 		require.NoError(t, err)
 
 		_, err = client.DeleteItem(ctx, &DeleteItemInput{TableName: table, Key: key})

@@ -2566,7 +2566,7 @@ func TestClientQueryScanIndexForwardFalseAndScanWithLimitAndStartKey(t *testing.
 	cli := NewClient()
 
 	_, err := cli.CreateTable(ctx, &CreateTableInput{
-		TableName: aws.String("pk"),
+		TableName: aws.String("pkt"),
 		KeySchema: []ddbtypes.KeySchemaElement{
 			{AttributeName: aws.String("h"), KeyType: ddbtypes.KeyTypeHash},
 			{AttributeName: aws.String("r"), KeyType: ddbtypes.KeyTypeRange},
@@ -2581,7 +2581,7 @@ func TestClientQueryScanIndexForwardFalseAndScanWithLimitAndStartKey(t *testing.
 
 	for _, r := range []string{"a", "b", "c"} {
 		_, putErr := cli.PutItem(ctx, &PutItemInput{
-			TableName: aws.String("pk"),
+			TableName: aws.String("pkt"),
 			Item: map[string]*AttributeValue{
 				"h": {S: aws.String("1")},
 				"r": {S: aws.String(r)},
@@ -2591,7 +2591,7 @@ func TestClientQueryScanIndexForwardFalseAndScanWithLimitAndStartKey(t *testing.
 	}
 
 	qOut, err := cli.Query(ctx, &QueryInput{
-		TableName:              aws.String("pk"),
+		TableName:              aws.String("pkt"),
 		KeyConditionExpression: aws.String("h = :h"),
 		ExpressionAttributeValues: map[string]*AttributeValue{
 			":h": {S: aws.String("1")},
@@ -2605,7 +2605,7 @@ func TestClientQueryScanIndexForwardFalseAndScanWithLimitAndStartKey(t *testing.
 	require.NotEmpty(t, qOut.LastEvaluatedKey)
 
 	scanOut, err := cli.Scan(ctx, &ScanInput{
-		TableName: aws.String("pk"),
+		TableName: aws.String("pkt"),
 		Limit:     aws.Int32(2),
 	})
 	require.NoError(t, err)
@@ -2614,7 +2614,7 @@ func TestClientQueryScanIndexForwardFalseAndScanWithLimitAndStartKey(t *testing.
 	require.NotEmpty(t, scanOut.LastEvaluatedKey)
 
 	scan2, err := cli.Scan(ctx, &ScanInput{
-		TableName:         aws.String("pk"),
+		TableName:         aws.String("pkt"),
 		Limit:             aws.Int32(10),
 		ExclusiveStartKey: scanOut.LastEvaluatedKey,
 	})

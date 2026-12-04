@@ -18,12 +18,25 @@ const (
 	msgGSILimit = "Number of global secondary indexes exceeds per-table limit"
 )
 
-// tableARNPrefix starts a table ARN, which DynamoDB Local accepts as the name of a table in every
-// operation but CreateTable and ListTables (#348).
-const tableARNPrefix = "arn:"
+// msgInvalidTableARN is what DynamoDB Local answers to a table name that starts with "arn:" and is
+// not the ARN of a table. The missing space in "satisfyregular" is Local's.
+const msgInvalidTableARN = "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', " +
+	"where Resource name must have length less than or equal to 255, Resource name must have length greater than or equal to 3, " +
+	"Resource name must satisfyregular expression pattern: [a-zA-Z0-9_.-]+"
+
+// Table ARNs are accepted wherever DynamoDB takes a table name but CreateTable and ListTables (#348).
+// DynamoDB Local reads "arn:aws:dynamodb:<region>:<account>:table/<name>" and ignores the region and
+// the account, whatever they are, even empty; so does minidyn, which has no region or account of its
+// own to compare them with.
+const (
+	tableARNPrefix   = "arn:"
+	tableARNService  = "arn:aws:dynamodb:"
+	tableARNResource = "table/"
+)
 
 // ValidateTableName checks a table name as CreateTable and ListTables do: 3 to 255 characters
-// among letters, digits, '_', '-' and '.'. The rules are the ones of an index name.
+// among letters, digits, '_', '-' and '.'. The rules are the ones of an index name. An ARN is no
+// name here.
 func ValidateTableName(name string) error {
 	if invalidName(name) {
 		return validationError(msgInvalidIndexName)
@@ -32,15 +45,79 @@ func ValidateTableName(name string) error {
 	return nil
 }
 
-// ValidateTableReference checks the name of the table an operation works on. It is the same rule
-// as ValidateTableName, but a name that starts with "arn:" is not checked: DynamoDB Local reads
-// it as the ARN of a table, and what an ARN names is up to the lookup of the table (#348).
-func ValidateTableReference(name string) error {
-	if strings.HasPrefix(name, tableARNPrefix) {
-		return nil
+// tableARNName returns the table a table ARN names, and false when s is not one. Local's rules: the
+// partition is "aws", the service "dynamodb", the resource "table/" and a name with no ':'; the
+// region and the account are anything but a ':'. The name itself is not checked.
+func tableARNName(s string) (string, bool) {
+	rest, ok := strings.CutPrefix(s, tableARNService)
+	if !ok {
+		return "", false
 	}
 
-	return ValidateTableName(name)
+	_, rest, ok = strings.Cut(rest, ":") // region
+	if !ok {
+		return "", false
+	}
+
+	_, rest, ok = strings.Cut(rest, ":") // account
+	if !ok {
+		return "", false
+	}
+
+	name, ok := strings.CutPrefix(rest, tableARNResource)
+	if !ok || strings.Contains(name, ":") {
+		return "", false
+	}
+
+	return name, true
+}
+
+// TableNameOf returns the name of the table a table reference stands for: the name of the table
+// when it is the ARN of one, the reference itself otherwise. It checks nothing, so a front end can
+// use it on a request before any other check, to look up a failure armed for the table, and leave
+// ValidateTableReference to report what is wrong with the reference. A malformed ARN, and a name
+// that is not valid inside an ARN, come back as they are, or as the invalid name, and fail there.
+func TableNameOf(name string) string {
+	if !strings.HasPrefix(name, tableARNPrefix) {
+		return name
+	}
+
+	if table, ok := tableARNName(name); ok {
+		return table
+	}
+
+	return name
+}
+
+// ResolveTableReference checks the table an operation works on and returns its name, or "" and
+// the error. A table reference is a table name or, in every operation but CreateTable and ListTables, the ARN of a
+// table, which DynamoDB documents for every TableName. It is ValidateTableName for a name. For
+// something that starts with "arn:" it is Local's answer: the ARN format error when it is not the
+// ARN of a table, and the table name error when the name inside is not valid. What the ARN names
+// is up to the lookup of the table.
+func ResolveTableReference(name string) (string, error) {
+	table := name
+
+	if strings.HasPrefix(name, tableARNPrefix) {
+		var ok bool
+
+		if table, ok = tableARNName(name); !ok {
+			return "", validationError(msgInvalidTableARN)
+		}
+	}
+
+	if err := ValidateTableName(table); err != nil {
+		return "", err
+	}
+
+	return table, nil
+}
+
+// ValidateTableReference checks the table an operation works on, as ResolveTableReference does.
+func ValidateTableReference(name string) error {
+	_, err := ResolveTableReference(name)
+
+	return err
 }
 
 // invalidName reports whether a name breaks the rules of table and index names.

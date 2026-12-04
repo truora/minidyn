@@ -108,6 +108,37 @@ a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
 
+- **#348, a table ARN in `TransactWriteItems` and `TransactGetItems`**
+  (`TestE2E_TableARNInTransactions`). DynamoDB Local takes the ARN of a table
+  as its name in every operation but these two, where it answers
+  `ResourceNotFoundException` ("Cannot do operations on a non-existent table"),
+  even for the ARN of a table that exists
+  ([awslabs/amazon-dynamodb-local-samples#34](https://github.com/awslabs/amazon-dynamodb-local-samples/issues/34)).
+  minidyn follows the API reference, which says of the `TableName` of every
+  `Put`, `Update`, `Delete`, `ConditionCheck` and `Get`: "You can also provide
+  the Amazon Resource Name (ARN) of the table in this parameter". The region and
+  the account of the ARN are not looked at, as in Local. A transaction that
+  writes one item through the name and through the ARN is the same item twice,
+  and fails as such. Malformed ARNs get Local's answers everywhere else, and a
+  `TransactGetItems` does not check the format of a name, an ARN included
+  (`TestE2E_TableARNMalformed`).
+- **#348, one table named by its name and by its ARN in a batch**
+  (`TestE2E_TableARNAndNameOfOneTableInABatch`). Both engines take the ARN as a
+  key of `RequestItems`. When a batch names one table twice, DynamoDB Local
+  keeps the two requests apart: it compares the keys of each alone, and answers
+  one of the two lists under the plain name in `Responses` (the SDK writes the
+  map in random order, and the entry that comes last wins), so the items of the
+  other are lost. minidyn reads it as one table: the keys of both are read or
+  written, and a key named by both is a duplicate ("Provided list of item keys
+  contains duplicates"). Each entry is validated on its own, as in Local (an
+  empty list, a bad projection, unused placeholders; the empty list is named by
+  the reference the request wrote, ARN included), and read with its own
+  projection, placeholders and consistency. The answer is one list under the
+  plain name and one consumed capacity entry for the table, summed, where Local
+  answers one entry for each reference
+  (`TestE2E_TableARNAndNameOfOneTableInABatchKeepsTheOptionsOfEachEntry`). Keys
+  of the table left unprocessed by the emulation come back together under the
+  name, with the options of the first entry in byte order.
 - **#338, `CONVERT` as an attribute name**
   (`TestE2E_ConvertIsReservedOnlyInMinidyn`). `CONVERT` is on the
   [list of reserved words](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ReservedWords.html),

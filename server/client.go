@@ -300,6 +300,8 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 	}
 
 	desc := describeTableJSON(table.Description(tableName))
+
+	table.ForgetNativeRegistrations()
 	delete(c.tables, tableName)
 
 	return &DeleteTableOutput{TableDescription: desc}, nil
@@ -380,7 +382,8 @@ func (c *Client) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for name := range c.tables {
+	for name, table := range c.tables {
+		table.ForgetNativeRegistrations()
 		delete(c.tables, name)
 	}
 }
@@ -605,42 +608,50 @@ func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutp
 }
 
 // getItemLocked is GetItem for callers that hold c.mu.
-func (c *Client) getItemLocked(_ context.Context, input *GetItemInput) (*GetItemOutput, error) {
+func (c *Client) getItemLocked(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
+	out, _, err := c.getItemStoredLocked(ctx, input)
+
+	return out, err
+}
+
+// getItemStoredLocked is getItemLocked that also returns the item a read is billed by: the stored
+// item, whatever the projection, or the key when nothing is stored.
+func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*GetItemOutput, map[string]*types.Item, error) {
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
+		return nil, nil, mapKnownError(modeErr)
 	}
 
 	if ferr := c.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
+		return nil, nil, ferr
 	}
 
 	if err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	table, err := c.getTable(aws.ToString(input.TableName))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	keyMap := mapAttributeValueMapToTypes(input.Key)
 
 	read, err := table.GetItem(keyMap, aws.ToString(input.ProjectionExpression), input.ExpressionAttributeNames)
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	item := mapTypesMapToAttributeValue(read.Projected)
 
 	out := &GetItemOutput{Item: item}
 
-	if mode != capacity.ModeNone {
-		sizeSource := read.Stored
-		if len(sizeSource) == 0 {
-			sizeSource = keyMap
-		}
+	sizeSource := read.Stored
+	if len(sizeSource) == 0 {
+		sizeSource = keyMap
+	}
 
+	if mode != capacity.ModeNone {
 		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
 			mode,
 			aws.ToString(input.TableName), "", "",
@@ -648,7 +659,7 @@ func (c *Client) getItemLocked(_ context.Context, input *GetItemInput) (*GetItem
 		))
 	}
 
-	return out, nil
+	return out, sizeSource, nil
 }
 
 // Query searches items by key condition and optional filter.
@@ -1080,8 +1091,9 @@ func (c *Client) batchGetItemForTable(ctx context.Context, tableName string, req
 
 		item := mapTypesMapToAttributeValue(read[i].Projected)
 
+		// A read is billed by the stored item, whatever the projection (#282).
 		if mode != capacity.ModeNone {
-			units += capacity.ReadUnits(capacity.Size(read[i].Projected), consistent)
+			units += capacity.ReadUnits(capacity.Size(read[i].Stored), consistent)
 		}
 
 		if len(item) > 0 {
@@ -1493,7 +1505,7 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 	for _, item := range input.TransactItems {
 		get := item.Get
 
-		out, err := c.getItemLocked(ctx, &GetItemInput{
+		out, stored, err := c.getItemStoredLocked(ctx, &GetItemInput{
 			TableName:                get.TableName,
 			Key:                      get.Key,
 			ExpressionAttributeNames: get.ExpressionAttributeNames,
@@ -1505,8 +1517,9 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 
 		responses = append(responses, ItemResponse{Item: out.Item})
 
+		// A read is billed by the stored item, whatever the projection (#282).
 		if mode != capacity.ModeNone {
-			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(mapAttributeValueMapToTypes(out.Item)))
+			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(stored))
 		}
 	}
 
@@ -1550,7 +1563,7 @@ func (c *Client) runTransactPut(i, n int, put *Put) error {
 		Item:                                mapAttributeValueMapToTypes(put.Item),
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(put.ReturnValuesOnConditionCheckFailure)),
 	}); opErr != nil {
-		return newServerTransactionCancelledError(i, n, opErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemPut, opErr)
 	}
 
 	return nil
@@ -1576,7 +1589,7 @@ func (c *Client) runTransactUpdate(i, n int, update *Update) error {
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(update.ReturnValuesOnConditionCheckFailure)),
 	})
 	if opErr != nil {
-		return newServerTransactionCancelledError(i, n, opErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemUpdate, opErr)
 	}
 
 	return nil
@@ -1600,7 +1613,7 @@ func (c *Client) runTransactDelete(i, n int, del *Delete) error {
 		Key:                                 mapAttributeValueMapToTypes(del.Key),
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(del.ReturnValuesOnConditionCheckFailure)),
 	}); opErr != nil {
-		return newServerTransactionCancelledError(i, n, opErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemDelete, opErr)
 	}
 
 	return nil
@@ -1618,7 +1631,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 	read, kErr := table.GetItem(mapAttributeValueMapToTypes(check.Key), "", nil)
 	if kErr != nil {
-		return newServerTransactionCancelledError(i, n, kErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemConditionCheck, kErr)
 	}
 
 	stored := read.Stored
@@ -1638,13 +1651,13 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 
 		checkErr := core.ConditionalCheckFailed(&mode, stored)
 
-		return newServerTransactionCancelledError(i, n, checkErr)
+		return newServerTransactionCancelledError(i, n, core.TransactItemConditionCheck, checkErr)
 	}
 
 	return nil
 }
 
-func newServerTransactionCancelledError(i, n int, opErr error) error {
+func newServerTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr error) error {
 	// Some validation errors are the cancellation reason of the item, not an error of the request.
 	if code := core.CancellationCodeOf(opErr); code != "" {
 		codes := core.ItemCancellationCodes(i, n, code)
@@ -1674,7 +1687,7 @@ func newServerTransactionCancelledError(i, n int, opErr error) error {
 		reasons[j] = ddbtypes.CancellationReason{Code: aws.String(code)}
 	}
 
-	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage)
+	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage(kind))
 
 	if ccf.Item != nil {
 		reasons[i].Item = mapTypesMapToDDBAttributeValue(ccf.Item)

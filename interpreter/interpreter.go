@@ -518,3 +518,21 @@ type Interpreter interface {
 	Match(input MatchInput) (bool, error)
 	Update(input UpdateInput) error
 }
+
+// MatcherLookup is implemented by an Interpreter that can tell whether it owns the text of an
+// expression of a table. The table then skips the DynamoDB syntax check of that text.
+type MatcherLookup interface {
+	HasMatcher(tablename, expression string, kind ExpressionType) bool
+}
+
+// UpdaterLookup is the update-expression counterpart of MatcherLookup.
+type UpdaterLookup interface {
+	HasUpdater(tablename, expression string) bool
+}
+
+// TableForgetter is implemented by an Interpreter that keeps state per table name. The front
+// ends call ForgetTable when a table is deleted, so a table created later under the same name
+// starts clean.
+type TableForgetter interface {
+	ForgetTable(tablename string)
+}

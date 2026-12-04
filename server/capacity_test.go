@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -184,4 +185,64 @@ func TestWireConsumedSliceIsSortedByTableName(t *testing.T) {
 
 		require.Equal(t, want, got)
 	}
+}
+
+// BatchGetItem bills each item by its stored size, whatever the ProjectionExpression (#282), as
+// GetItem does (#245).
+func TestServerBatchGetItemBillsTheStoredItem(t *testing.T) {
+	client := newServerWithPokemonTable(t)
+	ctx := context.Background()
+
+	_, err := client.PutItem(ctx, &PutItemInput{
+		TableName: aws.String("pokemons"),
+		Item: map[string]*AttributeValue{
+			"id": {S: aws.String("big")}, "t": {S: aws.String("x")},
+			"b": {S: aws.String(strings.Repeat("x", 20000))},
+		},
+	})
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		consistent bool
+		want       float64
+	}{{false, 2.5}, {true, 5}} {
+		out, err := client.BatchGetItem(ctx, &BatchGetItemInput{
+			ReturnConsumedCapacity: ddbtypes.ReturnConsumedCapacityTotal,
+			RequestItems: map[string]KeysAndAttributes{"pokemons": {
+				Keys:                 []map[string]*AttributeValue{{"id": {S: aws.String("big")}}},
+				ProjectionExpression: aws.String("t"), ConsistentRead: aws.Bool(tt.consistent),
+			}},
+		})
+		require.NoError(t, err)
+		require.Len(t, out.ConsumedCapacity, 1)
+		require.Equal(t, tt.want, aws.ToFloat64(out.ConsumedCapacity[0].CapacityUnits))
+	}
+}
+
+// TransactGetItems bills each Get by the stored item, whatever the ProjectionExpression (#282),
+// doubled for the transaction.
+func TestServerTransactGetItemsBillsTheStoredItem(t *testing.T) {
+	client := newServerWithPokemonTable(t)
+	ctx := context.Background()
+
+	_, err := client.PutItem(ctx, &PutItemInput{
+		TableName: aws.String("pokemons"),
+		Item: map[string]*AttributeValue{
+			"id": {S: aws.String("big")}, "t": {S: aws.String("x")},
+			"b": {S: aws.String(strings.Repeat("x", 20000))},
+		},
+	})
+	require.NoError(t, err)
+
+	out, err := client.TransactGetItems(ctx, &TransactGetItemsInput{
+		ReturnConsumedCapacity: ddbtypes.ReturnConsumedCapacityTotal,
+		TransactItems: []TransactGetItem{{Get: &Get{
+			TableName:            aws.String("pokemons"),
+			Key:                  map[string]*AttributeValue{"id": {S: aws.String("big")}},
+			ProjectionExpression: aws.String("t"),
+		}}},
+	})
+	require.NoError(t, err)
+	require.Len(t, out.ConsumedCapacity, 1)
+	require.Equal(t, 10.0, aws.ToFloat64(out.ConsumedCapacity[0].CapacityUnits))
 }

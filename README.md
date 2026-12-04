@@ -514,6 +514,8 @@ if err != nil {
 fmt.Println(scan.Count)
 ```
 
+Registrations belong to the table: deleting a table (`DeleteTable`) drops its matchers and updaters, so register them again after creating a table with the same name. `ClearTable` keeps them, because it only removes data. `SetInterpreter` accepts any `interpreter.Interpreter`; `GetNativeInterpreter` returns `nil` when the one you set is not a `*interpreter.Native`.
+
 **Note:** Please, report us the issue with the interpreter through https://github.com/truora/minidyn/issues
 
 ## License

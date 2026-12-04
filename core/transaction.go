@@ -15,9 +15,35 @@ const (
 	// CancellationReasonCodeValidationError is the per-item code of an item DynamoDB rejects as
 	// invalid inside a transaction.
 	CancellationReasonCodeValidationError = "ValidationError"
-	// ConditionalCheckFailedReasonMessage is the per-item message DynamoDB gives to a failed condition.
-	ConditionalCheckFailedReasonMessage = "The conditional request failed."
+	// conditionCheckFailedReasonMessage is the per-item message of a failed ConditionCheck.
+	conditionCheckFailedReasonMessage = "The conditional request failed."
+	// conditionalWriteFailedReasonMessage is the per-item message of a failed Put, Update or Delete.
+	conditionalWriteFailedReasonMessage = "The conditional request failed"
 )
+
+// TransactItemKind is the kind of a TransactWriteItems member.
+type TransactItemKind int
+
+const (
+	// TransactItemPut is a Put member.
+	TransactItemPut TransactItemKind = iota
+	// TransactItemUpdate is an Update member.
+	TransactItemUpdate
+	// TransactItemDelete is a Delete member.
+	TransactItemDelete
+	// TransactItemConditionCheck is a ConditionCheck member.
+	TransactItemConditionCheck
+)
+
+// ConditionalCheckFailedReasonMessage is the per-item message DynamoDB gives to a failed condition.
+// It depends on the kind of item: a ConditionCheck ends with a period, a Put, Update or Delete does not.
+func ConditionalCheckFailedReasonMessage(kind TransactItemKind) string {
+	if kind == TransactItemConditionCheck {
+		return conditionCheckFailedReasonMessage
+	}
+
+	return conditionalWriteFailedReasonMessage
+}
 
 // TransactionCanceledMessage builds the TransactionCanceledException message
 // listing one cancellation code per transaction item, in request order.

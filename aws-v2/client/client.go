@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -66,7 +67,7 @@ type Client struct {
 	mu                    sync.Mutex
 	itemCollectionMetrics map[string][]types.ItemCollectionMetrics
 	langInterpreter       *interpreter.Language
-	nativeInterpreter     *interpreter.Native
+	nativeInterpreter     interpreter.Interpreter
 	useNativeInterpreter  bool
 	forceFailureErr       error
 	tableFailureErrs      map[string]error
@@ -249,33 +250,55 @@ func (fd *Client) setIndexActivationDelay(delay time.Duration) {
 	}
 }
 
-// SetInterpreter assigns a native interpreter
+// SetInterpreter assigns the interpreter that tables use once ActivateNativeInterpreter is
+// called. It accepts any Interpreter. A nil one panics, whether a nil interface or a typed nil
+// pointer (or map, func, slice, channel) of any Interpreter: it would fail later inside Match or
+// Update.
 func (fd *Client) SetInterpreter(i interpreter.Interpreter) {
-	native, ok := i.(*interpreter.Native)
-	if !ok || native == nil {
+	if isNilInterpreter(i) {
 		panic("invalid interpreter type")
 	}
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	fd.nativeInterpreter = native
+	fd.nativeInterpreter = i
 
 	for _, table := range fd.tables {
-		table.NativeInterpreter = native
+		table.NativeInterpreter = i
 	}
 }
 
-// GetNativeInterpreter returns native interpreter
+func isNilInterpreter(i interpreter.Interpreter) bool {
+	if i == nil {
+		return true
+	}
+
+	v := reflect.ValueOf(i)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+// GetNativeInterpreter returns the native interpreter, which AddMatcher and AddUpdater register
+// expressions on. It returns nil after SetInterpreter was given an Interpreter that is not a
+// *interpreter.Native: register on the one you set.
 func (fd *Client) GetNativeInterpreter() *interpreter.Native {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	return fd.nativeInterpreter
+	native, _ := fd.nativeInterpreter.(*interpreter.Native)
+
+	return native
 }
 
 // CreateTable creates a new table
 func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.CreateTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -335,6 +358,8 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 
 // DeleteTable deletes a table
 func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -355,6 +380,7 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 	desc := mapTypesToDynamoTableDescription(table.Description(tableName))
 
+	table.ForgetNativeRegistrations()
 	delete(fd.tables, tableName)
 
 	return &dynamodb.DeleteTableOutput{
@@ -364,6 +390,8 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 // UpdateTable update a table
 func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -387,6 +415,8 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 
 // DescribeTable returns information about the table
 func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTableInput, ops ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -410,6 +440,8 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 
 // ListTables returns the table names in byte order, one page at a time
 func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -428,6 +460,8 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 
 // PutItem mock response for dynamodb
 func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -477,6 +511,8 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 
 // DeleteItem mock response for dynamodb
 func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -537,6 +573,8 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 
 // UpdateItem mock response for dynamodb
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -607,6 +645,8 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 
 // GetItem mock response for dynamodb
 func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -614,31 +654,39 @@ func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt
 }
 
 // getItemLocked is GetItem for callers that hold fd.mu.
-func (fd *Client) getItemLocked(_ context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+func (fd *Client) getItemLocked(ctx context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+	out, _, err := fd.getItemStoredLocked(ctx, input)
+
+	return out, err
+}
+
+// getItemStoredLocked is getItemLocked that also returns the item a read is billed by: the stored
+// item, whatever the projection, or the key when nothing is stored.
+func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, map[string]*mtypes.Item, error) {
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
+		return nil, nil, mapKnownError(modeErr)
 	}
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
+		return nil, nil, ferr
 	}
 
 	err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression))
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	table, err := fd.getTable(aws.ToString(input.TableName))
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	keyMap := mapDynamoToTypesMapItem(input.Key)
 
 	read, err := table.GetItem(keyMap, aws.ToString(input.ProjectionExpression), input.ExpressionAttributeNames)
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, nil, mapKnownError(err)
 	}
 
 	item := mapTypesToDynamoMapItem(read.Projected)
@@ -647,12 +695,12 @@ func (fd *Client) getItemLocked(_ context.Context, input *dynamodb.GetItemInput)
 		Item: copyItem(item),
 	}
 
-	if mode != capacity.ModeNone {
-		sizeSource := read.Stored
-		if len(sizeSource) == 0 {
-			sizeSource = keyMap
-		}
+	sizeSource := read.Stored
+	if len(sizeSource) == 0 {
+		sizeSource = keyMap
+	}
 
+	if mode != capacity.ModeNone {
 		output.ConsumedCapacity = toSDKConsumed(capacity.ForRead(
 			mode,
 			aws.ToString(input.TableName), "", "",
@@ -660,11 +708,13 @@ func (fd *Client) getItemLocked(_ context.Context, input *dynamodb.GetItemInput)
 		))
 	}
 
-	return output, nil
+	return output, sizeSource, nil
 }
 
 // Query mock response for dynamodb
 func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -726,6 +776,8 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 
 // Scan mock scan operation
 func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -818,6 +870,8 @@ func SetItemCollectionMetrics(client FakeClient, itemCollectionMetrics map[strin
 // predicate selects individual sub-requests to leave unprocessed while the rest are
 // applied.
 func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWriteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -957,6 +1011,8 @@ func batchWriteRequestKey(req types.WriteRequest) map[string]types.AttributeValu
 // whole call. UnprocessedKeys is produced only by EmulateUnprocessedItems, whose
 // predicate selects individual keys to leave unprocessed while the rest are fetched.
 func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -1002,8 +1058,9 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 
 			item := mapTypesToDynamoMapItem(read[i].Projected)
 
+			// A read is billed by the stored item, whatever the projection (#282).
 			if mode != capacity.ModeNone {
-				unitsByTable[tableName] += capacity.ReadUnits(capacity.Size(read[i].Projected), consistent)
+				unitsByTable[tableName] += capacity.ReadUnits(capacity.Size(read[i].Stored), consistent)
 			}
 
 			if len(item) > 0 {
@@ -1229,6 +1286,8 @@ func (fd *Client) prepareTransact(items []types.TransactWriteItem) (map[string]c
 
 // TransactWriteItems mock response for dynamodb
 func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -1395,6 +1454,8 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 
 // TransactGetItems mock response for dynamodb.
 func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.TransactGetItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactGetItemsOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -1429,7 +1490,7 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 	for _, item := range input.TransactItems {
 		get := item.Get
 
-		out, err := fd.getItemLocked(ctx, &dynamodb.GetItemInput{
+		out, stored, err := fd.getItemStoredLocked(ctx, &dynamodb.GetItemInput{
 			TableName:                get.TableName,
 			Key:                      get.Key,
 			ExpressionAttributeNames: get.ExpressionAttributeNames,
@@ -1441,8 +1502,9 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 
 		responses = append(responses, types.ItemResponse{Item: out.Item})
 
+		// A read is billed by the stored item, whatever the projection (#282).
 		if mode != capacity.ModeNone {
-			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(mapDynamoToTypesMapItem(out.Item)))
+			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(stored))
 		}
 	}
 
@@ -1479,7 +1541,7 @@ func (fd *Client) runTransactPut(i, n int, put *types.Put) error {
 	}
 
 	if _, opErr := table.PutInTransaction(mapDynamoToTypesTransactPut(put)); opErr != nil {
-		return newTransactionCancelledError(i, n, opErr)
+		return newTransactionCancelledError(i, n, core.TransactItemPut, opErr)
 	}
 
 	return nil
@@ -1497,7 +1559,7 @@ func (fd *Client) runTransactUpdate(i, n int, update *types.Update) error {
 
 	_, opErr := table.Update(mapDynamoToTypesTransactUpdate(update))
 	if opErr != nil {
-		return newTransactionCancelledError(i, n, opErr)
+		return newTransactionCancelledError(i, n, core.TransactItemUpdate, opErr)
 	}
 
 	return nil
@@ -1591,7 +1653,7 @@ func (fd *Client) runTransactDelete(i, n int, del *types.Delete) error {
 	}
 
 	if _, opErr := table.Delete(mapDynamoToTypesTransactDelete(del)); opErr != nil {
-		return newTransactionCancelledError(i, n, opErr)
+		return newTransactionCancelledError(i, n, core.TransactItemDelete, opErr)
 	}
 
 	return nil
@@ -1609,7 +1671,7 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 
 	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), "", nil)
 	if kErr != nil {
-		return newTransactionCancelledError(i, n, kErr)
+		return newTransactionCancelledError(i, n, core.TransactItemConditionCheck, kErr)
 	}
 
 	stored := read.Stored
@@ -1629,13 +1691,13 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 
 		checkErr := core.ConditionalCheckFailed(&mode, stored)
 
-		return newTransactionCancelledError(i, n, checkErr)
+		return newTransactionCancelledError(i, n, core.TransactItemConditionCheck, checkErr)
 	}
 
 	return nil
 }
 
-func newTransactionCancelledError(i, n int, opErr error) error {
+func newTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr error) error {
 	// Some validation errors are the cancellation reason of the item, not an error of the request.
 	if code := core.CancellationCodeOf(opErr); code != "" {
 		codes := core.ItemCancellationCodes(i, n, code)
@@ -1665,7 +1727,7 @@ func newTransactionCancelledError(i, n int, opErr error) error {
 		reasons[j] = types.CancellationReason{Code: aws.String(code)}
 	}
 
-	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage)
+	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage(kind))
 
 	if ccf.Item != nil {
 		reasons[i].Item = mapTypesToDynamoMapItem(ccf.Item)
@@ -1800,4 +1862,14 @@ func hasUndeclaredName(expression string, declared []string) bool {
 	return interpreter.HasUndeclaredExpressionAttributeNames(expression, func(name string) bool {
 		return slices.Contains(declared, name)
 	})
+}
+
+// orEmpty returns the empty input for a nil one, as every operation of the SDK
+// client does, so a nil input is answered like an empty request.
+func orEmpty[T any](input *T) *T {
+	if input == nil {
+		return new(T)
+	}
+
+	return input
 }

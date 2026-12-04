@@ -914,7 +914,7 @@ func TestUpdate_nativeUpdaterWithFreeFormText(t *testing.T) {
 	require.NoError(t, err)
 
 	newTable.UseNativeInterpreter = true
-	newTable.NativeInterpreter.AddUpdater(newTable.Name, "bump", func(item, _ map[string]*types.Item) {
+	nativeOf(newTable).AddUpdater(newTable.Name, "bump", func(item, _ map[string]*types.Item) {
 		item["name"] = &types.Item{S: new("Bumped")}
 	})
 

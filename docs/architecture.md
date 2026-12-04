@@ -564,7 +564,9 @@ ADRs for the layers:
     (placeholders, conditions, updates, projections) each have their own
     mutex, and `interpreter.Native`, whose matcher and updater maps are
     guarded by its own `RWMutex` (#250). Every table of a client holds the
-    client's `*Native` and `*Language` by pointer, so `AddMatcher`,
+    client's `interpreter.Interpreter` (the `*Native` when native is used,
+    see [`2026-12-02-drop-native-registrations-with-their-table.md`](adr/2026-12-02-drop-native-registrations-with-their-table.md))
+    and its `*Language`, shared by pointer, so `AddMatcher`,
     `AddUpdater` (callable on the object `GetNativeInterpreter` returns) and
     `ActivateDebug` reach existing and later tables, and registration is safe
     while operations run (an operation may still see the old or the new
@@ -762,6 +764,14 @@ ADRs for the layers:
   `core.Table` because the table needs them: `UseNativeInterpreter` (matching
   and updating) and `IndexActivationDelay` (`Description`). The front ends set
   both; `core` never reads client state.
+- **Native interpreter (#297, #298):** `core.Table.NativeInterpreter` is an
+  `interpreter.Interpreter`, so `SetInterpreter` accepts any implementation.
+  `core` asks for the optional `MatcherLookup`, `UpdaterLookup` and
+  `TableForgetter` interfaces instead of casting to `*Native`. A registration
+  lives as long as its table: `DeleteTable` and `Reset` drop it
+  (`Table.ForgetNativeRegistrations`), `ClearTable` and `ClearAllTables` keep it
+  because the table stays.
+  [ADR](adr/2026-12-02-drop-native-registrations-with-their-table.md).
 - **Order:** in the single-item operations, an emulated failure is checked
   after `ReturnConsumedCapacity` is parsed, and before expression validation
   and the table lookup.

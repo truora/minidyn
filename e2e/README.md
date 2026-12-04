@@ -158,6 +158,29 @@ engine's behavior separately:
   item in the transaction" and does not say which a `ConditionCheck` is, so
   minidyn keeps its approximation: 2 x the write units of the key (2). The
   test asserts both numbers.
+- **Batch and transactional billing of small or missing items**
+  (`TestE2E_ConsumedCapacityBatchGetMissingItem`,
+  `TestE2E_ConsumedCapacityBatchDeleteMissingItem`,
+  `TestE2E_ConsumedCapacityTransactWriteTwoPuts`). With one pay-per-request
+  table and `ReturnConsumedCapacity: TOTAL`, DynamoDB Local 3.3.2 bills
+  differently from the docs in three cases, all reported upstream as
+  [awslabs/amazon-dynamodb-local-samples#7](https://github.com/awslabs/amazon-dynamodb-local-samples/issues/7)
+  and
+  [#31](https://github.com/awslabs/amazon-dynamodb-local-samples/issues/31),
+  and minidyn follows the docs:
+  - a `BatchGetItem` of a missing item: minidyn 0.5 (1 with `ConsistentRead`),
+    the minimum read the
+    [read capacity guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html)
+    describes; Local 0 (#7);
+  - a `BatchWriteItem` delete of a missing item: minidyn 1, as the `DeleteItem`
+    of it is billed on both engines; Local 2 (#7);
+  - a `TransactWriteItems` of two small puts: minidyn 4, two write units per
+    item as the
+    [transactions guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html#transaction-capacity-handling)
+    says; Local 2 (#31; Local 2.6.1 gave 4).
+
+  Each test asserts both numbers. Verifying them against real DynamoDB is
+  tracked in #224.
 - **Table and index definitions (#212)**. Three differences remain, each with a
   per-engine test in `parity_table_definitions_divergence_test.go`:
   - *Multi-attribute global index keys* (`TestE2E_GlobalIndexMultiAttributeKey`).

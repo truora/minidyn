@@ -227,7 +227,7 @@ func TestSearchData_nativeMatcherExpressionIsNotParsed(t *testing.T) {
 	require.NoError(t, err)
 
 	table.UseNativeInterpreter = true
-	table.NativeInterpreter.AddMatcher(table.Name, interpreter.ExpressionTypeFilter, "ok", func(_, _ map[string]*types.Item) bool { return true })
+	nativeOf(table).AddMatcher(table.Name, interpreter.ExpressionTypeFilter, "ok", func(_, _ map[string]*types.Item) bool { return true })
 
 	_, err = table.SearchData(QueryInput{Scan: true, FilterExpression: "ok", ScanIndexForward: true})
 	require.NoError(t, err)

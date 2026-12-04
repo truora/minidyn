@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -258,9 +257,6 @@ func TestE2E_AttributeName_ExpressionNames(t *testing.T) {
 func TestE2E_AttributeName_ExpressionNamesOrder(t *testing.T) {
 	long := map[string]string{"#n": anName(anNameLimit)}
 	empty := map[string]string{"#n": ""}
-	list := func(elems ...dynamodbtypes.AttributeValue) dynamodbtypes.AttributeValue {
-		return &dynamodbtypes.AttributeValueMemberL{Value: elems}
-	}
 	over := &dynamodbtypes.AttributeValueMemberM{Value: ekItem{"k": ksS(isLimit)}}
 	var tests []ikCase
 
@@ -309,7 +305,7 @@ func TestE2E_AttributeName_ExpressionNamesOrder(t *testing.T) {
 		add("DeleteSyntax", anDelete("a b #n", n, nil))
 		add("DeleteUndeclaredName", anDelete("attribute_exists(#m)", n, nil))
 
-		// GetItem, BatchGetItem and TransactGetItems read the names before the key
+		// GetItem and TransactGetItems read the names before the key; BatchGetItem reads the keys first
 		add("GetKeyType", anGet("#n", n, func(in *dynamodb.GetItemInput) { in.Key = badKey }))
 		add("GetKeyMissing", anGet("#n", n, func(in *dynamodb.GetItemInput) { in.Key = missing }))
 		add("GetProjectionSyntax", anGet("#n,", n, nil))
@@ -358,7 +354,6 @@ func TestE2E_AttributeName_ExpressionNamesOrder(t *testing.T) {
 		add("TransactNamesThenNoOperation", ksTransact(anTxUpdate("SET #n = :v", ekItem{":v": ekS("x")}, n), dynamodbtypes.TransactWriteItem{}))
 		add("TransactNoOperationThenNames", ksTransact(dynamodbtypes.TransactWriteItem{}, anTxUpdate("SET #n = :v", ekItem{":v": ekS("x")}, n)))
 		add("TransactNamesThenDuplicateKey", ksTransact(anTxUpdate("SET #n = :v", ekItem{":v": ekS("x")}, n), anTxUpdate("SET zz = :v", ekItem{":v": ekS("x")}, nil)))
-		_ = list
 	}
 
 	for _, tt := range tests {
@@ -555,5 +550,3 @@ func TestE2E_AttributeName_TableKeys(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
 	}
 }
-
-var _ = fmt.Sprintf

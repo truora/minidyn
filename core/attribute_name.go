@@ -121,7 +121,7 @@ func validateValueNames(m map[string]*types.Item) error {
 		key, found := "", false
 
 		for k, v := range m {
-			if valueHasName(v, bad.is) && (!found || k < key) {
+			if (!found || k < key) && valueHasName(v, bad.is) {
 				key, found = k, true
 			}
 		}

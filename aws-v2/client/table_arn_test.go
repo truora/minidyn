@@ -62,40 +62,54 @@ func requireItemOperationsTakeTheARN(t *testing.T, api tableARNAPI, ref string) 
 	table := aws.String(ref)
 	total := ddbtypes.ReturnConsumedCapacityTotal
 
-	_, err := api.PutItem(ctx, &dynamodb.PutItemInput{TableName: table, Item: arnItem("b", "1")})
+	putB := &dynamodb.PutItemInput{TableName: table, Item: arnItem("b", "1")}
+	_, err := api.PutItem(ctx, putB)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(putB.TableName))
 
-	put, err := api.PutItem(ctx, &dynamodb.PutItemInput{TableName: table, Item: arnItem("c", "1"), ReturnConsumedCapacity: total})
+	putC := &dynamodb.PutItemInput{TableName: table, Item: arnItem("c", "1"), ReturnConsumedCapacity: total}
+	put, err := api.PutItem(ctx, putC)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(putC.TableName))
 	require.Equal(t, "orders", aws.ToString(put.ConsumedCapacity.TableName))
 
-	got, err := api.GetItem(ctx, &dynamodb.GetItemInput{TableName: table, Key: arnKey("b"), ReturnConsumedCapacity: total})
+	getIn := &dynamodb.GetItemInput{TableName: table, Key: arnKey("b"), ReturnConsumedCapacity: total}
+	got, err := api.GetItem(ctx, getIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(getIn.TableName))
 	require.Equal(t, arnItem("b", "1"), got.Item)
 	require.Equal(t, "orders", aws.ToString(got.ConsumedCapacity.TableName))
 
-	updated, err := api.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	updateIn := &dynamodb.UpdateItemInput{
 		TableName: table, Key: arnKey("b"), UpdateExpression: aws.String("SET n = :n"), ReturnConsumedCapacity: total,
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":n": &ddbtypes.AttributeValueMemberN{Value: "2"}},
-	})
+	}
+	updated, err := api.UpdateItem(ctx, updateIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(updateIn.TableName))
 	require.Equal(t, "orders", aws.ToString(updated.ConsumedCapacity.TableName))
 
-	queried, err := api.Query(ctx, &dynamodb.QueryInput{
+	queryIn := &dynamodb.QueryInput{
 		TableName: table, KeyConditionExpression: aws.String("id = :id"), ReturnConsumedCapacity: total,
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":id": &ddbtypes.AttributeValueMemberS{Value: "b"}},
-	})
+	}
+	queried, err := api.Query(ctx, queryIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(queryIn.TableName))
 	require.Equal(t, []map[string]ddbtypes.AttributeValue{arnItem("b", "2")}, queried.Items)
 	require.Equal(t, "orders", aws.ToString(queried.ConsumedCapacity.TableName))
 
-	scanned, err := api.Scan(ctx, &dynamodb.ScanInput{TableName: table, ReturnConsumedCapacity: total})
+	scanIn := &dynamodb.ScanInput{TableName: table, ReturnConsumedCapacity: total}
+	scanned, err := api.Scan(ctx, scanIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(scanIn.TableName))
 	require.Len(t, scanned.Items, 3)
 	require.Equal(t, "orders", aws.ToString(scanned.ConsumedCapacity.TableName))
 
-	deleted, err := api.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: table, Key: arnKey("c"), ReturnConsumedCapacity: total})
+	deleteIn := &dynamodb.DeleteItemInput{TableName: table, Key: arnKey("c"), ReturnConsumedCapacity: total}
+	deleted, err := api.DeleteItem(ctx, deleteIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(deleteIn.TableName))
 	require.Equal(t, "orders", aws.ToString(deleted.ConsumedCapacity.TableName))
 
 	// the item is where the plain name finds it
@@ -113,35 +127,41 @@ func requireBatchesTakeTheARN(t *testing.T, api tableARNAPI, ref string) {
 	ctx := context.Background()
 	total := ddbtypes.ReturnConsumedCapacityTotal
 
-	written, err := api.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
+	writeIn := &dynamodb.BatchWriteItemInput{
 		RequestItems: map[string][]ddbtypes.WriteRequest{ref: {
 			{PutRequest: &ddbtypes.PutRequest{Item: arnItem("b", "1")}},
 			{PutRequest: &ddbtypes.PutRequest{Item: arnItem("c", "1")}},
 		}},
 		ReturnConsumedCapacity: total,
-	})
+	}
+	written, err := api.BatchWriteItem(ctx, writeIn)
 	require.NoError(t, err)
+	require.Equal(t, []string{ref}, mapKeys(writeIn.RequestItems))
 	require.Empty(t, written.UnprocessedItems)
 	require.Len(t, written.ConsumedCapacity, 1)
 	require.Equal(t, "orders", aws.ToString(written.ConsumedCapacity[0].TableName))
 
-	read, err := api.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
+	readIn := &dynamodb.BatchGetItemInput{
 		RequestItems:           map[string]ddbtypes.KeysAndAttributes{ref: {Keys: []map[string]ddbtypes.AttributeValue{arnKey("b"), arnKey("c")}}},
 		ReturnConsumedCapacity: total,
-	})
+	}
+	read, err := api.BatchGetItem(ctx, readIn)
 	require.NoError(t, err)
+	require.Equal(t, []string{ref}, mapKeys(readIn.RequestItems))
 	require.Equal(t, []string{"orders"}, mapKeys(read.Responses))
 	require.ElementsMatch(t, []map[string]ddbtypes.AttributeValue{arnItem("b", "1"), arnItem("c", "1")}, read.Responses["orders"])
 	require.Len(t, read.ConsumedCapacity, 1)
 	require.Equal(t, "orders", aws.ToString(read.ConsumedCapacity[0].TableName))
 
-	_, err = api.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
+	deleteBatch := &dynamodb.BatchWriteItemInput{
 		RequestItems: map[string][]ddbtypes.WriteRequest{ref: {
 			{DeleteRequest: &ddbtypes.DeleteRequest{Key: arnKey("b")}},
 			{DeleteRequest: &ddbtypes.DeleteRequest{Key: arnKey("c")}},
 		}},
-	})
+	}
+	_, err = api.BatchWriteItem(ctx, deleteBatch)
 	require.NoError(t, err)
+	require.Equal(t, []string{ref}, mapKeys(deleteBatch.RequestItems))
 }
 
 func mapKeys[V any](m map[string]V) []string {
@@ -160,7 +180,7 @@ func requireTransactionsTakeTheARN(t *testing.T, api tableARNAPI, ref string) {
 	table := aws.String(ref)
 	total := ddbtypes.ReturnConsumedCapacityTotal
 
-	written, err := api.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+	writeIn := &dynamodb.TransactWriteItemsInput{
 		TransactItems: []ddbtypes.TransactWriteItem{
 			{Put: &ddbtypes.Put{TableName: table, Item: arnItem("b", "1")}},
 			{Update: &ddbtypes.Update{
@@ -169,31 +189,40 @@ func requireTransactionsTakeTheARN(t *testing.T, api tableARNAPI, ref string) {
 			}},
 		},
 		ReturnConsumedCapacity: total,
-	})
+	}
+	written, err := api.TransactWriteItems(ctx, writeIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(writeIn.TransactItems[0].Put.TableName))
+	require.Equal(t, ref, aws.ToString(writeIn.TransactItems[1].Update.TableName))
 	require.Len(t, written.ConsumedCapacity, 1)
 	require.Equal(t, "orders", aws.ToString(written.ConsumedCapacity[0].TableName))
 
-	_, err = api.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+	checkIn := &dynamodb.TransactWriteItemsInput{
 		TransactItems: []ddbtypes.TransactWriteItem{{ConditionCheck: &ddbtypes.ConditionCheck{TableName: table, Key: arnKey("a"), ConditionExpression: aws.String("attribute_exists(id)")}}},
-	})
+	}
+	_, err = api.TransactWriteItems(ctx, checkIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(checkIn.TransactItems[0].ConditionCheck.TableName))
 
-	read, err := api.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{
+	readIn := &dynamodb.TransactGetItemsInput{
 		TransactItems:          []ddbtypes.TransactGetItem{{Get: &ddbtypes.Get{TableName: table, Key: arnKey("b")}}, {Get: &ddbtypes.Get{TableName: aws.String("orders"), Key: arnKey("a")}}},
 		ReturnConsumedCapacity: total,
-	})
+	}
+	read, err := api.TransactGetItems(ctx, readIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(readIn.TransactItems[0].Get.TableName))
 	require.Len(t, read.Responses, 2)
 	require.Equal(t, arnItem("b", "1"), read.Responses[0].Item)
 	require.Equal(t, arnItem("a", "9"), read.Responses[1].Item)
 	require.Len(t, read.ConsumedCapacity, 1)
 	require.Equal(t, "orders", aws.ToString(read.ConsumedCapacity[0].TableName))
 
-	_, err = api.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+	deleteIn := &dynamodb.TransactWriteItemsInput{
 		TransactItems: []ddbtypes.TransactWriteItem{{Delete: &ddbtypes.Delete{TableName: table, Key: arnKey("b")}}},
-	})
+	}
+	_, err = api.TransactWriteItems(ctx, deleteIn)
 	require.NoError(t, err)
+	require.Equal(t, ref, aws.ToString(deleteIn.TransactItems[0].Delete.TableName))
 
 	// the ARN and the name are the same table: one item cannot be written twice in a transaction
 	_, err = api.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
@@ -231,12 +260,16 @@ func TestTableARNIsATableNameInEveryOperation(t *testing.T) {
 			requireBatchesTakeTheARN(t, api, ref)
 			requireTransactionsTakeTheARN(t, api, ref)
 
-			desc, err := api.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String(ref)})
+			describeIn := &dynamodb.DescribeTableInput{TableName: aws.String(ref)}
+			desc, err := api.DescribeTable(ctx, describeIn)
 			require.NoError(t, err)
+			require.Equal(t, ref, aws.ToString(describeIn.TableName))
 			require.Equal(t, "orders", aws.ToString(desc.Table.TableName))
 
-			updated, err := api.UpdateTable(ctx, &dynamodb.UpdateTableInput{TableName: aws.String(ref), DeletionProtectionEnabled: aws.Bool(true)})
+			updateIn := &dynamodb.UpdateTableInput{TableName: aws.String(ref), DeletionProtectionEnabled: aws.Bool(true)}
+			updated, err := api.UpdateTable(ctx, updateIn)
 			require.NoError(t, err)
+			require.Equal(t, ref, aws.ToString(updateIn.TableName))
 			require.Equal(t, "orders", aws.ToString(updated.TableDescription.TableName))
 			require.True(t, aws.ToBool(updated.TableDescription.DeletionProtectionEnabled))
 
@@ -247,8 +280,10 @@ func TestTableARNIsATableNameInEveryOperation(t *testing.T) {
 			_, err = api.UpdateTable(ctx, &dynamodb.UpdateTableInput{TableName: aws.String("orders"), DeletionProtectionEnabled: aws.Bool(false)})
 			require.NoError(t, err)
 
-			deleted, err := api.DeleteTable(ctx, &dynamodb.DeleteTableInput{TableName: aws.String(ref)})
+			deleteIn := &dynamodb.DeleteTableInput{TableName: aws.String(ref)}
+			deleted, err := api.DeleteTable(ctx, deleteIn)
 			require.NoError(t, err)
+			require.Equal(t, ref, aws.ToString(deleteIn.TableName))
 			require.Equal(t, "orders", aws.ToString(deleted.TableDescription.TableName))
 
 			_, err = api.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String("orders")})

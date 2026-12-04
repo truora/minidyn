@@ -204,7 +204,10 @@ ADRs for the layers:
     names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
     over 2 MiB each, a key counted with its value
     (`core.validateExpressionAttributesSize`), come after the keys and the
-    numbers and before every expression. A GetItem checks them and its
+    numbers and before every expression. An UpdateItem checks its keys
+    (`validateExpressionKeys` in each front end) before `ValidateUpdateLimits`,
+    and `ValidateWriteValues` checks those of each transaction item right after
+    its operation count and before its numbers. A GetItem checks them and its
     projection before its key, a BatchGetItem after its keys, and a
     TransactWriteItems the expressions of each item (`WriteValues.Sized`) after the
     numbers of its expression values, its name entries and the 2 MiB, and before its

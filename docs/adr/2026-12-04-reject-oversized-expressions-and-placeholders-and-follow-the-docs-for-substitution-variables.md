@@ -30,7 +30,11 @@ container; the exact requests are in the pull request:
   checks it for each item after the numbers of the expression values, the entries of
   `ExpressionAttributeNames` (#344) and the 2 MiB of the maps, and before the table, the
   keys, the numbers and the size of the item and the size of an update's operands (#343).
-  An UpdateItem checks its update expression after those and before the operands.
+  An UpdateItem checks its update expression after those and before the operands. The
+  placeholder keys come before all of them, in an UpdateItem and in each item of a
+  transaction, which Local checks item by item: operation count, keys, numbers, sizes. An
+  item with no expression is rejected for its names and values after the numbers and
+  sizes of every item (probed with the Update, Put and ConditionCheck of a transaction).
 - **Placeholder length.** A key of 255 bytes, its `#` or `:` included, passes; 256
   fails with `ExpressionAttributeNames contains invalid key: The expression attribute
   map contains a key that is too long; size of key: 256` (the values' text has no
@@ -60,11 +64,15 @@ pre-check of unused names and values skips them when an expression is oversized
 (`interpreter.HasOversizedExpression`). `ValidateWriteValues` checks the expressions
 of every item of a `TransactWriteItems` before anything else of the item
 (`WriteValues.Sized`). `interpreter.PlaceholderKeyProblem` is the one check of a key,
-used by `core`'s Query and Scan and by both front ends, which now run it before the
-unused names and values, as Local does. `core.validateExpressionAttributesSize` rejects
+used by `core`'s Query and Scan, by `ValidateWriteValues` and by both front ends, which now
+run it before the unused names and values and, in an UpdateItem, before `ValidateUpdateLimits`,
+as Local does. `core.validateExpressionAttributesSize` rejects
 names, then values, over 2 MiB, in the order above, in every operation. Texts are
 Local's; what they do not say (the empty key, a value placeholder's size) goes after
-` | ` (D4).
+` | ` (D4): for names or values sent with no expression the text is Local's bare one and the
+keys go in the detail (`| keys: {:v}`), and a bad key's detail has one shape everywhere
+(`interpreter.PlaceholderKeyDetail`): `key: ""` for the empty key, `size: N; limit: 255`
+for a key over 255 bytes, nothing for a syntax error.
 
 Local's 1 MiB check is not reproduced: the documentation allows 2 MB and does not
 mention it (D1). minidyn accepts a request of up to 2 MiB per map. `TestE2E_ExpressionSubstitutionVariablesOver1MiB`

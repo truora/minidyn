@@ -265,8 +265,7 @@ func TestE2E_ConsumedCapacityExactWrites(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
@@ -286,8 +285,7 @@ func TestE2E_ConsumedCapacityExactWrites(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
@@ -403,8 +401,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 				RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 					t.Helper()
 					ctx := context.Background()
-					parityCreatePokemonTable(ctx, t, client)
-					parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+					parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 					capacitySeedPokemon(ctx, t, client, "001", tc.seed)
 
 					in := &dynamodb.UpdateItemInput{
@@ -425,8 +422,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				out, err := client.PutItem(ctx, &dynamodb.PutItemInput{
 					TableName: aws.String(parityPokemonTable), ReturnConsumedCapacity: mode,
@@ -442,8 +438,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				capacitySeedPokemon(ctx, t, client, "001", "grass")
 
 				out, err := client.PutItem(ctx, &dynamodb.PutItemInput{
@@ -462,8 +457,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				capacitySeedPokemon(ctx, t, client, "001", "grass")
 
 				out, err := client.PutItem(ctx, &dynamodb.PutItemInput{
@@ -482,8 +476,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.PutItem(ctx, &dynamodb.PutItemInput{
@@ -501,8 +494,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				out, err := client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
 					ReturnConsumedCapacity: mode,
@@ -522,8 +514,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				capacitySeedPokemon(ctx, t, client, "001", "")
 
 				out, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
@@ -547,8 +538,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
@@ -912,8 +902,7 @@ func TestE2E_ConsumedCapacityReportedFields(t *testing.T) {
 				t.Helper()
 				ctx := context.Background()
 				table := aws.String(parityPokemonTable)
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "b"})
 
 				put, err := client.PutItem(ctx, &dynamodb.PutItemInput{

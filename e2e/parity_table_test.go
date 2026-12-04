@@ -3,7 +3,6 @@ package e2e
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -211,7 +210,7 @@ func TestE2E_Table(t *testing.T) {
 				_, err = client.UpdateTable(ctx, input)
 				require.NoError(t, err)
 
-				time.Sleep(5 * time.Second)
+				parityWaitUntilGSIActive(ctx, t, client, parityPokemonTable, "newIndex")
 
 				delInput := &dynamodb.UpdateTableInput{
 					GlobalSecondaryIndexUpdates: []dynamodbtypes.GlobalSecondaryIndexUpdate{

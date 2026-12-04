@@ -184,7 +184,7 @@ func TestUpdateOperandBytes(t *testing.T) {
 
 	total, ok := UpdateOperandBytes("SET #n = :v", aliases, values, size)
 	require.True(t, ok)
-	require.Equal(t, 4+5, total)
+	require.Equal(t, int64(4+5), total)
 
 	for name, expr := range map[string]string{
 		"empty":              "",

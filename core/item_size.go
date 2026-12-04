@@ -111,7 +111,7 @@ func validateUpdateOperandsSize(update string, names map[string]string, values m
 		return nil
 	}
 
-	return validationError(updateItemSizeText, "size", strconv.Itoa(size), "limit", strconv.Itoa(itemSizeLimit), "scope", "update operands")
+	return validationError(updateItemSizeText, "size", strconv.FormatInt(size, 10), "limit", strconv.Itoa(itemSizeLimit), "scope", "update operands")
 }
 
 // ValidateUpdateLimits runs the checks of an UpdateItem that DynamoDB makes after ReturnValues and

@@ -300,7 +300,7 @@ func UpdateTargetPaths(expression string, aliases map[string]string) [][]languag
 // when the expression cannot be sized because the write reports an error of it first: it does not
 // parse, a name has no alias or a value placeholder no value, or a function has the wrong number of
 // operands.
-func UpdateOperandBytes(expression string, aliases map[string]string, values map[string]*types.Item, size func(*types.Item) int) (total int, ok bool) {
+func UpdateOperandBytes(expression string, aliases map[string]string, values map[string]*types.Item, size func(*types.Item) int) (total int64, ok bool) {
 	if expression == "" {
 		return 0, false
 	}

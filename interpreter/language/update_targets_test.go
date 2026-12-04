@@ -233,7 +233,7 @@ func TestUpdateOperandBytes(t *testing.T) {
 	tests := []struct {
 		name string
 		expr string
-		want int
+		want int64
 	}{
 		{"a name and a value", "SET a = :v", 1 + 10},
 		{"an alias counts its value", "SET #long = :v", 6 + 10},
@@ -259,4 +259,18 @@ func TestUpdateOperandBytes(t *testing.T) {
 
 	require.Zero(t, UpdateOperandBytes(nil, nil, nil, size))
 	require.Zero(t, UpdateOperandBytes(&UpdateStatement{}, nil, nil, size))
+}
+
+// The total is an int64: 4096 references to a 1 MiB value add up to 4 GiB, which a 32-bit int
+// wraps to zero, so the update would pass the size limit.
+func TestUpdateOperandBytesDoesNotOverflow(t *testing.T) {
+	const mib = 1 << 20
+
+	size := func(*types.Item) int { return mib }
+	expr := "SET a = list_append(" + strings.Repeat(":v, ", 4095) + ":v)"
+	stmt := parseUpdateForTest(t, expr)
+	require.NotNil(t, stmt)
+
+	total := UpdateOperandBytes(stmt, nil, map[string]*types.Item{":v": {}}, size)
+	require.Equal(t, int64(4096*mib+1), total)
 }

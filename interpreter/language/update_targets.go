@@ -107,8 +107,9 @@ func UpdateNestedRootAttributes(stmt *UpdateStatement, aliases map[string]string
 // (a list index adds nothing) and the size, by size, of every value placeholder in its operand, as
 // many times as the placeholder appears. A path operand, a function name and the targets of REMOVE
 // and DELETE add nothing, and neither do the values of DELETE. A placeholder without a value, or a
-// name without an alias, adds its own text: the caller validates those first.
-func UpdateOperandBytes(stmt *UpdateStatement, aliases map[string]string, values map[string]*types.Item, size func(*types.Item) int) int {
+// name without an alias, adds its own text: the caller validates those first. The total is an int64:
+// a placeholder repeated thousands of times overflows a 32-bit int.
+func UpdateOperandBytes(stmt *UpdateStatement, aliases map[string]string, values map[string]*types.Item, size func(*types.Item) int) int64 {
 	if stmt == nil || stmt.Expression == nil {
 		return 0
 	}
@@ -116,10 +117,10 @@ func UpdateOperandBytes(stmt *UpdateStatement, aliases map[string]string, values
 	return updateBytes(stmt.Expression, aliases, values, size)
 }
 
-func updateBytes(expr Expression, aliases map[string]string, values map[string]*types.Item, size func(*types.Item) int) int {
+func updateBytes(expr Expression, aliases map[string]string, values map[string]*types.Item, size func(*types.Item) int) int64 {
 	switch n := expr.(type) {
 	case *UpdateExpression:
-		total := 0
+		var total int64
 
 		for _, sub := range n.Expressions {
 			total += updateBytes(sub, aliases, values, size)
@@ -138,15 +139,15 @@ func updateBytes(expr Expression, aliases map[string]string, values map[string]*
 }
 
 // pathBytes is the bytes of the attribute names of a document path.
-func pathBytes(expr Expression, aliases map[string]string) int {
+func pathBytes(expr Expression, aliases map[string]string) int64 {
 	switch n := expr.(type) {
 	case *Identifier:
-		return len(resolveAlias(n.Value, aliases))
+		return int64(len(resolveAlias(n.Value, aliases)))
 	case *IndexExpression:
 		total := pathBytes(n.Left, aliases)
 
 		if key, ok := n.Index.(*Identifier); ok && n.Type == ObjectTypeMap {
-			total += len(resolveAlias(key.Value, aliases))
+			total += int64(len(resolveAlias(key.Value, aliases)))
 		}
 
 		return total
@@ -166,14 +167,14 @@ func resolveAlias(name string, aliases map[string]string) string {
 }
 
 // operandBytes is the size of the value placeholders of an operand, one per occurrence.
-func operandBytes(expr Expression, values map[string]*types.Item, size func(*types.Item) int) int {
+func operandBytes(expr Expression, values map[string]*types.Item, size func(*types.Item) int) int64 {
 	switch n := expr.(type) {
 	case *Identifier:
 		if strings.HasPrefix(n.Value, ":") {
-			return size(values[n.Value])
+			return int64(size(values[n.Value]))
 		}
 	case *CallExpression:
-		total := 0
+		var total int64
 
 		for _, arg := range n.Arguments {
 			total += operandBytes(arg, values, size)

@@ -93,6 +93,16 @@ Or run the full parity package:
 go run ./tools/run-e2e
 ```
 
+To use more cores, split the top-level tests into shards that run at once (one DynamoDB Local
+container each, results merged into one summary), and print the slowest tests:
+
+```bash
+go run ./tools/run-e2e -shards auto -count=1 -timings 10
+```
+
+`-shard i/N` runs one shard (CI's `e2e` job). When the suite changes much, regenerate
+`e2e/timings.json` from an unsharded run with `-write-timings`; see `e2e/README.md`.
+
 ### Known divergences
 
 If a new test exposes a minidyn bug you are not fixing now, do not leave the suite red and

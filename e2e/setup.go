@@ -178,10 +178,12 @@ func newWrappedSDKClient(t *testing.T, baseURL string, wrap func(http.RoundTripp
 	ctx := context.Background()
 
 	var transport http.RoundTripper = &http.Transport{
-		DisableKeepAlives:   true,
 		DisableCompression:  true,
 		MaxIdleConns:        1,
 		MaxIdleConnsPerHost: 1,
+		// Close an idle connection well before Local could, so a reused one is never stale:
+		// the SDK does not retry, and its requests cannot be replayed.
+		IdleConnTimeout: time.Second,
 		DialContext: (&net.Dialer{
 			Timeout:   5 * time.Second,
 			KeepAlive: 5 * time.Second,

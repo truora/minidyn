@@ -139,7 +139,7 @@ func setKeyCases() []setKeyCase {
 
 	add := func(name string, key numAV) {
 		// the names that spell a scalar of the wrong type in the key
-		mismatch := strings.Contains(name, "WrongScalar") || strings.Contains(name, "wrongScalar") || strings.HasPrefix(name, "scalar/")
+		mismatch := strings.Contains(name, "wrongScalar") || strings.HasPrefix(name, "scalar/")
 
 		out = append(out, setKeyCase{name, key, mismatch})
 	}
@@ -169,7 +169,7 @@ func setKeyCases() []setKeyCase {
 	add("SS/rangeKeyAndListHash", numAV{"pk": numValList(esSS("a", "a")), "sk": fzN("1")})
 	add("SS/rangeKeyAndMapHash", numAV{"pk": numValMap("k", esSS("a", "a")), "sk": fzN("1")})
 	add("L/emptyRange", numAV{"pk": fzS("a"), "sk": numValList()})
-	add("M/emptyRange", numAV{"pk": fzS("a"), "sk": numValMap("k", fzS("v"))})
+	add("M/range", numAV{"pk": fzS("a"), "sk": numValMap("k", fzS("v"))})
 	add("BOOL/range", numAV{"pk": fzS("a"), "sk": &dynamodbtypes.AttributeValueMemberBOOL{Value: true}})
 	add("NULL/range", numAV{"pk": fzS("a"), "sk": &dynamodbtypes.AttributeValueMemberNULL{Value: true}})
 	add("scalar/wrongTypeRange", numAV{"pk": fzS("a"), "sk": fzS("x")})

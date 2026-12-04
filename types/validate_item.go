@@ -225,13 +225,7 @@ func (e *ValueError) message() string {
 // detail is what minidyn adds to the text.
 func (e *ValueError) detail() string {
 	switch e.kind {
-	case kindEmptySet:
-		if e.path == "" {
-			return ""
-		}
-
-		return Detail("path", e.path)
-	case kindDuplicate:
+	case kindEmptySet, kindDuplicate:
 		if e.path == "" {
 			return ""
 		}

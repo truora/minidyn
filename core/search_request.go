@@ -84,7 +84,8 @@ func validateSearchPlaceholderKeys(input QueryInput) error {
 
 // placeholderKeyError is DynamoDB's error for a key of ExpressionAttributeNames (isName) or
 // ExpressionAttributeValues that interpreter.PlaceholderKeyProblem rejects. The key goes in the
-// detail, which the empty key's text cannot show (#362).
+// detail, which the text of the empty key cannot show (#362), in the shape of every front end
+// (interpreter.PlaceholderKeyDetail).
 func placeholderKeyError(isName bool, key string) error {
 	msg := msgInvalidValueKey
 	if isName {
@@ -93,7 +94,7 @@ func placeholderKeyError(isName bool, key string) error {
 
 	problem := interpreter.PlaceholderKeyProblem(isName, key)
 
-	return validationError(msg+problem, "key", strconv.Quote(key))
+	return types.NewError("ValidationException", msg+problem+interpreter.PlaceholderKeyDetail(key), nil)
 }
 
 // lowestBadKey is the lowest key of m that interpreter.PlaceholderKeyProblem rejects. It does not

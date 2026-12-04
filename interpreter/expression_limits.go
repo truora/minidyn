@@ -95,3 +95,18 @@ func PlaceholderKeyProblem(isName bool, key string) string {
 
 	return ""
 }
+
+// PlaceholderKeyDetail is the minidyn-only detail of a bad placeholder key, the one shape every
+// front end and the core use: the key itself when it is empty, which the text of DynamoDB cannot
+// show (#362), the size and the limit when it is over PlaceholderKeyLimit bytes, and nothing for a
+// syntax error, whose text quotes the key.
+func PlaceholderKeyDetail(key string) string {
+	switch {
+	case key == "":
+		return types.Detail("key", `""`)
+	case len(key) > PlaceholderKeyLimit:
+		return types.Detail("size", strconv.Itoa(len(key)), "limit", strconv.Itoa(PlaceholderKeyLimit))
+	}
+
+	return ""
+}

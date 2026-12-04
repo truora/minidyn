@@ -597,6 +597,12 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 			return nil, mapKnownError(err)
 		}
 
+		// DynamoDB Local checks the placeholder keys before the numbers, the sizes and the update
+		// expression (#140).
+		if err := validateExpressionKeys(input.ExpressionAttributeNames, keysFromAttributeValueMap(input.ExpressionAttributeValues), aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression)); err != nil {
+			return nil, err
+		}
+
 		if err := table.ValidateUpdateLimits(updateInput); err != nil {
 			return nil, mapKnownError(err)
 		}

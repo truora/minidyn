@@ -3118,12 +3118,54 @@ func ValidateWriteValues(ops []WriteValues) error {
 			return validationError(msgTransactWriteTwoOps, "index", strconv.Itoa(i))
 		}
 
+		// DynamoDB Local checks the placeholder keys of an item right after its operation count and
+		// before its numbers and sizes (#140).
+		if err := validateWriteItemKeys(op); err != nil {
+			return err
+		}
+
 		if err := validateWriteItemValues(op); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// validateWriteItemKeys rejects the lowest bad key of the names of an item, then of its values.
+// An item with no expression is skipped: Local rejects its names and values for that, after the
+// numbers and sizes of every item, and the front ends do the same.
+func validateWriteItemKeys(op WriteValues) error {
+	if !op.hasExpression() {
+		return nil
+	}
+
+	if name, ok := lowestBadKey(op.Names, true); ok {
+		return placeholderKeyError(true, name)
+	}
+
+	if name, ok := lowestBadKey(op.Expression, false); ok {
+		return placeholderKeyError(false, name)
+	}
+
+	return nil
+}
+
+// hasExpression reports whether the item has an expression that is not blank.
+func (op WriteValues) hasExpression() bool {
+	for _, e := range op.Sized {
+		if strings.TrimSpace(e.Expression) != "" {
+			return true
+		}
+	}
+
+	for _, e := range op.Expressions {
+		if strings.TrimSpace(e) != "" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // validateWriteItemValues is the part of ValidateWriteValues that follows the operation count: the

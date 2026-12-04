@@ -141,3 +141,15 @@ func TestPlaceholderKeyProblem(t *testing.T) {
 		})
 	}
 }
+
+// The detail of a bad placeholder key says what its text does not: the key when it is empty, the
+// size and the limit when it is too long, nothing for a syntax error, whose text quotes the key.
+func TestPlaceholderKeyDetail(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, ` | key: ""`, PlaceholderKeyDetail(""))
+	require.Equal(t, " | size: 256; limit: 255", PlaceholderKeyDetail("#"+strings.Repeat("a", 255)))
+	require.Equal(t, " | size: 300; limit: 255", PlaceholderKeyDetail(":"+strings.Repeat("a", 299)))
+	require.Empty(t, PlaceholderKeyDetail("#"+strings.Repeat("a", 254)))
+	require.Empty(t, PlaceholderKeyDetail("a-b"))
+}

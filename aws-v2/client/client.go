@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -595,6 +594,33 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 	}, nil
 }
 
+// validateUpdateItemLimits runs the checks of an UpdateItem that DynamoDB makes after the table
+// is known: ReturnValues, the Key, the placeholder keys (#140), then the limits of the values, the
+// names and the SET and ADD operands (#343, #344). It returns the request as the core takes it.
+func validateUpdateItemLimits(table *core.Table, input *dynamodb.UpdateItemInput) (*mtypes.UpdateItemInput, error) {
+	if err := core.ValidateUpdateItemReturnValues(aws.String(string(input.ReturnValues))); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	if err := table.ValidatePrimaryKeyMap(mapDynamoToTypesMapItem(input.Key)); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	updateInput := mapDynamoToTypesUpdateItemInput(input)
+
+	// DynamoDB Local checks the placeholder keys before the numbers, the sizes and the update
+	// expression (#140).
+	if err := validateExpressionKeys(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression)); err != nil {
+		return nil, err
+	}
+
+	if err := table.ValidateUpdateLimits(updateInput); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	return updateInput, nil
+}
+
 // UpdateItem mock response for dynamodb
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	input = orEmpty(input)
@@ -621,18 +647,10 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 	var updateInput *mtypes.UpdateItemInput
 
 	if table, tableErr := fd.getTable(aws.ToString(input.TableName)); tableErr == nil {
-		if err := core.ValidateUpdateItemReturnValues(aws.String(string(input.ReturnValues))); err != nil {
-			return nil, mapKnownError(err)
-		}
+		var err error
 
-		if err := table.ValidatePrimaryKeyMap(mapDynamoToTypesMapItem(input.Key)); err != nil {
-			return nil, mapKnownError(err)
-		}
-
-		updateInput = mapDynamoToTypesUpdateItemInput(input)
-
-		if err := table.ValidateUpdateLimits(updateInput); err != nil {
-			return nil, mapKnownError(err)
+		if updateInput, err = validateUpdateItemLimits(table, input); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1823,10 +1841,49 @@ func (fd *Client) getTable(tableName string) (*core.Table, error) {
 	return table, nil
 }
 
+// validateExpressionKeys is the part of validateExpressionAttributes that DynamoDB Local runs
+// before the numbers, the sizes and the expressions of a request: names, then values, sent with
+// no expression to use them, then the keys of the names and of the values. The UpdateItem and
+// the TransactWriteItems of both front ends call it ahead of the limits they check themselves
+// (#140).
+func validateExpressionKeys(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
+	genericExpression := strings.TrimSpace(strings.Join(genericExpressions, " "))
+
+	if genericExpression == "" && len(exprNames) == 0 && len(exprValues) == 0 {
+		return nil
+	}
+
+	flattenNames, flattenValues := getKeysFromExpressionNames(exprNames), getKeysFromExpressionValues(exprValues)
+
+	// With no expression to use them, names are rejected first, then values, ahead of any key.
+	// The text is DynamoDB's; the keys go in the detail.
+	if genericExpression == "" {
+		if len(flattenNames) > 0 {
+			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeNamesOnlyWithExpressionsMsg + mtypes.Detail("keys", "{"+sortedKeyList(flattenNames)+"}")}
+		}
+
+		if len(flattenValues) > 0 {
+			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeValuesOnlyWithExpressionsMsg + mtypes.Detail("keys", "{"+sortedKeyList(flattenValues)+"}")}
+		}
+	}
+
+	// DynamoDB Local checks the keys of the names, then of the values, before it reads any
+	// expression, so before an unused name or value.
+	if err := validatePlaceholderKeys(flattenNames, true, invalidExpressionAttributeName); err != nil {
+		return err
+	}
+
+	return validatePlaceholderKeys(flattenValues, false, invalidExpressionAttributeValue)
+}
+
 func validateExpressionAttributes(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
 	// An expression over 4096 bytes is reported by the core, first among the checks of that
 	// expression and so before an unused name or value (#140).
 	oversized := interpreter.HasOversizedExpression(genericExpressions...)
+
+	if err := validateExpressionKeys(exprNames, exprValues, genericExpressions...); err != nil {
+		return err
+	}
 
 	genericExpression := strings.Join(genericExpressions, " ")
 	genericExpression = strings.TrimSpace(genericExpression)
@@ -1852,27 +1909,6 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 
 	// An empty or too long name is reported by the core, ahead of an unused one (#344).
 	undeclared = undeclared || core.ValidateExpressionNames(exprNames) != nil
-
-	// With no expression to use them, names are rejected first, then values, ahead of any key.
-	if genericExpression == "" {
-		if len(flattenNames) > 0 {
-			return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", expressionAttributeNamesOnlyWithExpressionsMsg, sortedKeyList(flattenNames))}
-		}
-
-		if len(flattenValues) > 0 {
-			return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", expressionAttributeValuesOnlyWithExpressionsMsg, sortedKeyList(flattenValues))}
-		}
-	}
-
-	// DynamoDB Local checks the keys of the names, then of the values, before it reads any
-	// expression, so before an unused name or value.
-	if err := validatePlaceholderKeys(flattenNames, true, invalidExpressionAttributeName); err != nil {
-		return err
-	}
-
-	if err := validatePlaceholderKeys(flattenValues, false, invalidExpressionAttributeValue); err != nil {
-		return err
-	}
 
 	if len(missingNames) > 0 && !invalidListIndex && !undeclared && !oversized {
 		sort.Strings(missingNames)
@@ -1923,12 +1959,7 @@ func validatePlaceholderKeys(keys []string, isName bool, errorMsg string) error 
 
 	message := fmt.Sprintf("%s: %s", errorMsg, interpreter.PlaceholderKeyProblem(isName, bad))
 
-	switch {
-	case bad == "":
-		message += mtypes.Detail("key", `""`)
-	case len(bad) > interpreter.PlaceholderKeyLimit:
-		message += mtypes.Detail("size", strconv.Itoa(len(bad)), "limit", strconv.Itoa(interpreter.PlaceholderKeyLimit))
-	}
+	message += interpreter.PlaceholderKeyDetail(bad)
 
 	return &smithy.GenericAPIError{Code: "ValidationException", Message: message}
 }

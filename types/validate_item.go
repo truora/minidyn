@@ -2,7 +2,6 @@ package types
 
 import (
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,12 +21,13 @@ import (
 // Callers typically wrap the result with NewError("ValidationException", msg, nil).
 //
 // A set is empty when its slice is non-nil and has no members: a nil slice is an attribute that
-// is not a set. A nil av is valid at the top level. NS duplicates are detected by exact wire
-// string equality of each element (e.g. "1" and "1.0" are not duplicates). SS uses the same
-// string comparison as StringValue, and a null SS member is distinct from "" (two nulls are
-// duplicates, a null and "" are not). A null BS member is rejected first, before any duplicate
-// check, so a nil member never reaches it; BS duplicates use bytes.Equal, under which an empty
-// member equals another empty one.
+// is not a set. NS members are compared by value, as DynamoDB does: "1", "1.0", "01" and "1E0"
+// are one number, and so are "0" and "-0". SS uses the same string comparison as StringValue,
+// and a null SS member is distinct from "" (two nulls are duplicates, a null and "" are not).
+// A null BS member is rejected first, before any duplicate check, so a nil member never reaches
+// it; BS duplicates use bytes.Equal, under which an empty member equals another empty one.
+// The text of a duplicate is Local's, by the type of the set: an SS lists its members as sent
+// (a null one as "null"), an NS and a BS do not.
 func ValidateItemAttributeValue(av *Item) error {
 	if ve := nilBinaryMember(av); ve != nil {
 		return ve
@@ -208,9 +208,6 @@ type ValueError struct {
 	// setType (SS, NS or BS) names.
 	index   int
 	setType string
-	// numberSet and binarySet mark the duplicate of a Number or Binary Set, which Local words
-	// differently for the value of an expression.
-	numberSet, binarySet bool
 }
 
 // message is DynamoDB's text.
@@ -228,7 +225,7 @@ func (e *ValueError) message() string {
 // detail is what minidyn adds to the text.
 func (e *ValueError) detail() string {
 	switch e.kind {
-	case kindEmptySet:
+	case kindEmptySet, kindDuplicate:
 		if e.path == "" {
 			return ""
 		}
@@ -284,15 +281,8 @@ type expressionValueError struct {
 func (e *expressionValueError) Error() string {
 	text := e.value.message()
 
-	switch {
-	case e.value.kind == kindNullValue && e.value.top:
+	if e.value.kind == kindNullValue && e.value.top {
 		text = nullAttributeValueText
-	case e.value.kind == kindDuplicate && e.value.numberSet:
-		text = "Input collection contains duplicates"
-	case e.value.kind == kindDuplicate && e.value.binarySet:
-		text = "One or more parameter values were invalid: Input collection of type BS contains duplicates."
-	case e.value.kind == kindDuplicate:
-		text = strings.TrimSuffix(text, ".")
 	}
 
 	return "ExpressionAttributeValues contains invalid value: " + text + " for key " + e.key + e.value.detail()
@@ -397,12 +387,29 @@ func validateNested(av *Item) *ValueError {
 	return nil
 }
 
-func duplicateCollectionError(displayParts []string) *ValueError {
-	inner := strings.Join(displayParts, ", ")
+// Local's texts for a duplicate member of a Number or Binary Set. A String Set lists its members.
+var (
+	errDuplicateNumberSet = errors.New("Input collection contains duplicates")                                                        //nolint:staticcheck,revive // consistent with AWS SDK errors
+	errDuplicateBinarySet = errors.New("One or more parameter values were invalid: Input collection of type BS contains duplicates.") //nolint:staticcheck,revive // consistent with AWS SDK errors
+)
+
+// duplicateStringSetError is the error of a String Set with a repeated member. Local lists the
+// members as sent, a null one as null, and ends the text without a period.
+func duplicateStringSetError(ss []*string) *ValueError {
+	parts := make([]string, len(ss))
+	for i, p := range ss {
+		if p == nil {
+			parts[i] = "null"
+
+			continue
+		}
+
+		parts[i] = *p
+	}
 
 	// Wording matches DynamoDB ValidationException; linters prefer generic Go error style.
 	//nolint:revive,staticcheck // error-strings / ST1005 — message aligned with AWS.
-	return &ValueError{kind: kindDuplicate, cause: fmt.Errorf("One or more parameter values were invalid: Input collection [%s] contains duplicates.", inner)}
+	return &ValueError{kind: kindDuplicate, cause: fmt.Errorf("One or more parameter values were invalid: Input collection [%s] contains duplicates", strings.Join(parts, ", "))}
 }
 
 // emptySetError is the error of a set that has no members.
@@ -419,20 +426,15 @@ func validateStringSet(ss []*string) *ValueError {
 		return nullStringSetMember(ss)
 	}
 
-	parts := make([]string, len(ss))
-	for i, p := range ss {
-		parts[i] = StringValue(p)
-	}
-
 	// Local looks for duplicates in the whole set before it looks at a member, and a null is
 	// not an empty string, though it is a duplicate of another null.
-	seen := make(map[string]struct{}, len(parts))
+	seen := make(map[string]struct{}, len(ss))
 	seenNull := false
 
-	for i, v := range parts {
-		if ss[i] == nil {
+	for _, p := range ss {
+		if p == nil {
 			if seenNull {
-				return duplicateCollectionError(parts)
+				return duplicateStringSetError(ss)
 			}
 
 			seenNull = true
@@ -440,11 +442,11 @@ func validateStringSet(ss []*string) *ValueError {
 			continue
 		}
 
-		if _, ok := seen[v]; ok {
-			return duplicateCollectionError(parts)
+		if _, ok := seen[*p]; ok {
+			return duplicateStringSetError(ss)
 		}
 
-		seen[v] = struct{}{}
+		seen[*p] = struct{}{}
 	}
 
 	return nullStringSetMember(ss)
@@ -467,7 +469,8 @@ func nullStringSetMember(ss []*string) *ValueError {
 }
 
 // validateNumberSet checks the members in order, as DynamoDB does: each must be a number, and
-// the first repeated one is the duplicate. Duplicates follow the exact string sent for each N.
+// the first repeated one is the duplicate. Members are the same when they are the same number,
+// whatever their spelling (#283).
 func validateNumberSet(ns []*string) *ValueError {
 	if ns != nil && len(ns) == 0 {
 		return emptySetError(emptyNumberSetText)
@@ -480,22 +483,15 @@ func validateNumberSet(ns []*string) *ValueError {
 			return &ValueError{kind: kindNullSetMember, cause: ErrInvalidNumber, setType: "NS", index: i}
 		}
 
-		v := *p
-
-		if ve := checkNumber(v); ve != nil {
+		if ve := checkNumber(*p); ve != nil {
 			return ve
 		}
 
+		// checkNumber accepted it, so it normalizes.
+		v, _ := NormalizeNumber(*p)
+
 		if _, ok := seen[v]; ok {
-			parts := make([]string, len(ns))
-			for i, q := range ns {
-				parts[i] = StringValue(q)
-			}
-
-			ve := duplicateCollectionError(parts)
-			ve.numberSet = true
-
-			return ve
+			return &ValueError{kind: kindDuplicate, cause: errDuplicateNumberSet}
 		}
 
 		seen[v] = struct{}{}
@@ -513,18 +509,10 @@ func validateBinarySet(bs [][]byte) *ValueError {
 		return nil
 	}
 
-	parts := make([]string, len(bs))
-	for i, b := range bs {
-		parts[i] = base64.StdEncoding.EncodeToString(b)
-	}
-
 	for i := range bs {
 		for j := i + 1; j < len(bs); j++ {
 			if bytes.Equal(bs[i], bs[j]) {
-				ve := duplicateCollectionError(parts)
-				ve.binarySet = true
-
-				return ve
+				return &ValueError{kind: kindDuplicate, cause: errDuplicateBinarySet}
 			}
 		}
 	}

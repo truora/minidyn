@@ -243,9 +243,9 @@ func TestWritesWithNativeInterpreterSkipNestedKeyPathsOfNativeTexts(t *testing.T
 
 		table := createProjectionTable(t, false)
 		table.UseNativeInterpreter = true
-		table.NativeInterpreter.AddMatcher(table.Name, interpreter.ExpressionTypeConditional, nativeCond,
+		nativeOf(table).AddMatcher(table.Name, interpreter.ExpressionTypeConditional, nativeCond,
 			func(_, _ map[string]*types.Item) bool { return true })
-		table.NativeInterpreter.AddUpdater(table.Name, nativeUpdate, func(_, _ map[string]*types.Item) {})
+		nativeOf(table).AddUpdater(table.Name, nativeUpdate, func(_, _ map[string]*types.Item) {})
 
 		return table
 	}

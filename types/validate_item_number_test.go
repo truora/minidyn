@@ -93,7 +93,7 @@ func TestValidateItemAttributeValue_numberOrder(t *testing.T) {
 		{"number before SS duplicate", &Item{L: []*Item{numItem("abc"), dupSS}}, textInvalidNumber},
 		{"SS duplicate before number", &Item{L: []*Item{dupSS, numItem("abc")}}, textDuplicates},
 		{"NS number before duplicate", &Item{NS: []*string{new("abc"), new("1"), new("1")}}, textInvalidNumber},
-		{"NS duplicate before number", &Item{NS: []*string{new("1"), new("1"), new("abc")}}, textDuplicates},
+		{"NS duplicate before number", &Item{NS: []*string{new("1"), new("1"), new("abc")}}, textDuplicateNumberSet},
 		{"NS repeated invalid number", &Item{NS: []*string{new("abc"), new("abc")}}, textInvalidNumber},
 		{"first invalid number wins", &Item{L: []*Item{numItem("1e126"), numItem("abc")}}, textOverflow},
 	}

@@ -257,3 +257,43 @@ func TestNativeHasUpdater(t *testing.T) {
 		t.Fatal("HasUpdater does not match the registered updaters")
 	}
 }
+
+// #298: a table's registrations are dropped with the table, and only that table's.
+func TestNativeForgetTable(t *testing.T) {
+	ni := NewNativeInterpreter()
+	noop := func(_, _ map[string]*types.Item) bool { return true }
+
+	for _, table := range []string{"gone", "kept", "gone-2"} {
+		ni.AddMatcher(table, ExpressionTypeKey, "k", noop)
+		ni.AddMatcher(table, ExpressionTypeFilter, "f", noop)
+		ni.AddMatcher(table, ExpressionTypeConditional, "c", noop)
+		ni.AddUpdater(table, "u", func(_, _ map[string]*types.Item) {})
+	}
+
+	ni.ForgetTable("gone")
+
+	for _, kind := range []struct {
+		kind ExpressionType
+		expr string
+	}{{ExpressionTypeKey, "k"}, {ExpressionTypeFilter, "f"}, {ExpressionTypeConditional, "c"}} {
+		if ni.HasMatcher("gone", kind.expr, kind.kind) {
+			t.Errorf("matcher %q of the forgotten table survived", kind.expr)
+		}
+
+		for _, other := range []string{"kept", "gone-2"} {
+			if !ni.HasMatcher(other, kind.expr, kind.kind) {
+				t.Errorf("matcher %q of table %q was dropped", kind.expr, other)
+			}
+		}
+	}
+
+	if ni.HasUpdater("gone", "u") {
+		t.Error("updater of the forgotten table survived")
+	}
+
+	if !ni.HasUpdater("kept", "u") || !ni.HasUpdater("gone-2", "u") {
+		t.Error("updater of another table was dropped")
+	}
+
+	ni.ForgetTable("never-registered")
+}

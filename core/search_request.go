@@ -132,7 +132,7 @@ func (t *Table) validateSearchExpression(kind interpreter.ExpressionType, label 
 	}
 
 	check := interpreter.ValidateSearchExpression
-	if t.UseNativeInterpreter && t.NativeInterpreter.HasMatcher(t.Name, expression, kind) {
+	if t.nativeHasMatcher(expression, kind) {
 		check = interpreter.ValidateSearchPlaceholders
 	}
 

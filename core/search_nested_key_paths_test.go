@@ -446,7 +446,7 @@ func TestSearchDataNestedKeyPathsWithUnparsedNativeKeyCondition(t *testing.T) {
 
 	table := createProjectionTable(t, true)
 	table.UseNativeInterpreter = true
-	table.NativeInterpreter.AddMatcher(table.Name, interpreter.ExpressionTypeKey, keyCondition,
+	nativeOf(table).AddMatcher(table.Name, interpreter.ExpressionTypeKey, keyCondition,
 		func(_, _ map[string]*types.Item) bool { return true })
 
 	for name, mod := range map[string]func(*QueryInput){

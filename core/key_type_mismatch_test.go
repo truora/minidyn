@@ -87,3 +87,41 @@ func TestItemTypeNameNil(t *testing.T) {
 
 	require.Equal(t, "", itemTypeName(nil))
 }
+
+// A value that is not an S, N or B in a table key attribute is an invalid attribute value, as for
+// DynamoDB Local, whatever its type: only a scalar of the wrong type is a type mismatch (#315).
+func TestGetKeyNonScalarValueIsInvalid(t *testing.T) {
+	t.Parallel()
+
+	attrs := map[string]string{"id": "S", "sk": "N"}
+	values := map[string]*types.Item{
+		"SS":   {SS: []*string{new("a")}},
+		"NS":   {NS: []*string{new("1")}},
+		"BS":   {BS: [][]byte{[]byte("b")}},
+		"BOOL": {BOOL: new(true)},
+		"NULL": {NULL: new(true)},
+		"L":    {L: []*types.Item{}},
+		"M":    {M: map[string]*types.Item{}},
+	}
+
+	for actual, value := range values {
+		t.Run(actual, func(t *testing.T) {
+			t.Parallel()
+
+			ks := keySchema{HashKey: "id", RangeKey: "sk"}
+
+			_, err := ks.GetKey(attrs, map[string]*types.Item{"id": value, "sk": {N: new("1")}})
+			require.ErrorIs(t, err, ErrInvalidAtrributeValue)
+			require.NotErrorIs(t, err, ErrKeyTypeMismatch)
+			require.EqualError(t, err, "Invalid attribute value type | field: id; expected: S; actual: "+actual)
+
+			// the hash key is checked first
+			err = ks.validatePrimaryKeyMap(attrs, map[string]*types.Item{"id": {N: new("1")}, "sk": value})
+			require.ErrorIs(t, err, ErrKeyTypeMismatch)
+
+			err = ks.validatePrimaryKeyMap(attrs, map[string]*types.Item{"id": {S: new("a")}, "sk": value})
+			require.ErrorIs(t, err, ErrInvalidAtrributeValue)
+			require.EqualError(t, err, "Invalid attribute value type | field: sk; expected: N; actual: "+actual)
+		})
+	}
+}

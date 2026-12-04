@@ -131,3 +131,7 @@ Other functions (`size`, `attribute_exists`, `begins_with`, `contains`, …) are
 ## Native interpreter overrides
 
 If built-in evaluation is wrong or incomplete for your case, the **native interpreter** lets you register custom matchers or updaters (see the main `README.md` “Developer notes” / native interpreter section). That path bypasses the tables above for the expressions you override.
+
+A registration belongs to the table it was made for and lives as long as that table. Deleting the table (`DeleteTable`, or `Reset` on the server client) drops its matchers and updaters, so a table created again under the same name starts without them: register them again after creating it. `ClearTable` and `ClearAllTables` remove data only, so they keep the registrations.
+
+`SetInterpreter` on the `aws-v2/client` client accepts any `interpreter.Interpreter`, not only `*interpreter.Native`. `GetNativeInterpreter` returns `nil` once an interpreter that is not a `*interpreter.Native` was set. An interpreter can also implement `HasMatcher`, `HasUpdater` (to own expression texts that are not DynamoDB syntax) and `ForgetTable` (to drop its per-table state when a table is deleted).

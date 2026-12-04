@@ -86,6 +86,9 @@ the order of those combinations is unchanged and the parity tests do not pin it.
 `1.0` are different members here and the same in Local): part of the normalization that
 stays open.
 
+**Update 2026-12-02 (#374):** #283 compares the members of a Number Set by value, as
+Local does (`1` and `1.0` are one member), and leaves the stored text as it is.
+
 ## References
 
 - `types/decimal.go` — `ParseNumber`, `ValidateNumber`, the number errors

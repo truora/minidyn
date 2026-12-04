@@ -7,9 +7,9 @@ import (
 	"maps"
 	"math"
 	"reflect"
-	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +28,7 @@ const (
 	batchRequestsLimit                              = 25
 	unusedExpressionAttributeNamesMsg               = "Value provided in ExpressionAttributeNames unused in expressions"
 	unusedExpressionAttributeValuesMsg              = "Value provided in ExpressionAttributeValues unused in expressions"
+	expressionAttributeNamesOnlyWithExpressionsMsg  = "ExpressionAttributeNames can only be specified when using expressions"
 	expressionAttributeValuesOnlyWithExpressionsMsg = "ExpressionAttributeValues can only be specified when using expressions"
 	invalidExpressionAttributeName                  = "ExpressionAttributeNames contains invalid key"
 	invalidExpressionAttributeValue                 = "ExpressionAttributeValues contains invalid key"
@@ -37,9 +38,7 @@ var (
 	// ErrInvalidTableName when the provided table name is invalid
 	ErrInvalidTableName = errors.New("invalid table name")
 	// ErrResourceNotFoundException when the requested resource is not found
-	ErrResourceNotFoundException   = errors.New("requested resource not found")
-	expressionAttributeNamesRegex  = regexp.MustCompile("^#[A-Za-z0-9_]+$")
-	expressionAttributeValuesRegex = regexp.MustCompile("^:[A-Za-z0-9_]+$")
+	ErrResourceNotFoundException = errors.New("requested resource not found")
 )
 
 // FakeClient mocks the Dynamodb client
@@ -1860,17 +1859,19 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Put.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Put.Item)
-			op.Put, op.Names = true, item.Put.ExpressionAttributeNames
+			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Put.ConditionExpression)
+			op.Put = true
 		case item.Update != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
+			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressions(item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
 			op.Update, op.UpdateExpression, op.Names = true, aws.ToString(item.Update.UpdateExpression), item.Update.ExpressionAttributeNames
 		case item.Delete != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
-			op.Names = item.Delete.ExpressionAttributeNames
+			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Delete.ConditionExpression)
 		case item.ConditionCheck != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.ConditionCheck.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.ConditionCheck.Key)
-			op.Names = item.ConditionCheck.ExpressionAttributeNames
+			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.ConditionCheck.ConditionExpression)
 		}
 
 		ops = append(ops, op)
@@ -2213,6 +2214,10 @@ func (fd *Client) getTable(tableName string) (*core.Table, error) {
 }
 
 func validateExpressionAttributes(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
+	// An expression over 4096 bytes is reported by the core, first among the checks of that
+	// expression and so before an unused name or value (#140).
+	oversized := interpreter.HasOversizedExpression(genericExpressions...)
+
 	genericExpression := strings.Join(genericExpressions, " ")
 	genericExpression = strings.TrimSpace(genericExpression)
 
@@ -2238,46 +2243,84 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 	// An empty or too long name is reported by the core, ahead of an unused one (#344).
 	undeclared = undeclared || core.ValidateExpressionNames(exprNames) != nil
 
-	if len(missingNames) > 0 && !invalidListIndex && !undeclared {
+	// With no expression to use them, names are rejected first, then values, ahead of any key.
+	if genericExpression == "" {
+		if len(flattenNames) > 0 {
+			return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", expressionAttributeNamesOnlyWithExpressionsMsg, sortedKeyList(flattenNames))}
+		}
+
+		if len(flattenValues) > 0 {
+			return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", expressionAttributeValuesOnlyWithExpressionsMsg, sortedKeyList(flattenValues))}
+		}
+	}
+
+	// DynamoDB Local checks the keys of the names, then of the values, before it reads any
+	// expression, so before an unused name or value.
+	if err := validatePlaceholderKeys(flattenNames, true, invalidExpressionAttributeName); err != nil {
+		return err
+	}
+
+	if err := validatePlaceholderKeys(flattenValues, false, invalidExpressionAttributeValue); err != nil {
+		return err
+	}
+
+	if len(missingNames) > 0 && !invalidListIndex && !undeclared && !oversized {
 		sort.Strings(missingNames)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeNamesMsg, strings.Join(missingNames, ", "))}
 	}
 
-	err := validateSyntaxExpression(expressionAttributeNamesRegex, flattenNames, invalidExpressionAttributeName)
-	if err != nil {
-		return err
-	}
-
 	// An undefined placeholder is reported by the core, with its expression label, ahead of
 	// an unused value, as DynamoDB does.
-	if len(missingValues) > 0 && !invalidListIndex && !undeclared {
-		if genericExpression == "" {
-			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeValuesOnlyWithExpressionsMsg}
-		}
-
+	if len(missingValues) > 0 && !invalidListIndex && !undeclared && !oversized {
 		sort.Strings(missingValues)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeValuesMsg, strings.Join(missingValues, ", "))}
 	}
 
-	err = validateSyntaxExpression(expressionAttributeValuesRegex, flattenValues, invalidExpressionAttributeValue)
-	if err != nil {
-		return err
-	}
-
 	return nil
 }
 
-func validateSyntaxExpression(regex *regexp.Regexp, expressions []string, errorMsg string) error {
-	for _, exprName := range expressions {
-		ok := regex.MatchString(exprName)
-		if !ok {
-			return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: Syntax error; key: %q", errorMsg, exprName)}
+// sortedKeyList lists keys in order, an empty one as "".
+func sortedKeyList(keys []string) string {
+	sorted := slices.Sorted(slices.Values(keys))
+
+	for i, k := range sorted {
+		if k == "" {
+			sorted[i] = `""`
 		}
 	}
 
-	return nil
+	return strings.Join(sorted, ", ")
+}
+
+// validatePlaceholderKeys rejects the lowest key of names (isName) or values that DynamoDB Local
+// rejects, as it words it (interpreter.PlaceholderKeyProblem): empty, too long or not a # (or :)
+// and letters, digits and underscores. What its text does not say, the empty key, goes in the
+// detail (#362).
+func validatePlaceholderKeys(keys []string, isName bool, errorMsg string) error {
+	bad, found := "", false
+
+	for _, key := range keys {
+		if interpreter.PlaceholderKeyProblem(isName, key) != "" && (!found || key < bad) {
+			bad, found = key, true
+		}
+	}
+
+	if !found {
+		return nil
+	}
+
+	message := fmt.Sprintf("%s: %s", errorMsg, interpreter.PlaceholderKeyProblem(isName, bad))
+
+	switch {
+	case bad == "":
+		message += mtypes.Detail("key", `""`)
+	case len(bad) > interpreter.PlaceholderKeyLimit:
+		message += mtypes.Detail("size", strconv.Itoa(len(bad)), "limit", strconv.Itoa(interpreter.PlaceholderKeyLimit))
+	}
+
+	return &smithy.GenericAPIError{Code: "ValidationException", Message: message}
 }
 
 func getKeysFromExpressionNames(m map[string]string) []string {

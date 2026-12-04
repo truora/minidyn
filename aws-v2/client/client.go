@@ -297,6 +297,8 @@ func (fd *Client) GetNativeInterpreter() *interpreter.Native {
 
 // CreateTable creates a new table
 func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.CreateTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -356,6 +358,8 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 
 // DeleteTable deletes a table
 func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -386,6 +390,8 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 // UpdateTable update a table
 func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -409,6 +415,8 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 
 // DescribeTable returns information about the table
 func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTableInput, ops ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -432,6 +440,8 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 
 // ListTables returns the table names in byte order, one page at a time
 func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -450,6 +460,8 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 
 // PutItem mock response for dynamodb
 func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -499,6 +511,8 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 
 // DeleteItem mock response for dynamodb
 func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -559,6 +573,8 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 
 // UpdateItem mock response for dynamodb
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -629,6 +645,8 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 
 // GetItem mock response for dynamodb
 func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -687,6 +705,8 @@ func (fd *Client) getItemLocked(_ context.Context, input *dynamodb.GetItemInput)
 
 // Query mock response for dynamodb
 func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -748,6 +768,8 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 
 // Scan mock scan operation
 func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -840,6 +862,8 @@ func SetItemCollectionMetrics(client FakeClient, itemCollectionMetrics map[strin
 // predicate selects individual sub-requests to leave unprocessed while the rest are
 // applied.
 func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWriteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -979,6 +1003,8 @@ func batchWriteRequestKey(req types.WriteRequest) map[string]types.AttributeValu
 // whole call. UnprocessedKeys is produced only by EmulateUnprocessedItems, whose
 // predicate selects individual keys to leave unprocessed while the rest are fetched.
 func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -1251,6 +1277,8 @@ func (fd *Client) prepareTransact(items []types.TransactWriteItem) (map[string]c
 
 // TransactWriteItems mock response for dynamodb
 func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -1417,6 +1445,8 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 
 // TransactGetItems mock response for dynamodb.
 func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.TransactGetItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactGetItemsOutput, error) {
+	input = orEmpty(input)
+
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
@@ -1822,4 +1852,14 @@ func hasUndeclaredName(expression string, declared []string) bool {
 	return interpreter.HasUndeclaredExpressionAttributeNames(expression, func(name string) bool {
 		return slices.Contains(declared, name)
 	})
+}
+
+// orEmpty returns the empty input for a nil one, as every operation of the SDK
+// client does, so a nil input is answered like an empty request.
+func orEmpty[T any](input *T) *T {
+	if input == nil {
+		return new(T)
+	}
+
+	return input
 }

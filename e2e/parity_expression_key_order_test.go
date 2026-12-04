@@ -142,3 +142,27 @@ func TestE2E_TransactPlaceholderKeysItemByItem(t *testing.T) {
 		})
 	}
 }
+
+// Names or values sent with no expression are reported for that ahead of their own numbers and
+// sizes, in an UpdateItem and in a Put or Delete of a transaction. A
+// transaction Update with no UpdateExpression cannot be sent by the SDK.
+func TestE2E_NoExpressionIsReportedBeforeItsOwnLimits(t *testing.T) {
+	badNumber := map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberN{Value: "abc"}}
+	bigValues := map[string]dynamodbtypes.AttributeValue{":v": limStr(strings.Repeat("x", 2200000))}
+	bigName := map[string]string{"#a": strings.Repeat("a", 65536)}
+	names := map[string]string{"#a": "x"}
+
+	runLimitCases(t, []limCase{
+		{"UpdateBadNumber", "Update", limParts{values: badNumber}},
+		{"UpdateBigValues", "Update", limParts{values: bigValues}},
+		{"UpdateBigName", "Update", limParts{names: bigName}},
+		{"UpdateNamesAndBadNumber", "Update", limParts{names: names, values: badNumber}},
+		{"UpdateNamesAndBigValues", "Update", limParts{names: names, values: bigValues}},
+		{"TransactPutBadNumber", "TransactPut", limParts{values: badNumber}},
+		{"TransactPutBigValues", "TransactPut", limParts{values: bigValues}},
+		{"TransactPutBigName", "TransactPut", limParts{names: bigName}},
+		{"TransactPutNamesAndBadNumber", "TransactPut", limParts{names: names, values: badNumber}},
+		{"TransactDeleteBadNumber", "TransactDelete", limParts{values: badNumber}},
+		{"TransactDeleteBigName", "TransactDelete", limParts{names: bigName}},
+	})
+}

@@ -33,8 +33,10 @@ container; the exact requests are in the pull request:
   An UpdateItem checks its update expression after those and before the operands. The
   placeholder keys come before all of them, in an UpdateItem and in each item of a
   transaction, which Local checks item by item: operation count, keys, numbers, sizes. An
-  item with no expression is rejected for its names and values after the numbers and
-  sizes of every item (probed with the Update, Put and ConditionCheck of a transaction).
+  item with no expression has its names and values skipped there (keys, numbers, sizes) and
+  is rejected for them after every item, ahead of their own numbers and sizes (probed with
+  the Update, Put and Delete of a transaction and with UpdateItem); its Item or Key is still
+  checked.
 - **Placeholder length.** A key of 255 bytes, its `#` or `:` included, passes; 256
   fails with `ExpressionAttributeNames contains invalid key: The expression attribute
   map contains a key that is too long; size of key: 256` (the values' text has no

@@ -314,7 +314,7 @@ func TestValidateWriteValues_expressionLimits(t *testing.T) {
 	// An item is checked in full before the next, so a big expression in a later item comes after
 	// the numbers of an earlier one.
 	err := ValidateWriteValues([]WriteValues{
-		{Operations: 1, Expression: map[string]*types.Item{":n": {N: new("x")}}},
+		{Operations: 1, Expressions: []string{"a = :n"}, Expression: map[string]*types.Item{":n": {N: new("x")}}},
 		{Operations: 1, Sized: cond(big)},
 	})
 	require.ErrorContains(t, err, "A value provided cannot be converted into a number")

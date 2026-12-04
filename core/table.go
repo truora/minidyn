@@ -3168,9 +3168,10 @@ func (op WriteValues) hasExpression() bool {
 	return false
 }
 
-// validateWriteItemValues is the part of ValidateWriteValues that follows the operation count: the
-// expression values, the name entries and the 2 MiB, the size of each expression, then the item.
-func validateWriteItemValues(op WriteValues) error {
+// validateWriteItemExpressionValues checks the expression attributes and the expressions of an
+// item that has an expression: the numbers of its values, its name entries and the 2 MiB, then the
+// size of each expression.
+func validateWriteItemExpressionValues(op WriteValues) error {
 	if err := validateExpressionValues(op.Expression, op.Expressions...); err != nil {
 		return err
 	}
@@ -3189,6 +3190,20 @@ func validateWriteItemValues(op WriteValues) error {
 	for _, e := range op.Sized {
 		if err := interpreter.CheckExpressionSize(e.Label, e.Expression); err != nil {
 			return validationException(err)
+		}
+	}
+
+	return nil
+}
+
+// validateWriteItemValues is the part of ValidateWriteValues that follows the operation count: the
+// expression values, the name entries and the 2 MiB, the size of each expression, then the item.
+func validateWriteItemValues(op WriteValues) error {
+	// An item with no expression has its expression attributes skipped: Local rejects them for
+	// that, later and ahead of their numbers and sizes, and still checks its item or key here.
+	if op.hasExpression() {
+		if err := validateWriteItemExpressionValues(op); err != nil {
+			return err
 		}
 	}
 

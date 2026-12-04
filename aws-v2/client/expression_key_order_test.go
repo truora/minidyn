@@ -149,3 +149,44 @@ func TestNoExpressionMessageKeepsKeysInDetail(t *testing.T) {
 	require.ErrorContains(t, err, `ExpressionAttributeNames can only be specified when using expressions | keys: {""}`)
 	require.NotContains(t, err.Error(), "expressions: keys")
 }
+
+// Names or values sent with no expression are rejected for that, ahead of their own numbers and
+// sizes, in an UpdateItem, a Put and an Update of a transaction alike. DynamoDB Local skips the
+// expression attributes of an item with no expression until it reports that (probed; a
+// transaction Update with values and no UpdateExpression gets Local's "Member must not be null"
+// instead, which minidyn does not word).
+func TestNoExpressionIsReportedBeforeItsOwnLimits(t *testing.T) {
+	api := newLimitsClient(t)
+	ops := limOps()
+
+	const (
+		namesOnly  = "ExpressionAttributeNames can only be specified when using expressions"
+		valuesOnly = "ExpressionAttributeValues can only be specified when using expressions"
+	)
+
+	badNumber := map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberN{Value: "abc"}}
+	bigValues := map[string]ddbtypes.AttributeValue{":v": limStr(strings.Repeat("x", 2200000))}
+	bigName := map[string]string{"#a": strings.Repeat("a", 65536)}
+
+	tests := []struct {
+		name  string
+		op    string
+		parts limParts
+		want  string
+	}{
+		{"UpdateBadNumber", "Update", limParts{values: badNumber}, valuesOnly},
+		{"UpdateBigValues", "Update", limParts{values: bigValues}, valuesOnly},
+		{"UpdateBigName", "Update", limParts{names: bigName}, namesOnly},
+		{"UpdateNamesAndBadNumber", "Update", limParts{names: map[string]string{"#a": "x"}, values: badNumber}, namesOnly},
+		{"TransactPutBadNumber", "TransactPut", limParts{values: badNumber}, valuesOnly},
+		{"TransactPutBigValues", "TransactPut", limParts{values: bigValues}, valuesOnly},
+		{"TransactPutBigName", "TransactPut", limParts{names: bigName}, namesOnly},
+		{"TransactDeleteBadNumber", "TransactDelete", limParts{values: badNumber}, valuesOnly},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireLimitError(t, ops[tt.op](api, tt.parts), tt.want)
+		})
+	}
+}

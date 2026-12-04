@@ -74,3 +74,24 @@ func TestPlaceholderKeyError_detail(t *testing.T) {
 		})
 	}
 }
+
+// An item with no expression is skipped for its expression attributes: Local reports "can only be
+// specified when using expressions" for them, later, ahead of their numbers and sizes. Its item
+// or key is still checked.
+func TestValidateWriteValues_noExpressionSkipsExpressionAttributes(t *testing.T) {
+	s := func(v string) *types.Item { return &types.Item{S: &v} }
+	bad := map[string]*types.Item{"n": {N: new("x")}}
+
+	skipped := []WriteValues{
+		{Operations: 1, Expression: map[string]*types.Item{":v": {N: new("x")}}},
+		{Operations: 1, Expression: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024))}},
+		{Operations: 1, Names: map[string]string{"#a": strings.Repeat("a", 65536)}},
+		{Operations: 1, Names: map[string]string{"#a": ""}},
+		{Operations: 1, Names: bigNames(33)},
+	}
+	for _, op := range skipped {
+		require.NoError(t, ValidateWriteValues([]WriteValues{op}))
+	}
+
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Names: map[string]string{"#a": "x"}, Item: bad}}), "cannot be converted into a number")
+}

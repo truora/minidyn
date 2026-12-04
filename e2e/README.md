@@ -211,8 +211,8 @@ engine's behavior separately:
   are plain parity cases: both engines replay a token with the same parameters,
   answer `IdempotentParameterMismatchException` with an empty message for other
   ones, leave a token free after a call that applied nothing, and bill a repeat
-  of one item as two reads of it). Two differences remain, each with a
-  per-engine test:
+  of one item as two reads of it). Three differences remain, each with a
+  per-engine test (the third is the last sentence below):
   - *A repeat of several items of one table*
     (`TestE2E_TransactWriteClientRequestTokenReplayBillsEveryItem`). The
     [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
@@ -230,8 +230,10 @@ engine's behavior separately:
     parameters (probed at 10:30 and at 23 minutes, with the same and with other
     parameters; a repeat inside the window does not extend it). The test waits
     for the window, so it runs only with `MINIDYN_E2E_SLOW_TOKEN_EXPIRY=1` and
-    `-timeout 20m` and asserts Local's side; minidyn's window is covered by the
-    unit tests of `core`, `server` and `aws-v2/client` with an injected clock.
+    `-timeout 20m` and asserts Local's side. Only that opt-in test (about 11
+    minutes) checks Local's side, so run it by hand before a release.
+    minidyn's own window is covered by the unit tests of `core`, `server` and
+    `aws-v2/client` with an injected clock.
   Tokens are kept for the whole Local process, across tables and tests, so the
   parity cases use a token no other test uses. Real DynamoDB is unverified
   (#224). Local validates each item that needs no table before it looks the token
@@ -241,7 +243,8 @@ engine's behavior separately:
   (`...Mismatch` cases `EmptyItemAppended`, `TwoOperationsInOneItem`,
   `NumberBeforeALaterEmptyItem`, `EmptyItemBeforeALaterNumber`,
   `EmptyNameValue`). Two request-level checks of the expressions still come
-  before the token in Local and after it in minidyn: an unused name (not pinned) and a
+  before the token in Local and after it in minidyn: an unused name
+  (`TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`) and a
   placeholder key without its `#` or `:` (`ExpressionAttributeNames contains
   invalid key: Syntax error`); minidyn answers the mismatch first.
 - **Transactional `ConditionCheck` billing**

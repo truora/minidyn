@@ -416,6 +416,45 @@ func TestE2E_TransactWriteClientRequestTokenReplayBillsEveryItem(t *testing.T) {
 	})
 }
 
+// A repeat of a token with other parameters and an unused ExpressionAttributeNames entry: DynamoDB
+// Local answers the unused-name ValidationException first, minidyn the
+// IdempotentParameterMismatchException (the mismatch is checked before the request's
+// placeholders). The test asserts each engine.
+func TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName(t *testing.T) {
+	run := func(t *testing.T, endpoint string) smithy.APIError {
+		t.Helper()
+
+		ctx := context.Background()
+		client := newTracedSDKClient(t, endpoint, &traceRecorder{})
+		parityCreatePokemonTable(ctx, t, client)
+
+		token := uniqueToken("e2e-unused-name")
+
+		require.Equal(t, "ok", tokenCall(ctx, client, token, "", tokenPut("1", nil)).Err)
+
+		other := tokenPut("2", nil)
+		other.Put.ConditionExpression = aws.String("attribute_not_exists(id)")
+		other.Put.ExpressionAttributeNames = map[string]string{"#n": "name"}
+
+		_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+			ClientRequestToken: aws.String(token), TransactItems: []dynamodbtypes.TransactWriteItem{other},
+		})
+
+		var apiErr smithy.APIError
+		require.ErrorAs(t, err, &apiErr)
+
+		return apiErr
+	}
+
+	t.Run("minidyn", func(t *testing.T) {
+		require.Equal(t, "IdempotentParameterMismatchException", run(t, setupMinidynEndpoint(t)).ErrorCode())
+	})
+
+	t.Run("dynamodb-local", func(t *testing.T) {
+		require.Equal(t, "ValidationException", run(t, setupDynamoDBLocalEndpoint(t)).ErrorCode())
+	})
+}
+
 // slowTokenExpiryEnv enables the test of the end of the 10 minute window, which waits for it.
 const slowTokenExpiryEnv = "MINIDYN_E2E_SLOW_TOKEN_EXPIRY" //nolint:gosec // an environment variable name, not a credential
 

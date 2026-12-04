@@ -103,7 +103,8 @@ failure and expiry.
 `TransactWriteItems` costs a little more (measured by the allocation benchmark). A token older
 than 10 minutes is applied again where Local would not. A repeat of several items of one table
 reports more read units than Local. Local checks the request's name and value placeholders before
-the mismatch; minidyn answers the mismatch first.
+the mismatch; minidyn answers the mismatch first
+(`TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`).
 
 **Neutral.** Tokens are per client, so two servers do not share them. `ClearTable` does not
 forget them (Local's tokens survive a table delete too).

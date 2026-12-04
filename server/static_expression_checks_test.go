@@ -21,7 +21,7 @@ func TestServerRejectsStaticExpressionErrorsBeforeReadingAnItem(t *testing.T) {
 
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
 	v := map[string]*AttributeValue{":v": {S: aws.String("x")}}
 	p := map[string]*AttributeValue{":p": {S: aws.String("p")}}
@@ -56,7 +56,7 @@ func TestServerRejectsStaticExpressionErrorsBeforeReadingAnItem(t *testing.T) {
 		requireErrorMessagePrefix(t, err, "ValidationException", "Invalid ProjectionExpression: "+reserved)
 
 		_, err = client.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{
-			"ks": {Keys: []map[string]*AttributeValue{key}, ProjectionExpression: aws.String("a.name")},
+			"keysz": {Keys: []map[string]*AttributeValue{key}, ProjectionExpression: aws.String("a.name")},
 		}})
 		requireErrorMessagePrefix(t, err, "ValidationException", "Invalid ProjectionExpression: "+reserved)
 

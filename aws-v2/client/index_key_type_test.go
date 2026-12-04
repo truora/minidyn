@@ -18,7 +18,7 @@ func TestIndexKeyTypeMismatch(t *testing.T) {
 	client := NewClient()
 
 	_, err := client.CreateTable(ctx, &dynamodb.CreateTableInput{
-		TableName:   aws.String("ik"),
+		TableName:   aws.String("ikt"),
 		BillingMode: dynamodbtypes.BillingModePayPerRequest,
 		KeySchema:   []dynamodbtypes.KeySchemaElement{{AttributeName: aws.String("id"), KeyType: dynamodbtypes.KeyTypeHash}},
 		AttributeDefinitions: []dynamodbtypes.AttributeDefinition{
@@ -38,7 +38,7 @@ func TestIndexKeyTypeMismatch(t *testing.T) {
 	}
 	transact := func(g dynamodbtypes.AttributeValue) error {
 		_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{
-			{Put: &dynamodbtypes.Put{TableName: aws.String("ik"), Item: item(g)}},
+			{Put: &dynamodbtypes.Put{TableName: aws.String("ikt"), Item: item(g)}},
 		}})
 
 		return err
@@ -55,7 +55,7 @@ func TestIndexKeyTypeMismatch(t *testing.T) {
 			{number, "One or more parameter values were invalid: Type mismatch for Index Key"},
 			{null, "Invalid attribute value type"},
 		} {
-			_, err := client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("ik"), Item: item(tt.g)})
+			_, err := client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("ikt"), Item: item(tt.g)})
 
 			var apiErr smithy.APIError
 

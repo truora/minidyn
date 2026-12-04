@@ -25,7 +25,7 @@ const (
 func TestItemSizeLimit(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "p"}, "sk": &ddbtypes.AttributeValueMemberS{Value: "s"}}
 	withX := func(n int) map[string]ddbtypes.AttributeValue {
 		return keySizeItem(map[string]ddbtypes.AttributeValue{"x": keySizeS(n)})
@@ -97,12 +97,12 @@ func TestItemSizeLimit(t *testing.T) {
 		}
 
 		_, err := client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]ddbtypes.WriteRequest{
-			"ks": {put(other), put(withX(itemAtLimit + 1))},
+			"keysz": {put(other), put(withX(itemAtLimit + 1))},
 		}})
 		requireErrorMessagePrefix(t, err, "ValidationException", putItemSizeText)
 		require.Zero(t, stored(t), "the valid request of a rejected batch is not written")
 
-		_, err = client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]ddbtypes.WriteRequest{"ks": {put(withX(itemAtLimit))}}})
+		_, err = client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]ddbtypes.WriteRequest{"keysz": {put(withX(itemAtLimit))}}})
 		require.NoError(t, err)
 
 		_, err = client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: table, Key: key})

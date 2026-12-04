@@ -66,7 +66,7 @@ func TestListTables(t *testing.T) {
 	})
 
 	t.Run("exclusive start name that does not exist", func(t *testing.T) {
-		out, err := client.ListTables(ctx, &dynamodb.ListTablesInput{ExclusiveStartTableName: aws.String("b")})
+		out, err := client.ListTables(ctx, &dynamodb.ListTablesInput{ExclusiveStartTableName: aws.String("bbb")})
 		require.NoError(t, err)
 		require.Equal(t, []string{"gamma_1", "zeta"}, out.TableNames)
 

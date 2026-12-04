@@ -36,7 +36,7 @@ func keySizeClient(t *testing.T) *Client {
 	}
 
 	_, err := client.CreateTable(context.Background(), &CreateTableInput{
-		TableName:            aws.String("ks"),
+		TableName:            aws.String("keysz"),
 		BillingMode:          ddbtypes.BillingModePayPerRequest,
 		KeySchema:            []ddbtypes.KeySchemaElement{key("pk", hash), key("sk", rng)},
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{attr("pk"), attr("sk"), attr("g"), attr("gs"), attr("l")},
@@ -75,7 +75,7 @@ func requireCancelled(t *testing.T, err error, reason, message string) {
 func TestServerKeySizeLimits(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 
 	// at the limits everything works
 	atLimit := keySizeItem(map[string]*AttributeValue{"pk": keySizeS(2048), "sk": keySizeS(1024), "g": keySizeS(2048), "gs": keySizeS(1024), "l": keySizeS(1024)})
@@ -128,7 +128,7 @@ func TestServerKeySizeLimits(t *testing.T) {
 			})
 			requireErrorMessagePrefix(t, err, "ValidationException", primaryKeySizeText)
 
-			_, err = client.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{"ks": {Keys: []map[string]*AttributeValue{key}}}})
+			_, err = client.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{"keysz": {Keys: []map[string]*AttributeValue{key}}}})
 			requireErrorMessagePrefix(t, err, "ValidationException", primaryKeySizeText)
 		}
 	})
@@ -171,7 +171,7 @@ func TestServerKeySizeLimits(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				_, err := client.BatchWriteItem(ctx, &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{
-					"ks": {put(map[string]*AttributeValue{"pk": {S: aws.String("valid")}}), req.req},
+					"keysz": {put(map[string]*AttributeValue{"pk": {S: aws.String("valid")}}), req.req},
 				}})
 				requireErrorMessagePrefix(t, err, "ValidationException", req.want)
 
@@ -223,7 +223,7 @@ func TestServerQueryRangeKeySize(t *testing.T) {
 	p := &AttributeValue{S: aws.String("p")}
 
 	query := func(index, cond string, values map[string]*AttributeValue) error {
-		in := &QueryInput{TableName: aws.String("ks"), KeyConditionExpression: aws.String(cond), ExpressionAttributeValues: values}
+		in := &QueryInput{TableName: aws.String("keysz"), KeyConditionExpression: aws.String(cond), ExpressionAttributeValues: values}
 		if index != "" {
 			in.IndexName = aws.String(index)
 		}
@@ -255,14 +255,14 @@ func TestServerQueryRangeKeySize(t *testing.T) {
 
 	// an ExclusiveStartKey is not measured
 	_, err := client.Query(ctx, &QueryInput{
-		TableName: aws.String("ks"), KeyConditionExpression: aws.String("pk = :a"),
+		TableName: aws.String("keysz"), KeyConditionExpression: aws.String("pk = :a"),
 		ExpressionAttributeValues: map[string]*AttributeValue{":a": keySizeS(2049)},
 		ExclusiveStartKey:         map[string]*AttributeValue{"pk": keySizeS(2049), "sk": {S: aws.String("s")}},
 	})
 	require.NoError(t, err)
 
 	_, err = client.Scan(ctx, &ScanInput{
-		TableName:         aws.String("ks"),
+		TableName:         aws.String("keysz"),
 		ExclusiveStartKey: map[string]*AttributeValue{"pk": p, "sk": keySizeS(1025)},
 	})
 	require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestServerUpdateTableBackfillSkipsOversizedKeys(t *testing.T) {
 	client := NewClient()
 
 	_, err := client.CreateTable(ctx, &CreateTableInput{
-		TableName:   aws.String("bf"),
+		TableName:   aws.String("bkf"),
 		BillingMode: ddbtypes.BillingModePayPerRequest,
 		KeySchema:   []ddbtypes.KeySchemaElement{{AttributeName: aws.String("id"), KeyType: ddbtypes.KeyTypeHash}},
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{
@@ -290,12 +290,12 @@ func TestServerUpdateTableBackfillSkipsOversizedKeys(t *testing.T) {
 			item["big"] = v
 		}
 
-		_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("bf"), Item: item})
+		_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("bkf"), Item: item})
 		require.NoError(t, err)
 	}
 
 	_, err = client.UpdateTable(ctx, &UpdateTableInput{
-		TableName:            aws.String("bf"),
+		TableName:            aws.String("bkf"),
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{{AttributeName: aws.String("big"), AttributeType: ddbtypes.ScalarAttributeTypeS}},
 		GlobalSecondaryIndexUpdates: []ddbtypes.GlobalSecondaryIndexUpdate{{Create: &ddbtypes.CreateGlobalSecondaryIndexAction{
 			IndexName:  aws.String("by-big"),
@@ -305,24 +305,24 @@ func TestServerUpdateTableBackfillSkipsOversizedKeys(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	indexed, err := client.Scan(ctx, &ScanInput{TableName: aws.String("bf"), IndexName: aws.String("by-big")})
+	indexed, err := client.Scan(ctx, &ScanInput{TableName: aws.String("bkf"), IndexName: aws.String("by-big")})
 	require.NoError(t, err)
 	require.Len(t, indexed.Items, 1)
 	require.Equal(t, "ok", aws.ToString(indexed.Items[0]["id"].S))
 
-	all, err := client.Scan(ctx, &ScanInput{TableName: aws.String("bf")})
+	all, err := client.Scan(ctx, &ScanInput{TableName: aws.String("bkf")})
 	require.NoError(t, err)
 	require.Len(t, all.Items, 3)
 
 	// the item that was left out still violates the index: updating it is rejected
 	_, err = client.UpdateItem(ctx, &UpdateItemInput{
-		TableName: aws.String("bf"), Key: map[string]*AttributeValue{"id": {S: aws.String("big")}},
+		TableName: aws.String("bkf"), Key: map[string]*AttributeValue{"id": {S: aws.String("big")}},
 		UpdateExpression:          aws.String("SET x = :v"),
 		ExpressionAttributeValues: map[string]*AttributeValue{":v": {S: aws.String("1")}},
 	})
 	requireErrorMessagePrefix(t, err, "ValidationException", indexKeySizeText)
 
-	_, err = client.DeleteItem(ctx, &DeleteItemInput{TableName: aws.String("bf"), Key: map[string]*AttributeValue{"id": {S: aws.String("big")}}})
+	_, err = client.DeleteItem(ctx, &DeleteItemInput{TableName: aws.String("bkf"), Key: map[string]*AttributeValue{"id": {S: aws.String("big")}}})
 	require.NoError(t, err)
 }
 

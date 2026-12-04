@@ -308,6 +308,11 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 		return nil, ferr
 	}
 
+	// the name is the first thing DynamoDB checks of the request, and an ARN is no name here
+	if err := core.ValidateTableName(tableName); err != nil {
+		return nil, mapKnownError(err)
+	}
+
 	if _, ok := fd.tables[tableName]; ok {
 		return nil, &types.ResourceInUseException{Message: aws.String("Cannot create preexisting table")}
 	}
@@ -369,6 +374,10 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 		return nil, ferr
 	}
 
+	if err := checkTableName(tableName); err != nil {
+		return nil, err
+	}
+
 	table, err := fd.getTable(tableName)
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -401,6 +410,10 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 		return nil, ferr
 	}
 
+	if err := checkTableName(tableName); err != nil {
+		return nil, err
+	}
+
 	table, ok := fd.tables[tableName]
 	if !ok {
 		return nil, &types.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
@@ -424,6 +437,10 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 
 	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
 		return nil, ferr
+	}
+
+	if err := checkTableName(tableName); err != nil {
+		return nil, err
 	}
 
 	table, err := fd.getTable(tableName)
@@ -450,7 +467,7 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 		return nil, ferr
 	}
 
-	names, last, err := core.ListTableNames(fd.tables, aws.ToString(input.ExclusiveStartTableName), input.Limit)
+	names, last, err := core.ListTableNames(fd.tables, input.ExclusiveStartTableName, input.Limit)
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -477,6 +494,10 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
 		return nil, ferr
+	}
+
+	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
 	}
 
 	err := validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.ConditionExpression))
@@ -528,6 +549,10 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
 		return nil, ferr
+	}
+
+	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
 	}
 
 	if err := core.ValidateReturnValuesOnConditionCheckFailure(aws.String(string(input.ReturnValuesOnConditionCheckFailure))); err != nil {
@@ -585,6 +610,10 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
 		return nil, ferr
+	}
+
+	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
 	}
 
 	// DynamoDB reports ReturnValues, then the Key, ahead of the rest of the request. An unknown
@@ -672,6 +701,10 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 		return nil, nil, ferr
 	}
 
+	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, nil, err
+	}
+
 	err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression))
 	if err != nil {
 		return nil, nil, mapKnownError(err)
@@ -725,6 +758,10 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), aws.ToString(input.IndexName)); ferr != nil {
 		return nil, ferr
+	}
+
+	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
 	}
 
 	table, err := fd.getTable(aws.ToString(input.TableName))
@@ -788,6 +825,10 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), aws.ToString(input.IndexName)); ferr != nil {
 		return nil, ferr
+	}
+
+	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
 	}
 
 	table, err := fd.getTable(aws.ToString(input.TableName))
@@ -1249,13 +1290,19 @@ func (fd *Client) prepareTransact(items []types.TransactWriteItem) (map[string]c
 	seenKeys := make(map[string]struct{}, len(items))
 
 	for _, item := range items {
-		tableName, rawKeyMap, _, _ := transactWriteItemTarget(item)
+		tableName, rawKeyMap, _, ok := transactWriteItemTarget(item)
 
-		if tableName == "" {
+		// an item with no operation was rejected before; a name that is empty is not a valid one
+		if !ok {
 			continue
 		}
 
 		if _, alreadySnapped := snapshots[tableName]; !alreadySnapped {
+			// where DynamoDB Local looks the table up, a name it does not accept fails first
+			if err := checkTableName(tableName); err != nil {
+				return nil, err
+			}
+
 			table, err := fd.getTable(tableName)
 			if err != nil {
 				return nil, mapKnownError(err)
@@ -1737,6 +1784,13 @@ func newTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr er
 		Message:             aws.String(core.TransactionCanceledMessage(codes)),
 		CancellationReasons: reasons,
 	}
+}
+
+// checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the
+// first check of the request after an emulated failure (D13), ahead of its expressions and the
+// lookup of the table. A table ARN passes: what it names is up to the lookup of the table (#348).
+func checkTableName(name string) error {
+	return mapKnownError(core.ValidateTableReference(name))
 }
 
 // getTable returns the named table. Callers must hold fd.mu.

@@ -23,7 +23,7 @@ func TestClientRejectsStaticExpressionErrorsBeforeReadingAnItem(t *testing.T) {
 
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "p"}, "sk": &ddbtypes.AttributeValueMemberS{Value: "s"}}
 	v := map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "x"}}
 	p := map[string]ddbtypes.AttributeValue{":p": &ddbtypes.AttributeValueMemberS{Value: "p"}}
@@ -58,7 +58,7 @@ func TestClientRejectsStaticExpressionErrorsBeforeReadingAnItem(t *testing.T) {
 		requireErrorMessagePrefix(t, err, "ValidationException", "Invalid ProjectionExpression: "+reserved)
 
 		_, err = client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]ddbtypes.KeysAndAttributes{
-			"ks": {Keys: []map[string]ddbtypes.AttributeValue{key}, ProjectionExpression: aws.String("a.name")},
+			"keysz": {Keys: []map[string]ddbtypes.AttributeValue{key}, ProjectionExpression: aws.String("a.name")},
 		}})
 		requireErrorMessagePrefix(t, err, "ValidationException", "Invalid ProjectionExpression: "+reserved)
 

@@ -170,13 +170,13 @@ func TestBatchWriteItemHoldsLockWhileMatcherRuns(t *testing.T) {
 	ctx := context.Background()
 	c := NewClient()
 
-	require.NoError(t, AddTable(ctx, c, "t", "id", ""))
+	require.NoError(t, AddTable(ctx, c, "tbt", "id", ""))
 
 	match, released, calls := probeLockReleased(c)
-	EmulateUnprocessedItems(c, "t", match)
+	EmulateUnprocessedItems(c, "tbt", match)
 
 	_, err := c.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{
-		"t": {
+		"tbt": {
 			{PutRequest: &dynamodbtypes.PutRequest{Item: lockTestItem("1")}},
 			{PutRequest: &dynamodbtypes.PutRequest{Item: lockTestItem("2")}},
 		},
@@ -191,16 +191,16 @@ func TestBatchGetItemHoldsLockAcrossTables(t *testing.T) {
 	ctx := context.Background()
 	c := NewClient()
 
-	require.NoError(t, AddTable(ctx, c, "a", "id", ""))
-	require.NoError(t, AddTable(ctx, c, "b", "id", ""))
+	require.NoError(t, AddTable(ctx, c, "tba", "id", ""))
+	require.NoError(t, AddTable(ctx, c, "tbb", "id", ""))
 
 	match, released, calls := probeLockReleased(c)
-	EmulateUnprocessedItems(c, "a", match)
-	EmulateUnprocessedItems(c, "b", match)
+	EmulateUnprocessedItems(c, "tba", match)
+	EmulateUnprocessedItems(c, "tbb", match)
 
 	_, err := c.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]dynamodbtypes.KeysAndAttributes{
-		"a": {Keys: []lockItem{lockTestKey("1")}},
-		"b": {Keys: []lockItem{lockTestKey("1")}},
+		"tba": {Keys: []lockItem{lockTestKey("1")}},
+		"tbb": {Keys: []lockItem{lockTestKey("1")}},
 	}})
 	require.NoError(t, err)
 
@@ -214,18 +214,18 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 	ctx := context.Background()
 	c := NewClient()
 
-	require.NoError(t, AddTable(ctx, c, "a", "id", ""))
-	require.NoError(t, AddTable(ctx, c, "b", "id", ""))
+	require.NoError(t, AddTable(ctx, c, "tba", "id", ""))
+	require.NoError(t, AddTable(ctx, c, "tbb", "id", ""))
 
 	for _, mode := range []dynamodbtypes.ReturnConsumedCapacity{"", dynamodbtypes.ReturnConsumedCapacityTotal, dynamodbtypes.ReturnConsumedCapacityIndexes} {
 		_, err := c.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
 			ReturnConsumedCapacity: mode,
 			RequestItems: map[string][]dynamodbtypes.WriteRequest{
-				"a": {
+				"tba": {
 					{PutRequest: &dynamodbtypes.PutRequest{Item: lockTestItem("1")}},
 					{DeleteRequest: &dynamodbtypes.DeleteRequest{Key: lockTestKey("9")}},
 				},
-				"b": {{PutRequest: &dynamodbtypes.PutRequest{Item: lockTestItem("1")}}},
+				"tbb": {{PutRequest: &dynamodbtypes.PutRequest{Item: lockTestItem("1")}}},
 			},
 		})
 		require.NoError(t, err)
@@ -233,8 +233,8 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 		_, err = c.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
 			ReturnConsumedCapacity: mode,
 			RequestItems: map[string]dynamodbtypes.KeysAndAttributes{
-				"a": {Keys: []lockItem{lockTestKey("1")}},
-				"b": {Keys: []lockItem{lockTestKey("1")}},
+				"tba": {Keys: []lockItem{lockTestKey("1")}},
+				"tbb": {Keys: []lockItem{lockTestKey("1")}},
 			},
 		})
 		require.NoError(t, err)
@@ -242,8 +242,8 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 		_, err = c.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{
 			ReturnConsumedCapacity: mode,
 			TransactItems: []dynamodbtypes.TransactGetItem{
-				{Get: &dynamodbtypes.Get{TableName: aws.String("a"), Key: lockTestKey("1")}},
-				{Get: &dynamodbtypes.Get{TableName: aws.String("b"), Key: lockTestKey("1")}},
+				{Get: &dynamodbtypes.Get{TableName: aws.String("tba"), Key: lockTestKey("1")}},
+				{Get: &dynamodbtypes.Get{TableName: aws.String("tbb"), Key: lockTestKey("1")}},
 			},
 		})
 		require.NoError(t, err)
@@ -251,8 +251,8 @@ func TestBatchesAndTransactionsDoNotDeadlock(t *testing.T) {
 		_, err = c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 			ReturnConsumedCapacity: mode,
 			TransactItems: []dynamodbtypes.TransactWriteItem{
-				{Put: &dynamodbtypes.Put{TableName: aws.String("a"), Item: lockTestItem("2")}},
-				{Delete: &dynamodbtypes.Delete{TableName: aws.String("b"), Key: lockTestKey("1")}},
+				{Put: &dynamodbtypes.Put{TableName: aws.String("tba"), Item: lockTestItem("2")}},
+				{Delete: &dynamodbtypes.Delete{TableName: aws.String("tbb"), Key: lockTestKey("1")}},
 			},
 		})
 		require.NoError(t, err)

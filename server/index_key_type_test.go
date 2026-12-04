@@ -16,7 +16,7 @@ func TestServerIndexKeyTypeMismatch(t *testing.T) {
 	client := NewClient()
 
 	_, err := client.CreateTable(ctx, &CreateTableInput{
-		TableName:   aws.String("ik"),
+		TableName:   aws.String("ikt"),
 		BillingMode: ddbtypes.BillingModePayPerRequest,
 		KeySchema:   []ddbtypes.KeySchemaElement{{AttributeName: aws.String("id"), KeyType: ddbtypes.KeyTypeHash}},
 		AttributeDefinitions: []ddbtypes.AttributeDefinition{
@@ -36,7 +36,7 @@ func TestServerIndexKeyTypeMismatch(t *testing.T) {
 	}
 	transact := func(g *AttributeValue) error {
 		_, txErr := client.TransactWriteItems(ctx, &TransactWriteItemsInput{TransactItems: []TransactWriteItem{
-			{Put: &Put{TableName: aws.String("ik"), Item: item(g)}},
+			{Put: &Put{TableName: aws.String("ikt"), Item: item(g)}},
 		}})
 
 		return txErr
@@ -45,11 +45,11 @@ func TestServerIndexKeyTypeMismatch(t *testing.T) {
 	number := &AttributeValue{N: aws.String("1")}
 	null := &AttributeValue{NULL: aws.Bool(true)}
 
-	_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("ik"), Item: item(number)})
+	_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("ikt"), Item: item(number)})
 	requireServerAPIError(t, err, "ValidationException",
 		"One or more parameter values were invalid: Type mismatch for Index Key | index: by-g; attribute: g; expected: S; actual: N")
 
-	_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("ik"), Item: item(null)})
+	_, err = client.PutItem(ctx, &PutItemInput{TableName: aws.String("ikt"), Item: item(null)})
 	requireServerAPIError(t, err, "ValidationException",
 		"Invalid attribute value type | index: by-g; attribute: g; expected: S; actual: NULL")
 

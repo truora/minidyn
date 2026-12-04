@@ -32,7 +32,7 @@ func readCapacityClient(t *testing.T, items bool) *Client {
 	keysOnly := &dynamodbtypes.Projection{ProjectionType: dynamodbtypes.ProjectionTypeKeysOnly}
 
 	_, err := client.CreateTable(ctx, &dynamodb.CreateTableInput{
-		TableName:            aws.String("rc"),
+		TableName:            aws.String("rcap"),
 		BillingMode:          dynamodbtypes.BillingModePayPerRequest,
 		AttributeDefinitions: []dynamodbtypes.AttributeDefinition{s("pk"), s("sk"), s("g"), s("l")},
 		KeySchema:            []dynamodbtypes.KeySchemaElement{ks("pk", dynamodbtypes.KeyTypeHash), ks("sk", dynamodbtypes.KeyTypeRange)},
@@ -53,7 +53,7 @@ func readCapacityClient(t *testing.T, items bool) *Client {
 	str := func(v string) dynamodbtypes.AttributeValue { return &dynamodbtypes.AttributeValueMemberS{Value: v} }
 
 	for _, n := range []string{"1", "2", "3"} {
-		_, err = client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("rc"), Item: map[string]dynamodbtypes.AttributeValue{
+		_, err = client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("rcap"), Item: map[string]dynamodbtypes.AttributeValue{
 			"pk": str("p"), "sk": str("s" + n), "g": str("g"), "l": str("l" + n), "a": str("a" + n),
 			"big": str(strings.Repeat("x", 5000)),
 		}})
@@ -187,7 +187,7 @@ func (c readCase) run(t *testing.T, client *Client) *dynamodbtypes.ConsumedCapac
 
 	if c.scan != nil {
 		in := c.scan
-		in.TableName = aws.String("rc")
+		in.TableName = aws.String("rcap")
 
 		if len(names) > 0 {
 			in.ExpressionAttributeNames = names
@@ -214,7 +214,7 @@ func (c readCase) run(t *testing.T, client *Client) *dynamodbtypes.ConsumedCapac
 	vals[":k"] = &dynamodbtypes.AttributeValueMemberS{Value: key}
 
 	in := c.query
-	in.TableName = aws.String("rc")
+	in.TableName = aws.String("rcap")
 	in.KeyConditionExpression = aws.String("#k = :k")
 	in.ExpressionAttributeNames, in.ExpressionAttributeValues = names, vals
 	in.ReturnConsumedCapacity = dynamodbtypes.ReturnConsumedCapacityIndexes

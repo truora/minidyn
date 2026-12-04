@@ -1471,9 +1471,10 @@ func transactGetTableNames(input *dynamodb.TransactGetItemsInput) []string {
 // validateTransactGetItems walks the items in request order, as DynamoDB Local does, and
 // returns two errors: entryErr for an entry without a Get, which answers before
 // ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the first other
-// problem (a missing table, an empty table name included, an invalid key, a duplicate), which
-// answers after them (D13). The walk stops at the first error of either kind, so an item that
-// comes after an itemErr is never examined. The caller must hold fd.mu.
+// problem (a missing table, an empty table name included, an invalid key, a key of the wrong
+// type, which cancels the transaction (#367), a duplicate), which answers after them (D13). The
+// walk stops at the first error of either kind, so an item that comes after an itemErr is never
+// examined. The caller must hold fd.mu.
 func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput) (entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 
@@ -1497,6 +1498,12 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 
 		key, err := table.CheckedKeyOf(mapDynamoToTypesMapItem(get.Key))
 		if err != nil {
+			// A key of the wrong type cancels the transaction. The table is looked up to know it,
+			// so it answers after ReturnConsumedCapacity and the emulated failure (#367, D13).
+			if message, ok := core.TransactGetKeyCancellation(err); ok {
+				return nil, &types.TransactionCanceledException{Message: aws.String(message)}
+			}
+
 			return nil, mapKnownError(err)
 		}
 

@@ -206,6 +206,23 @@ func TestServerTransactGetItemsCheckOrder(t *testing.T) {
 
 				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
+
+			// A key of the wrong type cancels the transaction, but the table is looked up to know
+			// it, so it is an item error: it answers after the mode and the failure (#367, D13).
+			wrongType := []TransactGetItem{{Get: &Get{
+				TableName: aws.String("pokemons"), Key: map[string]*AttributeValue{"id": {N: aws.String("1")}},
+			}}}
+
+			t.Run("InvalidModeBeatsKeyTypeMismatch", func(t *testing.T) {
+				requireValidation(t, run(&TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: wrongType}),
+					invalidModeMessage)
+			})
+
+			t.Run("FailureBeatsKeyTypeMismatch", func(t *testing.T) {
+				err := run(&TransactGetItemsInput{TransactItems: wrongType})
+
+				require.ErrorIs(t, err, emulatedInternalServerError)
+			})
 		})
 	}
 }

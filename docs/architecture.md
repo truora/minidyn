@@ -333,6 +333,16 @@ ADRs for the layers:
     request validated and compared by its stored key with the requests
     before it (#235, a put and a delete included). The error names the table
     and the position of the repeated request (`request: 3`);
+  - the operands of a key condition (#367,
+    `interpreter.KeyConditionOperandTypeError`): a comparison, BETWEEN or
+    begins_with whose operand is of a type it does not take (a set, a list, a
+    map, a boolean or a null; a number for begins_with, a `size()` included) is
+    `Invalid KeyConditionExpression: Incorrect operand type for operator or
+    function`, naming the first such operand of the text. Local reads the whole
+    expression for it, an OR or a NOT included, before the shape of the
+    condition, the key schema, the types of the key and the placeholders no
+    expression uses, and after the values and the placeholders with no value;
+    an equality takes any type;
   - the shape and types of a key condition, with BETWEEN bounds checked
     first (same type, then lower <= upper, comparing by type);
   - the `ExclusiveStartKey` of a Query or Scan (`Table.validateStartKey`, #171,
@@ -867,12 +877,18 @@ ADRs for the layers:
   Local words an empty list as a null one). Then the entries are walked in
   request order: an entry without a Get (what a null entry decodes to,
   `core.TransactGetNoGetError`) answers before `ReturnConsumedCapacity` and
-  the emulated failure, and the first other problem (a missing table, an
-  empty table name included, an invalid key, a duplicate) answers after them,
-  as in the batches; the walk stops at the first error of either kind.
-  DynamoDB Local ignores an invalid `ReturnConsumedCapacity` on transactions
-  (see `e2e/README.md`), so the order of the mode against the items is
-  pinned by unit tests only.
+  the emulated failure. The first other problem (a missing table, an empty
+  table name included, an invalid key, a duplicate) answers after them, as in
+  the batches; the walk stops at the first error of either kind. A key with a
+  String, a Number or a Binary of another type than the key attribute's (#367)
+  is one of those: Local cancels the transaction with that text as the message
+  of the exception and no cancellation reasons
+  (`core.TransactGetKeyCancellation`; the server leaves the field out of the
+  response), where the rest of the key problems are a ValidationException
+  (#181). It is an item error because the table is looked up to know it, so it
+  answers after the mode and the emulated failure. DynamoDB Local ignores an
+  invalid `ReturnConsumedCapacity` on transactions (see `e2e/README.md`), so
+  the order of the mode against the items is pinned by unit tests only.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.

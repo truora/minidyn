@@ -744,7 +744,7 @@ func TestSearchData_queryDuplicateExpressionAttributeValueText(t *testing.T) {
 	values := map[string]*types.Item{":v": {SS: []*string{&a, &b}}}
 
 	// Local words the duplicate set of a Query and of a Scan alike, after the name of the value.
-	want := "ExpressionAttributeValues contains invalid value: One or more parameter values were invalid: Input collection [d, d] contains duplicates for key :v"
+	want := "ExpressionAttributeValues contains invalid value: One or more parameter values were invalid: Input collection [d, d] contains duplicates for key :v | path: :v"
 
 	for _, scan := range []bool{false, true} {
 		in := QueryInput{Scan: scan, FilterExpression: "a = :v", ExpressionAttributeValues: values}

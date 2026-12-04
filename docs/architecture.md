@@ -197,6 +197,14 @@ ADRs for the layers:
     not be empty"). The walk meets it in value order, like the numbers and
     the duplicate members (`types.ValidateItemMap`). A set is empty when its
     slice is non-nil, so the aws-v2 mapper keeps a nil BS empty, not nil;
+  - a duplicate member of a String, Number or Binary Set (#283, #284), worded as
+    Local words it for each type: an SS lists its members as sent (a null one
+    as `null`) in "One or more parameter values were invalid: Input collection
+    [a, b, a] contains duplicates", an NS has no members ("Input collection
+    contains duplicates") and a BS names its type ("... Input collection of type
+    BS contains duplicates."). A Number Set compares its members by value, so
+    `1`, `1.0`, `01`, `1E0` are one member, and so are `0` and `-0`. The
+    attribute path is minidyn's detail after ` | `;
   - a null member of a String, Number or Binary Set (#281), which only raw JSON
     can send: Local words the SS one ("An string set may not have a null string
     as a member") and the NS one (a member that is not a number). A String
@@ -314,7 +322,13 @@ ADRs for the layers:
   - the key attributes of an item or a key (#163, #213, #274), as Local walks
     them: the table's hash key, then its range key, each missing (which ends
     the walk and is reported where `GetKey` reports it), of another type than
-    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`);
+    declared, empty, then over its size limit (`keySchema.firstPrimaryKeyViolation`).
+    A scalar (S, N, B) of another type than declared is "Type mismatch for key"
+    (the `ValidationError` reason of its item in a transaction); any other
+    type (a set, a list, a map, a boolean, a null) is "Invalid attribute value
+    type" (#315), as it is for an index key. A set in a key that has duplicate
+    members or is empty is reported by the value checks above, which come
+    first;
     then the index keys, where one pass over the indexes (LSIs before GSIs, a
     hash key before its range key) reports an empty value, a value of another
     type than the index declares or one over its size limit

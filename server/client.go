@@ -28,6 +28,8 @@ type Client struct {
 	tableFailureErrs     map[string]error
 	unprocessedMatchers  map[string]func(int, map[string]*AttributeValue) bool
 	indexActivationDelay time.Duration
+	// tokens remembers the ClientRequestToken of every successful TransactWriteItems (#345).
+	tokens core.TransactTokens
 }
 
 // NewClient creates a new in-memory DynamoDB-compatible client used by the HTTP server.
@@ -169,6 +171,15 @@ func (c *Client) batchEmulationLocked(tables ...string) batchEmulation {
 	}
 
 	return snap
+}
+
+// setClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
+// ClientRequestToken is measured with. A nil clock restores the wall clock.
+func (c *Client) setClientRequestTokenClock(now func() time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.tokens.SetClock(now)
 }
 
 func (c *Client) setIndexActivationDelay(delay time.Duration) {
@@ -410,6 +421,8 @@ func (c *Client) Reset() {
 		table.ForgetNativeRegistrations()
 		delete(c.tables, name)
 	}
+
+	c.tokens.Reset()
 }
 
 // PutItem inserts or replaces an item.
@@ -1294,8 +1307,9 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	defer c.mu.Unlock()
 
 	// The order is the batches' (D13): the item count, the ClientRequestToken length
-	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. That pass checks the numbers and that the item sets exactly one
-	// operation together, in request order, as DynamoDB Local does (#291). A
+	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. The first pass checks the
+	// numbers and that the item sets exactly one operation together, in request order, as DynamoDB
+	// Local does (#291), and it comes before the ClientRequestToken lookup (#345). A
 	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
 	// the single-item operations.
 	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
@@ -1316,9 +1330,14 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	}
 
 	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
-	// item by item, before any other problem.
+	// item by item, before the ClientRequestToken is looked up and before any other problem (#345).
 	if err := core.ValidateWriteValues(transactWriteValues(input.TransactItems)); err != nil {
 		return nil, mapKnownError(err)
+	}
+
+	fingerprint, replay, tokenErr := c.checkClientRequestToken(input, mode)
+	if tokenErr != nil || replay != nil {
+		return replay, tokenErr
 	}
 
 	if err := validateTransactReturnValuesOnConditionCheckFailure(input.TransactItems); err != nil {
@@ -1332,14 +1351,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 
 	// Sizes are measured before the writes: a delete bills the item it removes and an update
 	// the larger of the item before and after.
-	var targets []capacity.WriteTarget
-	if mode != capacity.ModeNone {
-		targets = transactWriteTargets(input.TransactItems)
-
-		for i := range targets {
-			targets[i].Snapshot(c.tableOrNil)
-		}
-	}
+	targets := c.snapshotWriteTargets(mode, input.TransactItems)
 
 	var execErr error
 
@@ -1360,6 +1372,31 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		}
 	}
 
+	c.tokens.Remember(input.ClientRequestToken, fingerprint)
+
+	return &TransactWriteItemsOutput{
+		ConsumedCapacity: wireConsumedList(c.transactWriteConsumed(mode, targets)),
+	}, nil
+}
+
+// snapshotWriteTargets measures the items a transaction is about to write, when the caller asked
+// for consumed capacity.
+func (c *Client) snapshotWriteTargets(mode capacity.Mode, items []TransactWriteItem) []capacity.WriteTarget {
+	if mode == capacity.ModeNone {
+		return nil
+	}
+
+	targets := transactWriteTargets(items)
+
+	for i := range targets {
+		targets[i].Snapshot(c.tableOrNil)
+	}
+
+	return targets
+}
+
+// transactWriteConsumed bills the writes of a transaction that has been applied.
+func (c *Client) transactWriteConsumed(mode capacity.Mode, targets []capacity.WriteTarget) []*capacity.Consumed {
 	acc := capacity.NewWriteAccumulator()
 
 	for i := range targets {
@@ -1367,9 +1404,110 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		acc.AddTransact(targets[i].Table, size, indexes)
 	}
 
-	return &TransactWriteItemsOutput{
-		ConsumedCapacity: wireConsumedList(acc.Consumed(mode)),
-	}, nil
+	return acc.Consumed(mode)
+}
+
+// checkClientRequestToken is the idempotency step of TransactWriteItems (#345). A token that was
+// used by an earlier call that applied its writes replays that call (the output returned) or, with
+// other parameters, is rejected, before any item is looked at, as in DynamoDB Local. It also
+// returns the fingerprint the call must remember once it succeeds. A call that fails is not
+// remembered, so the retry of an emulated failure applies.
+func (c *Client) checkClientRequestToken(input *TransactWriteItemsInput, mode capacity.Mode) (core.Fingerprint, *TransactWriteItemsOutput, error) {
+	if input.ClientRequestToken == nil {
+		return core.Fingerprint{}, nil, nil
+	}
+
+	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(input.TransactItems))
+
+	replay, err := c.tokens.Check(input.ClientRequestToken, fingerprint)
+	if err != nil {
+		return fingerprint, nil, mapKnownError(err)
+	}
+
+	if replay {
+		return fingerprint, &TransactWriteItemsOutput{
+			ConsumedCapacity: c.transactReplayConsumed(mode, input.TransactItems),
+		}, nil
+	}
+
+	return fingerprint, nil, nil
+}
+
+// transactReplayConsumed is the consumed capacity of a TransactWriteItems that repeats an earlier
+// call with the same ClientRequestToken: the API reference says a repeat reports read capacity.
+// Each target costs two reads of the item stored now (D12).
+func (c *Client) transactReplayConsumed(mode capacity.Mode, items []TransactWriteItem) []ConsumedCapacity {
+	if mode == capacity.ModeNone {
+		return nil
+	}
+
+	unitsByTable := map[string]float64{}
+
+	for _, target := range transactWriteTargets(items) {
+		unitsByTable[target.Table] += target.TransactReadUnits(c.tableOrNil)
+	}
+
+	return wireConsumedSlice(mode, unitsByTable)
+}
+
+// transactWriteOps maps the operations of a transaction to what the ClientRequestToken is bound
+// to, one list of operations per item: an empty item and an item that sets several operations
+// keep their boundaries.
+func transactWriteOps(items []TransactWriteItem) [][]core.TransactWriteOp {
+	groups := make([][]core.TransactWriteOp, 0, len(items))
+
+	for _, item := range items {
+		var ops []core.TransactWriteOp
+
+		if item.Put != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemPut, Table: aws.ToString(item.Put.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.Put.Item),
+				ConditionExpression:                 item.Put.ConditionExpression,
+				Names:                               item.Put.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Put.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.Update != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemUpdate, Table: aws.ToString(item.Update.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.Update.Key),
+				UpdateExpression:                    item.Update.UpdateExpression,
+				ConditionExpression:                 item.Update.ConditionExpression,
+				Names:                               item.Update.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Update.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.Delete != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemDelete, Table: aws.ToString(item.Delete.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.Delete.Key),
+				ConditionExpression:                 item.Delete.ConditionExpression,
+				Names:                               item.Delete.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Delete.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.ConditionCheck != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemConditionCheck, Table: aws.ToString(item.ConditionCheck.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.ConditionCheck.Key),
+				ConditionExpression:                 item.ConditionCheck.ConditionExpression,
+				Names:                               item.ConditionCheck.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.ConditionCheck.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		groups = append(groups, ops)
+	}
+
+	return groups
 }
 
 // transactWriteValues lists the attribute values of every operation of a transaction, in order.
@@ -1802,6 +1940,8 @@ func mapKnownError(err error) error {
 		return checkErr
 	case "ResourceNotFoundException":
 		return &ddbtypes.ResourceNotFoundException{Message: aws.String(intErr.Message())}
+	case "IdempotentParameterMismatchException":
+		return &ddbtypes.IdempotentParameterMismatchException{Message: aws.String(intErr.Message())}
 	default:
 		return &smithy.GenericAPIError{Code: intErr.Code(), Message: intErr.Message()}
 	}

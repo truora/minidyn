@@ -879,6 +879,8 @@ func mapKnownError(err error) error {
 		return checkErr
 	case "ResourceNotFoundException":
 		return &dynamodbtypes.ResourceNotFoundException{Message: aws.String(intErr.Message())}
+	case "IdempotentParameterMismatchException":
+		return &dynamodbtypes.IdempotentParameterMismatchException{Message: aws.String(intErr.Message())}
 	default:
 		return &smithy.GenericAPIError{Code: intErr.Code(), Message: intErr.Message()}
 	}

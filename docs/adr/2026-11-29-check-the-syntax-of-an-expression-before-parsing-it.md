@@ -107,7 +107,7 @@ word are found when the request is validated now, by `language.StaticError`: one
 parsed tree, from left to right, right after the syntax of each expression and ahead of its
 placeholders and operand counts (see D3 in `docs/architecture.md`), so an empty table reports
 them too. The evaluator keeps its own checks, which only a tree evaluated without the validation
-can reach.
+can reach. `listIndexError`, named in References, is now `syntaxAndStaticError`.
 
 ## References
 

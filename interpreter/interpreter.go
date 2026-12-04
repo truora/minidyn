@@ -151,7 +151,7 @@ func syntaxDetailOf(e LabeledExpression) string {
 
 // staticErrorOf returns the static error of e (language.StaticError), parsed with the grammar of
 // its kind, or the error of the update when it has a clause twice, which DynamoDB reports once the
-// text parsed too. A syntax error is not here: listIndexError returns it first. The parses are
+// text parsed too. A syntax error is not here: syntaxAndStaticError returns it first. The parses are
 // cached.
 func staticErrorOf(e LabeledExpression) (message string, parseErr error) {
 	switch e.Label {

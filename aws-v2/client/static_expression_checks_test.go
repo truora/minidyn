@@ -14,7 +14,7 @@ import (
 // step of a path are rejected before an item is read (#338), on an empty table as on a full one:
 // in the filter, the key condition and the projection of a Query and a Scan, in the projection of
 // the reads, and in the expressions of the writes and a transaction's ConditionCheck.
-func TestServerRejectsStaticExpressionErrorsBeforeReadingAnItem(t *testing.T) {
+func TestClientRejectsStaticExpressionErrorsBeforeReadingAnItem(t *testing.T) {
 	const (
 		invalid  = "Invalid function name; function: foo"
 		sizeUse  = "The function is not allowed to be used this way in an expression; function: size"

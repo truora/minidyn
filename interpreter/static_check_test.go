@@ -138,7 +138,8 @@ func TestStaticExpressionErrorsSkipNativeText(t *testing.T) {
 	t.Parallel()
 
 	require.NoError(t, ValidateExpressionsInOrder(nil, nil,
-		LabeledExpression{Label: "UpdateExpression", Expression: "name foo(", SkipSyntax: true}))
+		LabeledExpression{Label: "UpdateExpression", Expression: "name foo(", SkipSyntax: true},
+		LabeledExpression{Label: "ConditionExpression", Expression: "foo(name)", SkipSyntax: true}))
 }
 
 // The validation finds these before the evaluation, so no request reaches the evaluator's own

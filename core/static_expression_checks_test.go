@@ -46,27 +46,12 @@ func TestSearchDataRejectsStaticExpressionErrorsOnAnEmptyTable(t *testing.T) {
 			require.NoError(t, err)
 
 			tt.in.ScanIndexForward = true
-			tt.in.Aliases = mergeAliases(tt.in.Aliases, nil)
 
 			_, err = table.SearchData(onlyUsedPlaceholders(tt.in))
 			require.ErrorContains(t, err, tt.want)
 			require.ErrorContains(t, err, "ValidationException")
 		})
 	}
-}
-
-func mergeAliases(a, b map[string]string) map[string]string {
-	out := map[string]string{}
-
-	for k, v := range a {
-		out[k] = v
-	}
-
-	for k, v := range b {
-		out[k] = v
-	}
-
-	return out
 }
 
 // A write rejects them in its update and condition expressions whether or not an item is stored

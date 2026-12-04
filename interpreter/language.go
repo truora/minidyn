@@ -295,6 +295,17 @@ func UpdateTargetPaths(expression string, aliases map[string]string) [][]languag
 	return language.UpdateTargetPaths(pu.stmt, aliases)
 }
 
+// UpdateStoredTargetPaths is UpdateTargetPaths for the SET and ADD targets only, the paths whose
+// names the update stores (#344).
+func UpdateStoredTargetPaths(expression string, aliases map[string]string) [][]language.PathElement {
+	pu := parseUpdate(expression)
+	if len(pu.errs) != 0 {
+		return nil
+	}
+
+	return language.UpdateStoredTargetPaths(pu.stmt, aliases)
+}
+
 // UpdateOperandBytes is language.UpdateOperandBytes for the cached parse of an update expression:
 // the bytes of the target names and of the values of its SET and ADD actions (#343). ok is false
 // when the expression cannot be sized because the write reports an error of it first: it does not

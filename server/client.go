@@ -594,7 +594,7 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 		}
 
 		if err := table.ValidatePrimaryKeyMap(updateKeyMap); err != nil {
-			return nil, mapKnownError(types.NewError("ValidationException", err.Error(), nil))
+			return nil, mapKnownError(err)
 		}
 
 		if err := table.ValidateUpdateLimits(updateInput); err != nil {

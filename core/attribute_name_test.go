@@ -280,3 +280,93 @@ func TestUpdateTableAttributeNameLimits(t *testing.T) {
 		})
 	}
 }
+
+// ValidatePrimaryKeyMap, which the front ends call for an UpdateItem before the rest of the
+// request, reads the names of a key as the other operations do: an empty one is reported ahead of
+// the shape of the key, at any depth (#344).
+func TestValidatePrimaryKeyMapAttributeNames(t *testing.T) {
+	table := ikTable(t)
+	pk := &types.Item{S: new("a")}
+	sk := &types.Item{S: new("n")}
+
+	tests := []struct {
+		name string
+		key  map[string]*types.Item
+		want string
+	}{
+		{"valid", map[string]*types.Item{"id": pk, "name": sk}, ""},
+		{"an empty name beside the key", map[string]*types.Item{"id": pk, "name": sk, "": pk}, emptyNameMsg},
+		{"an empty name inside a value", map[string]*types.Item{"id": pk, "name": sk, "z": mapValue("")}, emptyNameMsg},
+		{"an empty name inside the hash key", map[string]*types.Item{"id": mapValue(""), "name": sk}, emptyNameMsg},
+		{"an empty name alone", map[string]*types.Item{"": pk}, emptyNameMsg},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := table.ValidatePrimaryKeyMap(tt.key)
+			if tt.want == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			requireValidationException(t, err, tt.want)
+
+			var apiErr types.Error
+
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, tt.want, apiErr.Message())
+		})
+	}
+}
+
+// A literal attribute name in an update expression is stored as it is written, so the result is
+// checked for the 65535 byte limit as a put is (#344). Local rejects a name that long in an
+// expression by the size limit of the expression (#140), so there is no parity case.
+func TestUpdateLiteralAttributeNameLength(t *testing.T) {
+	values := map[string]*types.Item{":v": {S: new("x")}}
+	key := map[string]*types.Item{"id": {S: new("a")}, "name": {S: new("n")}}
+
+	tests := []struct {
+		name string
+		expr string
+		want string
+	}{
+		{"at the limit", "SET " + strings.Repeat("a", 65535) + " = :v", ""},
+		{"over the limit", "SET " + strings.Repeat("a", 65536) + " = :v", nameTooLargeMsg},
+		{"nested name from an alias", "SET m.#x = :v", ""},
+		{"in a map path", "SET m." + strings.Repeat("a", 65536) + " = :v", nameTooLargeMsg},
+		{"in a list element path", "SET lst[0]." + strings.Repeat("a", 65536) + " = :v", nameTooLargeMsg},
+		{"added", "ADD " + strings.Repeat("a", 65536) + " :n", nameTooLargeMsg},
+		{"removed, absent", "REMOVE " + strings.Repeat("a", 65536), ""},
+		{"deleted from a set", "DELETE " + strings.Repeat("a", 65536) + " :s", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			table := ikTable(t)
+			vals := map[string]*types.Item{":v": values[":v"], ":n": {N: new("1")}, ":s": {SS: []*string{new("x")}}}
+			_, err := table.Put(&types.PutItemInput{Item: ikItem(map[string]*types.Item{
+				"m": {M: map[string]*types.Item{}}, "lst": {L: []*types.Item{{M: map[string]*types.Item{}}}},
+			})})
+			require.NoError(t, err)
+
+			in := &types.UpdateItemInput{Key: key, UpdateExpression: tt.expr, ExpressionAttributeValues: vals}
+			if strings.Contains(tt.expr, "#x") {
+				in.ExpressionAttributeNames = map[string]string{"#x": "ok"}
+			}
+
+			before := deepCopyItemMap(table.Data[mustKey(t, table)])
+			_, err = table.Update(in)
+
+			if tt.want == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			requireValidationException(t, err, tt.want)
+			require.Equal(t, before, table.Data[mustKey(t, table)], "the stored item is left as it was")
+		})
+	}
+}

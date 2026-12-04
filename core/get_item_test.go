@@ -237,7 +237,17 @@ func TestValidateBatchGetKeys(t *testing.T) {
 		precisionMsg = "DynamoDB only supports precision up to 38 digits"
 		overflowMsg  = "Number overflow. Attempting to store a number with magnitude larger than supported range"
 		emptySetMsg  = "One or more parameter values were invalid: An string set  may not be empty"
+		emptyMsg     = "Empty attribute name"
 	)
+
+	// an empty attribute name, beside the key or inside one of its values (#344)
+	emptyKey := func() map[string]*types.Item { return key("a", "b", "", "x") }
+	nestedEmpty := func() map[string]*types.Item {
+		m := key("a", "b")
+		m["z"] = &types.Item{M: map[string]*types.Item{"": s("x")}}
+
+		return m
+	}
 
 	type reqs = map[string][]map[string]*types.Item
 
@@ -280,6 +290,21 @@ func TestValidateBatchGetKeys(t *testing.T) {
 		{"empty number set", reqs{"tbl": keys(map[string]*types.Item{"id": {NS: []*string{}}})}, "An number set  may not be empty"},
 		{"empty binary set", reqs{"tbl": keys(map[string]*types.Item{"id": {BS: [][]byte{}}})}, "Binary sets should not be empty"},
 		{"empty set nested in a key", reqs{"tbl": keys(map[string]*types.Item{"id": {L: []*types.Item{{SS: []*string{}}}}})}, emptySetMsg},
+		// an empty attribute name is read with the key, ahead of the numbers, the tables and the
+		// limit, and after a duplicate that comes before it (#344)
+		{"empty name", reqs{"tbl": keys(emptyKey())}, emptyMsg},
+		{"empty name inside a value", reqs{"tbl": keys(nestedEmpty())}, emptyMsg},
+		{"empty name twice", reqs{"tbl": keys(emptyKey(), emptyKey())}, emptyMsg},
+		{"empty name in an unknown table", reqs{"nope": keys(emptyKey())}, emptyMsg},
+		{"empty name before a bad number in the key", reqs{
+			"tbl": keys(map[string]*types.Item{"id": s("a"), "": s("x"), "n": n("abc")}),
+		}, emptyMsg},
+		{"101 keys with no empty name", reqs{"tbl": many(101)}, limitMsg},
+		{"101 keys, the first with an empty name", reqs{"tbl": append(keys(emptyKey()), many(100)...)}, emptyMsg},
+		{"101 keys, the last with an empty name", reqs{"tbl": append(many(100), emptyKey())}, emptyMsg},
+		{"101 keys in an unknown table, one with an empty name", reqs{"nope": append(many(100), emptyKey())}, emptyMsg},
+		{"empty name after a duplicate", reqs{"tbl": keys(key("1", "a"), key("1", "a"), emptyKey())}, dupMsg},
+		{"empty name before a duplicate", reqs{"tbl": keys(emptyKey(), key("1", "a"), key("1", "a"))}, emptyMsg},
 		{"duplicate in the second table", reqs{"tbl": keys(key("1", "a")), "uuu": keys(key("2", "a"), key("2", "a"))}, dupMsg},
 		{"duplicate in an unknown table", reqs{"zzz": keys(key("1", "a"), key("1", "a"))}, dupMsg},
 		{"no tables", reqs{}, "BatchGetItem must have some requests set"},

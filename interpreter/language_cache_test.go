@@ -197,3 +197,9 @@ func TestUpdateOperandBytes(t *testing.T) {
 		require.False(t, ok, name)
 	}
 }
+
+func TestUpdateStoredTargetPaths_skipsRemoveAndDelete(t *testing.T) {
+	require.Equal(t, [][]language.PathElement{{{Kind: language.PathKindMapKey, Key: "a"}}},
+		UpdateStoredTargetPaths("SET a = :v REMOVE b DELETE c :s", nil))
+	require.Empty(t, UpdateStoredTargetPaths("SET = =", nil))
+}

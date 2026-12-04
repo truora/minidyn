@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -545,6 +546,82 @@ func TestE2E_AttributeName_TableKeys(t *testing.T) {
 		ikCase{"UpdateDefinitionBeforeExistingIndex", update(defs(k(anKeyLimit+1)), "by-g", k(anKeyLimit+1), all)},
 		ikCase{"UpdateProjectionAfterIndexName", update(defs("g9"), "a", "g9", include(k(anKeyLimit+1)))},
 	)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+	}
+}
+
+// An UpdateItem reads the attribute names of its Key like a GetItem or a DeleteItem: an empty one,
+// beside the key or inside a value, is reported ahead of the shape of the key. GetItem and
+// DeleteItem go through the same check as the UpdateItem (#344).
+func TestE2E_AttributeName_EmptyInKey(t *testing.T) {
+	nested := &dynamodbtypes.AttributeValueMemberM{Value: ekItem{"": ekS("x")}}
+	keys := map[string]ekItem{
+		"Beside":     {"pk": ekS("a"), "sk": ekS("1"), "": ekS("x")},
+		"InAValue":   {"pk": ekS("a"), "sk": ekS("1"), "z": nested},
+		"InTheHash":  {"pk": nested, "sk": ekS("1")},
+		"Alone":      {"": ekS("x")},
+		"BesideLast": {"pk": ekS("a"), "": ekS("x")},
+	}
+
+	var tests []ikCase
+
+	for label, key := range keys {
+		tests = append(tests,
+			ikCase{"Update" + label, anUpdate("SET n = :v", ekItem{":v": ekS("x")}, nil, func(in *dynamodb.UpdateItemInput) { in.Key = key })},
+			ikCase{"Get" + label, anGet("pk", nil, func(in *dynamodb.GetItemInput) { in.Key = key })},
+			ikCase{"Delete" + label, anDelete("", nil, func(in *dynamodb.DeleteItemInput) { in.Key = key })},
+		)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+	}
+}
+
+// A BatchGetItem reads the attribute names of each key with the key, ahead of the numbers, of an
+// unknown table and of the 100 key limit, and after a duplicate between earlier keys (#344).
+func TestE2E_AttributeName_EmptyInBatchGetKeys(t *testing.T) {
+	nested := &dynamodbtypes.AttributeValueMemberM{Value: ekItem{"": ekS("x")}}
+	empty := ekItem{"pk": ekS("a"), "sk": ekS("1"), "": ekS("x")}
+	inValue := ekItem{"pk": ekS("a"), "sk": ekS("1"), "z": nested}
+	plain := func(i int) ekItem { return ekItem{"pk": ekS(fmt.Sprint(i)), "sk": ekS("1")} }
+	many := func(count int) []ekItem {
+		keys := make([]ekItem, count)
+		for i := range keys {
+			keys[i] = plain(i)
+		}
+
+		return keys
+	}
+	batch := func(table string, keys ...ekItem) anFn {
+		return func(ctx context.Context, c *dynamodb.Client) error {
+			list := make([]map[string]dynamodbtypes.AttributeValue, len(keys))
+			for i, k := range keys {
+				list[i] = k
+			}
+
+			_, err := c.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]dynamodbtypes.KeysAndAttributes{table: {Keys: list}}})
+
+			return err
+		}
+	}
+
+	tests := []ikCase{
+		{"TopLevel", batch(emptyKeyTable, empty)},
+		{"Nested", batch(emptyKeyTable, inValue)},
+		{"Twice", batch(emptyKeyTable, empty, empty)},
+		{"NestedTwice", batch(emptyKeyTable, inValue, inValue)},
+		{"UnknownTable", batch("nope", empty)},
+		{"BeforeBadNumber", batch(emptyKeyTable, ekItem{"pk": ekS("a"), "sk": ekS("1"), "": ekS("x"), "n": voN("abc")})},
+		{"101Keys", batch(emptyKeyTable, many(101)...)},
+		{"101KeysFirstEmpty", batch(emptyKeyTable, append([]ekItem{empty}, many(100)...)...)},
+		{"101KeysLastEmpty", batch(emptyKeyTable, append(many(100), empty)...)},
+		{"UnknownTable101KeysOneEmpty", batch("nope", append(many(100), empty)...)},
+		{"DuplicateThenEmpty", batch(emptyKeyTable, plain(0), plain(0), empty)},
+		{"EmptyThenDuplicate", batch(emptyKeyTable, empty, plain(0), plain(0))},
+	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })

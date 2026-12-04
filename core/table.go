@@ -132,15 +132,22 @@ func NewTable(name string) *Table {
 	}
 }
 
-// ValidatePrimaryKeyMap checks a Key map for GetItem, DeleteItem, or UpdateItem: first that its
-// numbers are ones DynamoDB stores, then that it contains exactly the table's primary key
-// attribute names (hash and range when defined) with values.
+// ValidatePrimaryKeyMap checks the Key map of an UpdateItem (the front ends call it before the rest
+// of the request): first that its attribute names are not empty (#344) and its numbers are ones
+// DynamoDB stores, then that it contains exactly the table's primary key attribute names (hash and
+// range when defined) with values. GetItem and DeleteItem go through CheckedKeyOf, which makes the
+// same checks.
 func (t *Table) ValidatePrimaryKeyMap(key map[string]*types.Item) error {
-	if err := types.ValidateItemMap(key); err != nil {
+	if err := validateItemValues(key); err != nil {
 		return err
 	}
 
-	return t.KeySchema.validatePrimaryKeyMap(t.AttributesDef, key)
+	// every error leaves as a ValidationException, so a front end maps it without wrapping it again
+	if err := t.KeySchema.validatePrimaryKeyMap(t.AttributesDef, key); err != nil {
+		return types.NewError("ValidationException", err.Error(), nil)
+	}
+
+	return nil
 }
 
 // IndexKind classifies a secondary index by name: "GSI" for a global secondary index,
@@ -417,9 +424,15 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 // name: a number DynamoDB cannot store, with the error a number gets anywhere else
 // (ErrInvalidNumber, ErrNumberPrecision, ErrNumberOverflow or ErrNumberUnderflow), or any other
 // problem the value walker finds, like an empty set (#294); a null Binary Set member of any
-// attribute comes before all of them (#281). A nil value is left to the checks
+// attribute comes before all of them (#281), and an empty attribute name, top-level or nested,
+// before that (#344). A nil value is left to the checks
 // that come after. detail locates the key in the request.
 func validateKeyValues(key map[string]*types.Item, detail ...string) error {
+	// an empty attribute name, at any depth, comes before every other check of the key (#344)
+	if err := validateItemNames(key); err != nil {
+		return err
+	}
+
 	// a null Binary Set member comes first in the whole key, as it does in every other request
 	if err := types.ValidateNullBinarySetMembers(key); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
@@ -3663,6 +3676,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	// The size of the result comes after the update has run, and before its index keys (#320).
 	if err == nil {
 		err = validateUpdatedItemSize(item)
+	}
+
+	// a literal attribute name of the expression is stored as written (#344)
+	if err == nil {
+		err = validateUpdatedNameLengths(interpreter.UpdateStoredTargetPaths(input.UpdateExpression, input.ExpressionAttributeNames))
 	}
 
 	if err == nil {

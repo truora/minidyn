@@ -3,6 +3,7 @@ package core
 import (
 	"strconv"
 
+	"github.com/truora/minidyn/interpreter/language"
 	"github.com/truora/minidyn/types"
 )
 
@@ -86,6 +87,23 @@ func valueHasName(v *types.Item, bad func(string) bool) bool {
 	}
 
 	return false
+}
+
+// validateUpdatedNameLengths rejects an attribute name of 65536 bytes or more in a path an update
+// stores (#344): the SET and ADD targets. A REMOVE or DELETE target stores no name, so it is not
+// checked. The names of the values it set were checked with the placeholders and the aliases
+// with ExpressionAttributeNames, so only the names spelled in the expression remain; checking the
+// stored paths avoids walking the whole item on every update.
+func validateUpdatedNameLengths(paths [][]language.PathElement) error {
+	for _, path := range paths {
+		for _, element := range path {
+			if element.Kind == language.PathKindMapKey && largeName(element.Key) {
+				return validationError(msgNameTooLarge, "limit", strconv.Itoa(attributeNameLimit-1))
+			}
+		}
+	}
+
+	return nil
 }
 
 // validateItemNames rejects an empty attribute name in an item, a key or a start key: Local reads

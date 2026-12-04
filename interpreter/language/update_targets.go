@@ -13,6 +13,18 @@ import (
 // range) still yields its longest extractable prefix (at least its root attribute), so one odd
 // target never hides the others.
 func UpdateTargetPaths(stmt *UpdateStatement, aliases map[string]string) [][]PathElement {
+	return updateTargetPaths(stmt, aliases, func(*ActionExpression) bool { return true })
+}
+
+// UpdateStoredTargetPaths is UpdateTargetPaths for the SET and ADD targets only: the paths whose
+// names the update stores. A REMOVE or DELETE target names what it takes away, not what it keeps.
+func UpdateStoredTargetPaths(stmt *UpdateStatement, aliases map[string]string) [][]PathElement {
+	return updateTargetPaths(stmt, aliases, func(a *ActionExpression) bool {
+		return a.Token.Type == SET || a.Token.Type == ADD
+	})
+}
+
+func updateTargetPaths(stmt *UpdateStatement, aliases map[string]string, keep func(*ActionExpression) bool) [][]PathElement {
 	if stmt == nil || stmt.Expression == nil {
 		return nil
 	}
@@ -23,6 +35,10 @@ func UpdateTargetPaths(stmt *UpdateStatement, aliases map[string]string) [][]Pat
 	var paths [][]PathElement
 
 	walkUpdateActions(stmt.Expression, func(action *ActionExpression) {
+		if !keep(action) {
+			return
+		}
+
 		path, err := ExtractPath(action.Left, env)
 		if err != nil {
 			path = extractablePrefix(action.Left, env)

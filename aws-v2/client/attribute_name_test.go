@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -259,4 +260,78 @@ func TestTableAttributeNameLimits(t *testing.T) {
 	requireErrorMessagePrefix(t, update(name(256), "a"), "ValidationException", keyNameSizeText)
 	requireErrorMessagePrefix(t, update("g9", name(256)), "ValidationException", keyNameSizeText)
 	require.NoError(t, update("g9", name(255)))
+}
+
+// An UpdateItem reads the names of its key like a GetItem: an empty one, at any depth, is reported
+// ahead of the shape of the key (#344).
+func TestUpdateItemKeyEmptyAttributeName(t *testing.T) {
+	ctx := context.Background()
+	client := keySizeClient(t)
+	s := func(v string) ddbtypes.AttributeValue { return &ddbtypes.AttributeValueMemberS{Value: v} }
+	empty := &ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{"": s("x")}}
+
+	for name, key := range map[string]map[string]ddbtypes.AttributeValue{
+		"beside the key":      {"pk": s("p"), "sk": s("s"), "": s("x")},
+		"inside a value":      {"pk": s("p"), "sk": s("s"), "z": empty},
+		"inside the hash key": {"pk": empty, "sk": s("s")},
+		"alone":               {"": s("x")},
+	} {
+		_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName: aws.String("ks"), Key: key, UpdateExpression: aws.String("SET a = :v"),
+			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": s("x")},
+		})
+		requireErrorMessagePrefix(t, err, "ValidationException", emptyNameText)
+		t.Log(name)
+	}
+}
+
+// A BatchGetItem reads the attribute names of its keys with each key, ahead of the numbers, of an
+// unknown table and of the limit, and after a duplicate between earlier keys (#344).
+func TestBatchGetItemKeyEmptyAttributeName(t *testing.T) {
+	ctx := context.Background()
+	client := keySizeClient(t)
+	s := func(v string) ddbtypes.AttributeValue { return &ddbtypes.AttributeValueMemberS{Value: v} }
+	key := func(extra map[string]ddbtypes.AttributeValue) map[string]ddbtypes.AttributeValue {
+		k := map[string]ddbtypes.AttributeValue{"pk": s("p"), "sk": s("s")}
+		for name, v := range extra {
+			k[name] = v
+		}
+
+		return k
+	}
+	empty := key(map[string]ddbtypes.AttributeValue{"": s("x")})
+	nested := key(map[string]ddbtypes.AttributeValue{"z": &ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{"": s("x")}}})
+	many := func(count int) []map[string]ddbtypes.AttributeValue {
+		keys := make([]map[string]ddbtypes.AttributeValue, count)
+		for i := range keys {
+			keys[i] = map[string]ddbtypes.AttributeValue{"pk": s(strconv.Itoa(i)), "sk": s("s")}
+		}
+
+		return keys
+	}
+
+	tests := []struct {
+		name  string
+		table string
+		keys  []map[string]ddbtypes.AttributeValue
+		want  string
+	}{
+		{"top-level", "ks", []map[string]ddbtypes.AttributeValue{empty}, emptyNameText},
+		{"nested", "ks", []map[string]ddbtypes.AttributeValue{nested}, emptyNameText},
+		{"twice", "ks", []map[string]ddbtypes.AttributeValue{empty, empty}, emptyNameText},
+		{"unknown table", "nope", []map[string]ddbtypes.AttributeValue{empty}, emptyNameText},
+		{"before a bad number", "ks", []map[string]ddbtypes.AttributeValue{key(map[string]ddbtypes.AttributeValue{"": s("x"), "n": &ddbtypes.AttributeValueMemberN{Value: "abc"}})}, emptyNameText},
+		{"101 keys", "ks", many(101), "Too many items requested for the BatchGetItem call"},
+		{"101 keys, the first empty", "ks", append([]map[string]ddbtypes.AttributeValue{empty}, many(100)...), emptyNameText},
+		{"101 keys, the last empty", "ks", append(many(100), empty), emptyNameText},
+		{"unknown table, 101 keys, one empty", "nope", append(many(100), empty), emptyNameText},
+		{"a duplicate before it", "ks", []map[string]ddbtypes.AttributeValue{many(1)[0], many(1)[0], empty}, "Provided list of item keys contains duplicates"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]ddbtypes.KeysAndAttributes{tt.table: {Keys: tt.keys}}})
+			requireErrorMessagePrefix(t, err, "ValidationException", tt.want)
+		})
+	}
 }

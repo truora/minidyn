@@ -627,7 +627,7 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		}
 
 		if err := table.ValidatePrimaryKeyMap(mapDynamoToTypesMapItem(input.Key)); err != nil {
-			return nil, mapKnownError(mtypes.NewError("ValidationException", err.Error(), nil))
+			return nil, mapKnownError(err)
 		}
 
 		updateInput = mapDynamoToTypesUpdateItemInput(input)

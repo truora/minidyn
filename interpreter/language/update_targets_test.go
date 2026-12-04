@@ -185,6 +185,14 @@ func TestUpdateTargetPaths(t *testing.T) {
 	})
 }
 
+func TestUpdateStoredTargetPaths(t *testing.T) {
+	key := func(k string) PathElement { return PathElement{Kind: PathKindMapKey, Key: k} }
+
+	stmt := parseUpdateForTest(t, "SET a = :v, b = :v REMOVE c ADD d :v DELETE e :v")
+	require.Equal(t, [][]PathElement{{key("a")}, {key("b")}, {key("d")}}, UpdateStoredTargetPaths(stmt, nil))
+	require.Empty(t, UpdateStoredTargetPaths(parseUpdateForTest(t, "REMOVE c DELETE e :v"), nil))
+}
+
 func TestUpdateNestedRootAttributes(t *testing.T) {
 	tests := []struct {
 		name    string

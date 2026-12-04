@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -66,7 +67,7 @@ type Client struct {
 	mu                    sync.Mutex
 	itemCollectionMetrics map[string][]types.ItemCollectionMetrics
 	langInterpreter       *interpreter.Language
-	nativeInterpreter     *interpreter.Native
+	nativeInterpreter     interpreter.Interpreter
 	useNativeInterpreter  bool
 	forceFailureErr       error
 	tableFailureErrs      map[string]error
@@ -249,29 +250,49 @@ func (fd *Client) setIndexActivationDelay(delay time.Duration) {
 	}
 }
 
-// SetInterpreter assigns a native interpreter
+// SetInterpreter assigns the interpreter that tables use once ActivateNativeInterpreter is
+// called. It accepts any Interpreter. A nil one panics, whether a nil interface or a typed nil
+// pointer (or map, func, slice, channel) of any Interpreter: it would fail later inside Match or
+// Update.
 func (fd *Client) SetInterpreter(i interpreter.Interpreter) {
-	native, ok := i.(*interpreter.Native)
-	if !ok || native == nil {
+	if isNilInterpreter(i) {
 		panic("invalid interpreter type")
 	}
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	fd.nativeInterpreter = native
+	fd.nativeInterpreter = i
 
 	for _, table := range fd.tables {
-		table.NativeInterpreter = native
+		table.NativeInterpreter = i
 	}
 }
 
-// GetNativeInterpreter returns native interpreter
+func isNilInterpreter(i interpreter.Interpreter) bool {
+	if i == nil {
+		return true
+	}
+
+	v := reflect.ValueOf(i)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+// GetNativeInterpreter returns the native interpreter, which AddMatcher and AddUpdater register
+// expressions on. It returns nil after SetInterpreter was given an Interpreter that is not a
+// *interpreter.Native: register on the one you set.
 func (fd *Client) GetNativeInterpreter() *interpreter.Native {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	return fd.nativeInterpreter
+	native, _ := fd.nativeInterpreter.(*interpreter.Native)
+
+	return native
 }
 
 // CreateTable creates a new table
@@ -359,6 +380,7 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 	desc := mapTypesToDynamoTableDescription(table.Description(tableName))
 
+	table.ForgetNativeRegistrations()
 	delete(fd.tables, tableName)
 
 	return &dynamodb.DeleteTableOutput{

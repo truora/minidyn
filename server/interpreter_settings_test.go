@@ -115,3 +115,163 @@ func TestNativeRegistrationRacesOperations(t *testing.T) {
 
 	wg.Wait()
 }
+
+func registerNative(c *Client, table string) {
+	native := c.nativeInterpreter
+	native.AddMatcher(table, interpreter.ExpressionTypeConditional, "always_false", func(_, _ map[string]*types.Item) bool { return false })
+	native.AddMatcher(table, interpreter.ExpressionTypeFilter, "f", func(_, _ map[string]*types.Item) bool { return true })
+	native.AddMatcher(table, interpreter.ExpressionTypeKey, "k", func(_, _ map[string]*types.Item) bool { return true })
+	native.AddUpdater(table, "SET x = :v", func(_, _ map[string]*types.Item) {})
+}
+
+func hasNative(c *Client, table string) bool {
+	native := c.nativeInterpreter
+
+	return native.HasMatcher(table, "always_false", interpreter.ExpressionTypeConditional) ||
+		native.HasMatcher(table, "f", interpreter.ExpressionTypeFilter) ||
+		native.HasMatcher(table, "k", interpreter.ExpressionTypeKey) ||
+		native.HasUpdater(table, "SET x = :v")
+}
+
+// #298: the registrations live as long as the table.
+func TestDeleteTableDropsNativeRegistrations(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+
+	lockTestTable(t, c, "gone")
+	lockTestTable(t, c, "kept")
+	registerNative(c, "gone")
+	registerNative(c, "kept")
+
+	_, err := c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("gone")})
+	require.NoError(t, err)
+
+	require.False(t, hasNative(c, "gone"))
+	require.True(t, hasNative(c, "kept"))
+
+	lockTestTable(t, c, "gone")
+	c.mu.Lock()
+	c.tables["gone"].UseNativeInterpreter = true
+	c.mu.Unlock()
+
+	_, err = c.PutItem(ctx, &PutItemInput{
+		TableName:           aws.String("gone"),
+		Item:                lockTestItem("1"),
+		ConditionExpression: aws.String("always_false"),
+	})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "ConditionalCheckFailed")
+}
+
+func TestFailedDeleteTableKeepsNativeRegistrations(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+
+	lockTestTable(t, c, "main")
+	registerNative(c, "main")
+
+	_, err := c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("nope")})
+	require.Error(t, err)
+	require.True(t, hasNative(c, "main"))
+}
+
+// A DeleteTable that fails on the registered table itself keeps its registrations.
+func TestFailedDeleteOfRegisteredTableKeepsNativeRegistrations(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deletion protection", func(t *testing.T) {
+		c := NewClient()
+
+		lockTestTable(t, c, "main")
+		registerNative(c, "main")
+
+		_, err := c.UpdateTable(ctx, &UpdateTableInput{
+			TableName:                 aws.String("main"),
+			DeletionProtectionEnabled: aws.Bool(true),
+		})
+		require.NoError(t, err)
+
+		_, err = c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("main")})
+		require.Error(t, err)
+		require.True(t, hasNative(c, "main"))
+	})
+
+	t.Run("emulated table failure", func(t *testing.T) {
+		c := NewClient()
+
+		lockTestTable(t, c, "main")
+		registerNative(c, "main")
+		c.setTableFailureCondition("main", "", emulatingErrors[FailureConditionInternalServerError])
+
+		_, err := c.DeleteTable(ctx, &DeleteTableInput{TableName: aws.String("main")})
+		require.Error(t, err)
+		require.True(t, hasNative(c, "main"))
+	})
+}
+
+func TestResetDropsNativeRegistrations(t *testing.T) {
+	c := NewClient()
+
+	lockTestTable(t, c, "a")
+	lockTestTable(t, c, "b")
+	registerNative(c, "a")
+	registerNative(c, "b")
+
+	c.Reset()
+
+	require.False(t, hasNative(c, "a"))
+	require.False(t, hasNative(c, "b"))
+}
+
+func TestClearTableKeepsNativeRegistrations(t *testing.T) {
+	c := NewClient()
+
+	lockTestTable(t, c, "main")
+	registerNative(c, "main")
+
+	require.NoError(t, c.ClearTable("main"))
+	c.ClearAllTables()
+	require.True(t, hasNative(c, "main"))
+}
+
+// fakeInterpreter is an Interpreter that is not *interpreter.Native (#297).
+type fakeInterpreter struct {
+	matches int
+	updates int
+}
+
+func (f *fakeInterpreter) Match(interpreter.MatchInput) (bool, error) {
+	f.matches++
+
+	return false, nil
+}
+
+func (f *fakeInterpreter) Update(interpreter.UpdateInput) error {
+	f.updates++
+
+	return nil
+}
+
+// The server has no SetInterpreter, so the test assigns the table's interpreter directly.
+func TestCustomInterpreterKeepsSyntaxChecks(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+	fake := &fakeInterpreter{}
+
+	lockTestTable(t, c, "main")
+
+	c.mu.Lock()
+	c.tables["main"].NativeInterpreter = fake
+	c.tables["main"].UseNativeInterpreter = true
+	c.mu.Unlock()
+
+	_, err := c.PutItem(ctx, &PutItemInput{
+		TableName:           aws.String("main"),
+		Item:                lockTestItem("1"),
+		ConditionExpression: aws.String("not valid ("),
+	})
+
+	require.ErrorContains(t, err, "ValidationException")
+	require.ErrorContains(t, err, "Invalid ConditionExpression: Syntax error")
+	require.Equal(t, 0, fake.matches, "the syntax check runs before the custom interpreter")
+}

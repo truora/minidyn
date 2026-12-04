@@ -323,13 +323,22 @@ func TestSearchDataNestedKeyPathsAcrossIndexes(t *testing.T) {
 		var got []string
 
 		for len(attrs) > 0 {
+			// name is a reserved word, which DynamoDB rejects as a bare name: it goes as #n.
 			parts := make([]string, len(attrs))
 			for i, a := range attrs {
 				parts[i] = a + ".x = :v"
+				if a == "name" {
+					parts[i] = "#n.x = :v"
+				}
 			}
 
 			input := projectionScan("")
 			input.FilterExpression = strings.Join(parts, " AND ")
+
+			if slices.Contains(attrs, "name") {
+				input.Aliases = map[string]string{"#n": "name"}
+			}
+
 			input.ExpressionAttributeValues = map[string]*types.Item{":v": {S: new("x")}}
 
 			_, err := table.SearchData(input)
@@ -414,7 +423,7 @@ func TestSearchDataRejectsNestedNonKeyInKeyCondition(t *testing.T) {
 			in.KeyConditionExpression, in.ConsistentRead = "g > :k", true
 		}, wantErr: "Consistent reads are not supported on global secondary indexes"},
 		{name: "DuplicateKeyBeforeNested", mod: func(in *QueryInput) {
-			in.KeyConditionExpression = "id = :k AND name > :k AND name < :k AND a.x = :k"
+			in.KeyConditionExpression = "id = :k AND #n > :k AND #n < :k AND a.x = :k"
 		}, wantErr: onePerKey},
 		{name: "BeforeTheKeySchema", mod: func(in *QueryInput) { in.KeyConditionExpression = "id > :k AND a.x = :k" }, wantErr: nestedAttr},
 		{name: "KeySchemaErrorStillReported", mod: func(in *QueryInput) { in.KeyConditionExpression = "id > :k" }, wantErr: schemaErr},

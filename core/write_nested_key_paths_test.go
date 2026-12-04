@@ -146,7 +146,7 @@ func TestUpdateRejectsNestedKeyPaths(t *testing.T) { //nolint:gocognit // one ta
 		{name: "TargetGThenOperandL", update: "SET g.x = :v, zz = l.y", wantErr: nestedKeyErr + "IndexKey: l"},
 		{name: "OperandTableKey", update: "SET zz = if_not_exists(id.x, :v)", wantErr: nestedKeyErr + "Key: id"},
 		{name: "TableKeyTargetMap", update: "SET id.x = :v", wantErr: fmt.Sprintf(tableKeyUpdateErr, "id")},
-		{name: "TableKeyTargetRemoveList", update: "REMOVE name[0]", wantErr: fmt.Sprintf(tableKeyUpdateErr, "name")},
+		{name: "TableKeyTargetRemoveList", update: "REMOVE #n[0]", aliases: map[string]string{"#n": "name"}, wantErr: fmt.Sprintf(tableKeyUpdateErr, "name")},
 		{name: "TableKeyTargetBeforeIndexOperand", update: "SET id.x = :v, zz = g.x", wantErr: fmt.Sprintf(tableKeyUpdateErr, "id")},
 		{name: "TableKeyTargetBeforeIndexTarget", update: "SET g.x = :v, id = :v", wantErr: fmt.Sprintf(tableKeyUpdateErr, "id")},
 		{name: "ConditionBeforeUpdateKeyTarget", update: "SET id.x = :v", cond: "attribute_exists(g.x)", wantErr: nestedKeyErr + "IndexKey: g"},
@@ -200,7 +200,7 @@ func TestUpdateRejectsNestedKeyPaths(t *testing.T) { //nolint:gocognit // one ta
 func TestUpdateTableKeyTargetCancelsAsValidationError(t *testing.T) {
 	table := createProjectionTable(t, false)
 
-	for _, update := range []string{"SET id = :v", "SET id.x = :v", "REMOVE name[0]"} {
+	for _, update := range []string{"SET id = :v", "SET id.x = :v", "REMOVE #n[0]"} {
 		require.Equal(t, CancellationReasonCodeValidationError, CancellationCodeOf(errFor(table, update, nkwValues(":v"))), update)
 	}
 
@@ -211,6 +211,7 @@ func TestUpdateTableKeyTargetCancelsAsValidationError(t *testing.T) {
 func errFor(table *Table, update string, values map[string]*types.Item) error {
 	_, err := table.Update(&types.UpdateItemInput{
 		TableName: &table.Name, Key: nkwItem(), UpdateExpression: update, ExpressionAttributeValues: values,
+		ExpressionAttributeNames: map[string]string{"#n": "name"},
 	})
 
 	return err

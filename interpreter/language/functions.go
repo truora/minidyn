@@ -13,6 +13,9 @@ type Function struct {
 	Value     func(...Object) Object
 	Arity     int // the exact number of operands DynamoDB accepts
 	ForUpdate bool
+	// Condition is set for the functions whose result is a condition (a BOOL): attribute_exists
+	// and its kin. size is a number, and the update functions return a value.
+	Condition bool
 }
 
 // Inspect returns the readable value of the object
@@ -32,29 +35,34 @@ func (fn *Function) ToDynamoDB() types.Item {
 
 var functions = map[string]*Function{
 	"attribute_exists": {
-		Name:  "attribute_exists",
-		Arity: 1,
-		Value: attributeExists,
+		Name:      "attribute_exists",
+		Condition: true,
+		Arity:     1,
+		Value:     attributeExists,
 	},
 	"attribute_not_exists": {
-		Name:  "attribute_not_exists",
-		Arity: 1,
-		Value: attributeNotExists,
+		Name:      "attribute_not_exists",
+		Condition: true,
+		Arity:     1,
+		Value:     attributeNotExists,
 	},
 	"attribute_type": {
-		Name:  "attribute_type",
-		Arity: 2,
-		Value: attributeType,
+		Name:      "attribute_type",
+		Condition: true,
+		Arity:     2,
+		Value:     attributeType,
 	},
 	"begins_with": {
-		Name:  "begins_with",
-		Arity: 2,
-		Value: beginsWith,
+		Name:      "begins_with",
+		Condition: true,
+		Arity:     2,
+		Value:     beginsWith,
 	},
 	"contains": {
-		Name:  "contains",
-		Arity: 2,
-		Value: contains,
+		Name:      "contains",
+		Condition: true,
+		Arity:     2,
+		Value:     contains,
 	},
 	"size": {
 		Name:  "size",

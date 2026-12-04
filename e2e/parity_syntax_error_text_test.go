@@ -111,15 +111,14 @@ var acceptedKeyConditions = []string{
 }
 
 // semanticConditions parse, and DynamoDB rejects them for a function or a name, with its own text
-// and the label of the expression. minidyn finds them when it evaluates the expression against an
-// item, so the table holds one.
+// and the label of the expression. The table holds an item here; TestE2E_StaticExpressionChecks
+// sends them to an empty one too (#338).
 var semanticConditions = []string{
 	"foo(a)", "a = foo(b)", "foo(a) AND n = :v", "size(a)", "a = :v AND size(n) = :v", "a = if_not_exists(b, :v)",
 	"list_append(a, :v)", "name = :v", "NAME = :v", "n = :v AND status = :v",
 }
 
-// semanticUpdates are the same for an update expression. A reserved word below the first step of a
-// path (a.name) is not checked by minidyn yet.
+// semanticUpdates are the same for an update expression.
 var semanticUpdates = []string{
 	"SET a = foo(:v)", "SET a = size(a)", "SET a = attribute_exists(b)", "SET a = contains(b, :v)", "SET name = :v",
 	"REMOVE status", "SET a = if_not_exists(name, :v)", "ADD name :v",

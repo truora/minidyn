@@ -36,7 +36,7 @@ func createKeyConditionTable(t *testing.T) *Table {
 }
 
 func TestSearchData_keyConditionSchema(t *testing.T) {
-	aliases := map[string]string{"#s": "status", "#n": "name", "#i": "id"}
+	aliases := map[string]string{"#s": "status", "#n": "name", "#i": "id", "#t": "type", "#r": "rank"}
 	values := map[string]*types.Item{
 		":a": {S: new("a")},
 		":b": {S: new("b")},
@@ -50,40 +50,40 @@ func TestSearchData_keyConditionSchema(t *testing.T) {
 		wantErr string // DynamoDB Local's message; empty means the query is valid
 	}{
 		{name: "hash only", expr: "id = :a"},
-		{name: "hash and range", expr: "id = :a AND name = :b"},
-		{name: "range first", expr: "name > :b AND id = :a"},
+		{name: "hash and range", expr: "id = :a AND #n = :b"},
+		{name: "range first", expr: "#n > :b AND id = :a"},
 		{name: "aliases", expr: "#i = :a AND #n BETWEEN :b AND :c"},
-		{name: "begins_with", expr: "id = :a AND begins_with(name, :b)"},
-		{name: "parenthesized", expr: "(id = :a) AND (name <= :b)"},
-		{name: "swapped operands", expr: ":a = id AND :b < name"},
-		{name: "gsi", index: "by-type", expr: "type = :a AND rank >= :b"},
+		{name: "begins_with", expr: "id = :a AND begins_with(#n, :b)"},
+		{name: "parenthesized", expr: "(id = :a) AND (#n <= :b)"},
+		{name: "swapped operands", expr: ":a = id AND :b < #n"},
+		{name: "gsi", index: "by-type", expr: "#t = :a AND #r >= :b"},
 
-		{name: "range only", expr: "name = :b", wantErr: "Query condition missed key schema element"},
+		{name: "range only", expr: "#n = :b", wantErr: "Query condition missed key schema element"},
 		{name: "non key attribute", expr: "id = :a AND #s = :b", wantErr: "Query condition missed key schema element"},
 		{name: "non key attribute only", expr: "#s = :b", wantErr: "Query condition missed key schema element"},
 		{name: "non key function", expr: "id = :a AND begins_with(#s, :b)", wantErr: "Query condition missed key schema element"},
 		{name: "table key on gsi", index: "by-type", expr: "id = :a", wantErr: "Query condition missed key schema element"},
-		{name: "table key as gsi range", index: "by-type", expr: "type = :a AND name = :b", wantErr: "Query condition missed key schema element"},
-		{name: "gsi key on table", expr: "type = :a", wantErr: "Query condition missed key schema element"},
-		{name: "gsi range only", index: "by-type", expr: "rank = :a", wantErr: "Query condition missed key schema element"},
+		{name: "table key as gsi range", index: "by-type", expr: "#t = :a AND #n = :b", wantErr: "Query condition missed key schema element"},
+		{name: "gsi key on table", expr: "#t = :a", wantErr: "Query condition missed key schema element"},
+		{name: "gsi range only", index: "by-type", expr: "#r = :a", wantErr: "Query condition missed key schema element"},
 
 		{name: "hash greater than", expr: "id > :a", wantErr: "Query key condition not supported"},
 		{name: "hash between", expr: "id BETWEEN :a AND :b", wantErr: "Query key condition not supported"},
 		{name: "hash begins_with", expr: "begins_with(id, :a)", wantErr: "Query key condition not supported"},
-		{name: "hash not equal with range", expr: "id < :a AND name = :b", wantErr: "Query key condition not supported"},
+		{name: "hash not equal with range", expr: "id < :a AND #n = :b", wantErr: "Query key condition not supported"},
 
-		{name: "range twice", expr: "id = :a AND name > :b AND name < :c", wantErr: "KeyConditionExpressions must only contain one condition per key"},
+		{name: "range twice", expr: "id = :a AND #n > :b AND #n < :c", wantErr: "KeyConditionExpressions must only contain one condition per key"},
 		{name: "hash twice", expr: "id = :a AND id = :b", wantErr: "KeyConditionExpressions must only contain one condition per key"},
 		{name: "non key twice", expr: "#s = :a AND #s = :b", wantErr: "KeyConditionExpressions must only contain one condition per key"},
-		{name: "gsi range twice", index: "by-type", expr: "type = :a AND rank = :b AND rank = :c", wantErr: "KeyConditionExpressions must only contain one condition per key"},
+		{name: "gsi range twice", index: "by-type", expr: "#t = :a AND #r = :b AND #r = :c", wantErr: "KeyConditionExpressions must only contain one condition per key"},
 
-		{name: "three keys", expr: "id = :a AND name = :b AND #s = :c", wantErr: "Conditions can be of length 1 or 2 only"},
+		{name: "three keys", expr: "id = :a AND #n = :b AND #s = :c", wantErr: "Conditions can be of length 1 or 2 only"},
 
-		{name: "or", expr: "id = :a OR name = :b", wantErr: "Invalid operator used in KeyConditionExpression: OR"},
+		{name: "or", expr: "id = :a OR #n = :b", wantErr: "Invalid operator used in KeyConditionExpression: OR"},
 		{name: "not", expr: "id = :a AND NOT #s = :b", wantErr: "Invalid operator used in KeyConditionExpression: NOT"},
-		{name: "not equal", expr: "id = :a AND name <> :b", wantErr: "Invalid operator used in KeyConditionExpression: <>"},
-		{name: "contains", expr: "id = :a AND contains(name, :b)", wantErr: "Invalid operator used in KeyConditionExpression: contains"},
-		{name: "in", expr: "id = :a AND name IN (:b, :c)", wantErr: "Invalid operator used in KeyConditionExpression: IN"},
+		{name: "not equal", expr: "id = :a AND #n <> :b", wantErr: "Invalid operator used in KeyConditionExpression: <>"},
+		{name: "contains", expr: "id = :a AND contains(#n, :b)", wantErr: "Invalid operator used in KeyConditionExpression: contains"},
+		{name: "in", expr: "id = :a AND #n IN (:b, :c)", wantErr: "Invalid operator used in KeyConditionExpression: IN"},
 	}
 
 	for _, tc := range cases {

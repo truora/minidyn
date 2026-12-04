@@ -24,7 +24,7 @@ const (
 func TestAttributeNameLimitsOfItems(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	put := func(extra map[string]*AttributeValue) error {
 		_, err := client.PutItem(ctx, &PutItemInput{TableName: table, Item: keySizeItem(extra)})
 
@@ -49,7 +49,7 @@ func TestAttributeNameLimitsOfItems(t *testing.T) {
 
 	// a batch and a transaction read the names like a put
 	_, err := client.BatchWriteItem(ctx, &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{
-		"ks": {{PutRequest: &PutRequest{Item: keySizeItem(map[string]*AttributeValue{"": value})}}},
+		"keysz": {{PutRequest: &PutRequest{Item: keySizeItem(map[string]*AttributeValue{"": value})}}},
 	}})
 	requireErrorMessagePrefix(t, err, "ValidationException", emptyNameText)
 
@@ -78,7 +78,7 @@ func TestAttributeNameLimitsOfItems(t *testing.T) {
 func TestExpressionAttributeNamesLimits(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
 	long, empty := map[string]string{"#n": strings.Repeat("a", 65536)}, map[string]string{"#n": ""}
 	edge := map[string]string{"#n": strings.Repeat("a", 65535)}
@@ -125,7 +125,7 @@ func TestExpressionAttributeNamesLimits(t *testing.T) {
 		},
 		"BatchGetItem": func(names map[string]string) error {
 			_, err := client.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{
-				"ks": {Keys: []map[string]*AttributeValue{key}, ProjectionExpression: aws.String("#n"), ExpressionAttributeNames: names},
+				"keysz": {Keys: []map[string]*AttributeValue{key}, ProjectionExpression: aws.String("#n"), ExpressionAttributeNames: names},
 			}})
 
 			return err
@@ -245,7 +245,7 @@ func TestTableAttributeNameLimits(t *testing.T) {
 	client := keySizeClient(t)
 	update := func(def string, projected ...string) error {
 		_, err := client.UpdateTable(ctx, &UpdateTableInput{
-			TableName:            aws.String("ks"),
+			TableName:            aws.String("keysz"),
 			AttributeDefinitions: []ddbtypes.AttributeDefinition{{AttributeName: aws.String(def), AttributeType: str}},
 			GlobalSecondaryIndexUpdates: []ddbtypes.GlobalSecondaryIndexUpdate{{Create: &ddbtypes.CreateGlobalSecondaryIndexAction{
 				IndexName: aws.String("g2x"), KeySchema: []ddbtypes.KeySchemaElement{{AttributeName: aws.String(def), KeyType: hash}},
@@ -276,7 +276,7 @@ func TestUpdateItemKeyEmptyAttributeName(t *testing.T) {
 		"alone":               {"": s("x")},
 	} {
 		_, err := client.UpdateItem(ctx, &UpdateItemInput{
-			TableName: aws.String("ks"), Key: key, UpdateExpression: aws.String("SET a = :v"),
+			TableName: aws.String("keysz"), Key: key, UpdateExpression: aws.String("SET a = :v"),
 			ExpressionAttributeValues: map[string]*AttributeValue{":v": s("x")},
 		})
 		requireErrorMessagePrefix(t, err, "ValidationException", emptyNameText)
@@ -315,16 +315,16 @@ func TestBatchGetItemKeyEmptyAttributeName(t *testing.T) {
 		keys  []map[string]*AttributeValue
 		want  string
 	}{
-		{"top-level", "ks", []map[string]*AttributeValue{empty}, emptyNameText},
-		{"nested", "ks", []map[string]*AttributeValue{nested}, emptyNameText},
-		{"twice", "ks", []map[string]*AttributeValue{empty, empty}, emptyNameText},
+		{"top-level", "keysz", []map[string]*AttributeValue{empty}, emptyNameText},
+		{"nested", "keysz", []map[string]*AttributeValue{nested}, emptyNameText},
+		{"twice", "keysz", []map[string]*AttributeValue{empty, empty}, emptyNameText},
 		{"unknown table", "nope", []map[string]*AttributeValue{empty}, emptyNameText},
-		{"before a bad number", "ks", []map[string]*AttributeValue{key(map[string]*AttributeValue{"": s("x"), "n": {N: aws.String("abc")}})}, emptyNameText},
-		{"101 keys", "ks", many(101), "Too many items requested for the BatchGetItem call"},
-		{"101 keys, the first empty", "ks", append([]map[string]*AttributeValue{empty}, many(100)...), emptyNameText},
-		{"101 keys, the last empty", "ks", append(many(100), empty), emptyNameText},
+		{"before a bad number", "keysz", []map[string]*AttributeValue{key(map[string]*AttributeValue{"": s("x"), "n": {N: aws.String("abc")}})}, emptyNameText},
+		{"101 keys", "keysz", many(101), "Too many items requested for the BatchGetItem call"},
+		{"101 keys, the first empty", "keysz", append([]map[string]*AttributeValue{empty}, many(100)...), emptyNameText},
+		{"101 keys, the last empty", "keysz", append(many(100), empty), emptyNameText},
 		{"unknown table, 101 keys, one empty", "nope", append(many(100), empty), emptyNameText},
-		{"a duplicate before it", "ks", []map[string]*AttributeValue{many(1)[0], many(1)[0], empty}, "Provided list of item keys contains duplicates"},
+		{"a duplicate before it", "keysz", []map[string]*AttributeValue{many(1)[0], many(1)[0], empty}, "Provided list of item keys contains duplicates"},
 	}
 
 	for _, tt := range tests {

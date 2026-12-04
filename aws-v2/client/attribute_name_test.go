@@ -25,7 +25,7 @@ const (
 func TestAttributeNameLimitsOfItems(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	put := func(extra map[string]ddbtypes.AttributeValue) error {
 		_, err := client.PutItem(ctx, &dynamodb.PutItemInput{TableName: table, Item: keySizeItem(extra)})
 
@@ -50,7 +50,7 @@ func TestAttributeNameLimitsOfItems(t *testing.T) {
 
 	// a batch and a transaction read the names like a put
 	_, err := client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]ddbtypes.WriteRequest{
-		"ks": {{PutRequest: &ddbtypes.PutRequest{Item: keySizeItem(map[string]ddbtypes.AttributeValue{"": value})}}},
+		"keysz": {{PutRequest: &ddbtypes.PutRequest{Item: keySizeItem(map[string]ddbtypes.AttributeValue{"": value})}}},
 	}})
 	requireErrorMessagePrefix(t, err, "ValidationException", emptyNameText)
 
@@ -79,7 +79,7 @@ func TestAttributeNameLimitsOfItems(t *testing.T) {
 func TestExpressionAttributeNamesLimits(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "p"}, "sk": &ddbtypes.AttributeValueMemberS{Value: "s"}}
 	long, empty := map[string]string{"#n": strings.Repeat("a", 65536)}, map[string]string{"#n": ""}
 	edge := map[string]string{"#n": strings.Repeat("a", 65535)}
@@ -126,7 +126,7 @@ func TestExpressionAttributeNamesLimits(t *testing.T) {
 		},
 		"BatchGetItem": func(names map[string]string) error {
 			_, err := client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]ddbtypes.KeysAndAttributes{
-				"ks": {Keys: []map[string]ddbtypes.AttributeValue{key}, ProjectionExpression: aws.String("#n"), ExpressionAttributeNames: names},
+				"keysz": {Keys: []map[string]ddbtypes.AttributeValue{key}, ProjectionExpression: aws.String("#n"), ExpressionAttributeNames: names},
 			}})
 
 			return err
@@ -246,7 +246,7 @@ func TestTableAttributeNameLimits(t *testing.T) {
 	client := keySizeClient(t)
 	update := func(def string, projected ...string) error {
 		_, err := client.UpdateTable(ctx, &dynamodb.UpdateTableInput{
-			TableName:            aws.String("ks"),
+			TableName:            aws.String("keysz"),
 			AttributeDefinitions: []ddbtypes.AttributeDefinition{{AttributeName: aws.String(def), AttributeType: str}},
 			GlobalSecondaryIndexUpdates: []ddbtypes.GlobalSecondaryIndexUpdate{{Create: &ddbtypes.CreateGlobalSecondaryIndexAction{
 				IndexName: aws.String("g2x"), KeySchema: []ddbtypes.KeySchemaElement{{AttributeName: aws.String(def), KeyType: hash}},
@@ -277,7 +277,7 @@ func TestUpdateItemKeyEmptyAttributeName(t *testing.T) {
 		"alone":               {"": s("x")},
 	} {
 		_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-			TableName: aws.String("ks"), Key: key, UpdateExpression: aws.String("SET a = :v"),
+			TableName: aws.String("keysz"), Key: key, UpdateExpression: aws.String("SET a = :v"),
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": s("x")},
 		})
 		requireErrorMessagePrefix(t, err, "ValidationException", emptyNameText)
@@ -316,16 +316,16 @@ func TestBatchGetItemKeyEmptyAttributeName(t *testing.T) {
 		keys  []map[string]ddbtypes.AttributeValue
 		want  string
 	}{
-		{"top-level", "ks", []map[string]ddbtypes.AttributeValue{empty}, emptyNameText},
-		{"nested", "ks", []map[string]ddbtypes.AttributeValue{nested}, emptyNameText},
-		{"twice", "ks", []map[string]ddbtypes.AttributeValue{empty, empty}, emptyNameText},
+		{"top-level", "keysz", []map[string]ddbtypes.AttributeValue{empty}, emptyNameText},
+		{"nested", "keysz", []map[string]ddbtypes.AttributeValue{nested}, emptyNameText},
+		{"twice", "keysz", []map[string]ddbtypes.AttributeValue{empty, empty}, emptyNameText},
 		{"unknown table", "nope", []map[string]ddbtypes.AttributeValue{empty}, emptyNameText},
-		{"before a bad number", "ks", []map[string]ddbtypes.AttributeValue{key(map[string]ddbtypes.AttributeValue{"": s("x"), "n": &ddbtypes.AttributeValueMemberN{Value: "abc"}})}, emptyNameText},
-		{"101 keys", "ks", many(101), "Too many items requested for the BatchGetItem call"},
-		{"101 keys, the first empty", "ks", append([]map[string]ddbtypes.AttributeValue{empty}, many(100)...), emptyNameText},
-		{"101 keys, the last empty", "ks", append(many(100), empty), emptyNameText},
+		{"before a bad number", "keysz", []map[string]ddbtypes.AttributeValue{key(map[string]ddbtypes.AttributeValue{"": s("x"), "n": &ddbtypes.AttributeValueMemberN{Value: "abc"}})}, emptyNameText},
+		{"101 keys", "keysz", many(101), "Too many items requested for the BatchGetItem call"},
+		{"101 keys, the first empty", "keysz", append([]map[string]ddbtypes.AttributeValue{empty}, many(100)...), emptyNameText},
+		{"101 keys, the last empty", "keysz", append(many(100), empty), emptyNameText},
 		{"unknown table, 101 keys, one empty", "nope", append(many(100), empty), emptyNameText},
-		{"a duplicate before it", "ks", []map[string]ddbtypes.AttributeValue{many(1)[0], many(1)[0], empty}, "Provided list of item keys contains duplicates"},
+		{"a duplicate before it", "keysz", []map[string]ddbtypes.AttributeValue{many(1)[0], many(1)[0], empty}, "Provided list of item keys contains duplicates"},
 	}
 
 	for _, tt := range tests {

@@ -129,7 +129,7 @@ func (t *Table) ValidateUpdateLimits(input *types.UpdateItemInput) error {
 	}
 
 	// The text of a native updater is not DynamoDB syntax.
-	if t.UseNativeInterpreter && t.NativeInterpreter.HasUpdater(t.Name, input.UpdateExpression) {
+	if t.UseNativeInterpreter && t.nativeHasUpdater(input.UpdateExpression) {
 		return nil
 	}
 

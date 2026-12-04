@@ -14,7 +14,7 @@ import (
 func TestUpdateOperandsSizeLimit(t *testing.T) {
 	ctx := context.Background()
 	client := keySizeClient(t)
-	table := aws.String("ks")
+	table := aws.String("keysz")
 	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
 	failing := aws.String("attribute_exists(zzz)")
 
@@ -89,7 +89,7 @@ func TestUpdateOperandsSizeLimit(t *testing.T) {
 		}}
 
 		// the item's own condition cancels the transaction
-		requireCancelled(t, tx(updateItem(409599)), "ConditionalCheckFailed", "The conditional request failed.")
+		requireCancelled(t, tx(updateItem(409599)), "ConditionalCheckFailed", "The conditional request failed")
 
 		// over the limit by itself it fails the whole request: ahead of a failing condition, a failing check before it
 		requireErrorMessagePrefix(t, tx(updateItem(409600)), "ValidationException", updateItemSizeText)

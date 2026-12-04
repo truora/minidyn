@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/types"
 )
 
 func assertPrimaryKeyUpdateError(t *testing.T, err error, wantSubstr string) {
@@ -184,6 +185,14 @@ func TestUpdateTargetPaths(t *testing.T) {
 	})
 }
 
+func TestUpdateStoredTargetPaths(t *testing.T) {
+	key := func(k string) PathElement { return PathElement{Kind: PathKindMapKey, Key: k} }
+
+	stmt := parseUpdateForTest(t, "SET a = :v, b = :v REMOVE c ADD d :v DELETE e :v")
+	require.Equal(t, [][]PathElement{{key("a")}, {key("b")}, {key("d")}}, UpdateStoredTargetPaths(stmt, nil))
+	require.Empty(t, UpdateStoredTargetPaths(parseUpdateForTest(t, "REMOVE c DELETE e :v"), nil))
+}
+
 func TestUpdateNestedRootAttributes(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -213,4 +222,63 @@ func TestUpdateNestedRootAttributes(t *testing.T) {
 		require.Empty(t, UpdateNestedRootAttributes(nil, nil))
 		require.Empty(t, UpdateNestedRootAttributes(parseUpdateForTest(t, ""), nil))
 	})
+}
+
+// UpdateOperandBytes adds up, for the SET and ADD actions, the bytes of the names of the targets and
+// the size of the value placeholders of the operands (#343).
+func TestUpdateOperandBytes(t *testing.T) {
+	size := func(it *types.Item) int {
+		if it == nil || it.S == nil {
+			return 0
+		}
+
+		return len(*it.S)
+	}
+	value := func(n int) *types.Item { return &types.Item{S: new(strings.Repeat("v", n))} }
+	values := map[string]*types.Item{":v": value(10), ":w": value(100)}
+	aliases := map[string]string{"#long": "abcdef"}
+
+	tests := []struct {
+		name string
+		expr string
+		want int64
+	}{
+		{"a name and a value", "SET a = :v", 1 + 10},
+		{"an alias counts its value", "SET #long = :v", 6 + 10},
+		{"every name of a path, no list index", "SET a.b[3].c = :v", 3 + 10},
+		{"a placeholder counts each time", "SET a = :v, b = :v", 2 + 20},
+		{"ADD", "ADD a :w", 1 + 100},
+		{"a function counts its values and no path", "SET a = if_not_exists(b, :v)", 1 + 10},
+		{"list_append", "SET a = list_append(:v, :w)", 1 + 110},
+		{"an arithmetic operand", "SET a = b + :v", 1 + 10},
+		{"a path operand with an index counts nothing", "SET a = x[1]", 1},
+		{"REMOVE counts nothing", "REMOVE abcdef", 0},
+		{"DELETE counts nothing", "DELETE a :w", 0},
+		{"the clauses add up", "SET a = :v REMOVE zz ADD b :w DELETE c :w", 1 + 10 + 1 + 100},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt := parseUpdateForTest(t, tt.expr)
+			require.NotNil(t, stmt)
+			require.Equal(t, tt.want, UpdateOperandBytes(stmt, aliases, values, size))
+		})
+	}
+
+	require.Zero(t, UpdateOperandBytes(nil, nil, nil, size))
+	require.Zero(t, UpdateOperandBytes(&UpdateStatement{}, nil, nil, size))
+}
+
+// The total is an int64: 4096 references to a 1 MiB value add up to 4 GiB, which a 32-bit int
+// wraps to zero, so the update would pass the size limit.
+func TestUpdateOperandBytesDoesNotOverflow(t *testing.T) {
+	const mib = 1 << 20
+
+	size := func(*types.Item) int { return mib }
+	expr := "SET a = list_append(" + strings.Repeat(":v, ", 4095) + ":v)"
+	stmt := parseUpdateForTest(t, expr)
+	require.NotNil(t, stmt)
+
+	total := UpdateOperandBytes(stmt, nil, map[string]*types.Item{":v": {}}, size)
+	require.Equal(t, int64(4096*mib+1), total)
 }

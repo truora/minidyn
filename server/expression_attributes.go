@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aws/smithy-go"
+	"github.com/truora/minidyn/core"
 	"github.com/truora/minidyn/interpreter"
 )
 
@@ -49,6 +50,9 @@ func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []s
 	// An undeclared name or an undefined value is reported by the core, ahead of an unused one,
 	// as DynamoDB does (#296).
 	undeclared := hasUndeclaredName(genericExpression, flattenNames) || hasUndefinedValue(genericExpression, exprValueKeys)
+
+	// An empty or too long name is reported by the core, ahead of an unused one (#344).
+	undeclared = undeclared || core.ValidateExpressionNames(exprNames) != nil
 
 	if len(missingNames) > 0 && !invalidListIndex && !undeclared {
 		sort.Strings(missingNames)

@@ -18,7 +18,7 @@ func TestSetAttributeDefinitionRejectsMalformedEntries(t *testing.T) {
 	}{
 		{"NilEntry", []*types.AttributeDefinition{nil}, types.WithDetail(msgNoKeyAttribute, "table", "described")},
 		{"Empty", []*types.AttributeDefinition{{}}, types.WithDetail(msgNoKeyAttribute, "table", "described")},
-		{"EmptyName", []*types.AttributeDefinition{{AttributeName: new(""), AttributeType: new("S")}}, types.WithDetail(msgEmptyAttributeName, "table", "described")},
+		{"EmptyName", []*types.AttributeDefinition{{AttributeName: new(""), AttributeType: new("S")}}, types.WithDetail(msgKeyAttributeNameSize, "table", "described")},
 		{"NoName", []*types.AttributeDefinition{{AttributeType: new("S")}}, types.WithDetail(msgNoKeyAttribute, "table", "described")},
 		{"NoType", []*types.AttributeDefinition{{AttributeName: new("id")}}, types.WithDetail(msgNoAttributeType, "attribute", "id", "table", "described")},
 		{"EmptyType", []*types.AttributeDefinition{{AttributeName: new("id"), AttributeType: new("")}}, types.WithDetail(msgNoAttributeType, "attribute", "id", "table", "described")},

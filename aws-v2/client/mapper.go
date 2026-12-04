@@ -146,8 +146,9 @@ func mapDynamoToTypesStringMap(input map[string]string) map[string]*string {
 
 	output := map[string]*string{}
 
+	// An empty value is kept: a name of 0 bytes is invalid (#344), not absent.
 	for key, value := range input {
-		output[key] = toString(value)
+		output[key] = aws.String(value)
 	}
 
 	return output

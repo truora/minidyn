@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	docsize "github.com/truora/minidyn/calculate-size"
+	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
 
@@ -36,7 +37,7 @@ func validateItemSize(item map[string]*types.Item) error {
 		return validationError(itemSizeText, "size", strconv.Itoa(size), "limit", strconv.Itoa(itemSizeLimit))
 	}
 
-	return nil
+	return validateItemNameLengths(item)
 }
 
 // validateUpdatedItemSize rejects the item an update has produced when it is over the size limit.
@@ -94,4 +95,43 @@ func placeholderValueSize(v *types.Item) int {
 	default:
 		return 0
 	}
+}
+
+// validateUpdateOperandsSize rejects an update whose SET and ADD actions are over the size limit by
+// themselves (#343): DynamoDB Local adds up the bytes of their target names and the size of their
+// values, before it looks at the item, and says "Item size to update has exceeded the maximum
+// allowed size" whatever the item, the condition or the unused names and values. It is an error of
+// the whole request, in a TransactWriteItems too. A value is counted each time an action uses it,
+// the operand of a function (if_not_exists, list_append) or of + and - included; a path operand, REMOVE
+// and DELETE count nothing. An update that does not parse, or names an undeclared placeholder, is
+// reported for that error, so it is not sized.
+func validateUpdateOperandsSize(update string, names map[string]string, values map[string]*types.Item) error {
+	size, ok := interpreter.UpdateOperandBytes(update, names, values, docsize.ValueSize)
+	if !ok || size <= itemSizeLimit {
+		return nil
+	}
+
+	return validationError(updateItemSizeText, "size", strconv.FormatInt(size, 10), "limit", strconv.Itoa(itemSizeLimit), "scope", "update operands")
+}
+
+// ValidateUpdateLimits runs the checks of an UpdateItem that DynamoDB makes after ReturnValues and
+// the key and before ReturnValuesOnConditionCheckFailure, the unused names and values and the
+// condition: the numbers, sets and sizes of the values, the entries of ExpressionAttributeNames
+// (#344), and the size of the operands of the SET and ADD actions (#343). The front ends call it
+// ahead of the checks they make themselves; Update runs it again.
+func (t *Table) ValidateUpdateLimits(input *types.UpdateItemInput) error {
+	if err := validateExpressionValues(input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
+		return err
+	}
+
+	if err := ValidateExpressionNames(input.ExpressionAttributeNames); err != nil {
+		return err
+	}
+
+	// The text of a native updater is not DynamoDB syntax.
+	if t.UseNativeInterpreter && t.nativeHasUpdater(input.UpdateExpression) {
+		return nil
+	}
+
+	return validateUpdateOperandsSize(input.UpdateExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues)
 }

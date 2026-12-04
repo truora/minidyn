@@ -570,15 +570,35 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 		return nil, err
 	}
 
-	// DynamoDB reports ReturnValues, then the Key, ahead of the rest of the request. An unknown
-	// table is reported where it always was, after the expressions.
+	// DynamoDB reports ReturnValues, then the Key, then the limits of the values, the names and the
+	// SET and ADD operands, ahead of the rest of the request (#343, #344). An unknown table is
+	// reported where it always was, after the expressions.
+	updateKeyMap := mapAttributeValueMapToTypes(input.Key)
+	updateValues := mapAttributeValueMapToTypes(input.ExpressionAttributeValues)
+
+	updateInput := &types.UpdateItemInput{
+		TableName:                           input.TableName,
+		ConditionExpression:                 input.ConditionExpression,
+		ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
+		ExpressionAttributeNames:            input.ExpressionAttributeNames,
+		ExpressionAttributeValues:           updateValues,
+		Key:                                 updateKeyMap,
+		UpdateExpression:                    aws.ToString(input.UpdateExpression),
+		ReturnValues:                        toStringPtr(string(input.ReturnValues)),
+		ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
+	}
+
 	if table, tableErr := c.getTable(aws.ToString(input.TableName)); tableErr == nil {
 		if err := core.ValidateUpdateItemReturnValues(toStringPtr(string(input.ReturnValues))); err != nil {
 			return nil, mapKnownError(err)
 		}
 
-		if err := table.ValidatePrimaryKeyMap(mapAttributeValueMapToTypes(input.Key)); err != nil {
-			return nil, mapKnownError(types.NewError("ValidationException", err.Error(), nil))
+		if err := table.ValidatePrimaryKeyMap(updateKeyMap); err != nil {
+			return nil, mapKnownError(err)
+		}
+
+		if err := table.ValidateUpdateLimits(updateInput); err != nil {
+			return nil, mapKnownError(err)
 		}
 	}
 
@@ -600,24 +620,12 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 		return nil, err
 	}
 
-	updateKeyMap := mapAttributeValueMapToTypes(input.Key)
-
 	var before map[string]*types.Item
 	if mode != capacity.ModeNone {
 		before = table.StoredItem(updateKeyMap)
 	}
 
-	item, err := table.Update(&types.UpdateItemInput{
-		TableName:                           input.TableName,
-		ConditionExpression:                 input.ConditionExpression,
-		ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
-		ExpressionAttributeNames:            input.ExpressionAttributeNames,
-		ExpressionAttributeValues:           mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
-		Key:                                 updateKeyMap,
-		UpdateExpression:                    aws.ToString(input.UpdateExpression),
-		ReturnValues:                        toStringPtr(string(input.ReturnValues)),
-		ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
-	})
+	item, err := table.Update(updateInput)
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -1382,14 +1390,17 @@ func transactWriteValues(items []TransactWriteItem) []core.WriteValues {
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Put.Item)
-			op.Put = true
+			op.Put, op.Names = true, item.Put.ExpressionAttributeNames
 		case item.Update != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Update.Key)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
+			op.Update, op.UpdateExpression, op.Names = true, aws.ToString(item.Update.UpdateExpression), item.Update.ExpressionAttributeNames
 		case item.Delete != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Delete.Key)
+			op.Names = item.Delete.ExpressionAttributeNames
 		case item.ConditionCheck != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.ConditionCheck.Key)
+			op.Names = item.ConditionCheck.ExpressionAttributeNames
 		}
 
 		ops = append(ops, op)
@@ -1500,6 +1511,11 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr
 
 		table, err := c.getTable(tableName)
 		if err != nil {
+			return nil, mapKnownError(err)
+		}
+
+		// The entries of ExpressionAttributeNames come before the key (#344).
+		if err = core.ValidateExpressionNames(get.ExpressionAttributeNames); err != nil {
 			return nil, mapKnownError(err)
 		}
 

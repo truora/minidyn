@@ -24,30 +24,30 @@ const (
 	msgTooManyHashKeys   = "Too many hash keys specified.  All Dynamo DB tables must have exactly one hash key"
 	// msgMultiAttributeKey is minidyn's own text: DynamoDB Local takes up to four attributes in
 	// each part of a global index key, and minidyn does not support that yet (#239).
-	msgMultiAttributeKey  = "Multi-attribute global secondary index keys are not supported yet (#239)"
-	msgKeyOrder           = "Invalid key order. Hash Key must be specified first in key schema, Range Key must be specifed second"
-	msgNoAttributeSchema  = "No Attribute Schema Defined"
-	msgDuplicateGSI       = "Two global secondary indices have the same name"
-	msgDuplicateLSI       = "Two local secondary indices have the same name"
-	msgIndexNameClash     = "Local Secondary Indices AND Global Secondary Indices must have different names"
-	msgLSIOnHashTable     = "Local Secondary indices are not allowed on hash tables, only hash and range tables"
-	msgLSIHashMismatch    = "Local Secondary indices must have the same hash key as the main table"
-	msgLSINoRange         = "Local secondary indices must have a range key"
-	msgLSIRangeUndefined  = "Local Secondary Index range key not specified in Attribute Definitions.Type unknown."
-	msgUndefinedAttribute = "Attribute %s is not defined in AttributeDefinitions"
-	msgTypeRedefined      = "invalid attribute, SchemaElement redefined should be of same type as previously defined"
-	msgEmptyGSIList       = "GSI list is empty/invalid"
-	msgEmptyAttributeName = "Names of key attributes and attributes projected into an index must be between 1 and 255 characters, inclusive"
-	msgNoKeyAttribute     = "Attribute name must be specified."
-	msgDuplicateAttribute = "Cannot have two attributes with the same name"
-	msgUnusedAttributes   = "The number of attributes in key schema must match the number of attributes defined in attribute definitions."
-	msgNoAttributeType    = "Invalid Attribute value. Must contain exactly one of the supported datatypes."
-	msgNullGSIAction      = "Update global secondary index action is null"
-	msgOneUpdatePerName   = "Only one global secondary index update per index is allowed simultaneously."
-	msgIndexExists        = "Attempting to create an index which already exists"
-	msgNoSuchIndex        = "The table does not have the specified index: "
-	msgGSIConsistentRead  = "Consistent reads are not supported on global secondary indexes"
-	msgIndexLimit         = "Subscriber limit exceeded: Only 1 online index can be created or deleted simultaneously per table"
+	msgMultiAttributeKey    = "Multi-attribute global secondary index keys are not supported yet (#239)"
+	msgKeyOrder             = "Invalid key order. Hash Key must be specified first in key schema, Range Key must be specifed second"
+	msgNoAttributeSchema    = "No Attribute Schema Defined"
+	msgDuplicateGSI         = "Two global secondary indices have the same name"
+	msgDuplicateLSI         = "Two local secondary indices have the same name"
+	msgIndexNameClash       = "Local Secondary Indices AND Global Secondary Indices must have different names"
+	msgLSIOnHashTable       = "Local Secondary indices are not allowed on hash tables, only hash and range tables"
+	msgLSIHashMismatch      = "Local Secondary indices must have the same hash key as the main table"
+	msgLSINoRange           = "Local secondary indices must have a range key"
+	msgLSIRangeUndefined    = "Local Secondary Index range key not specified in Attribute Definitions.Type unknown."
+	msgUndefinedAttribute   = "Attribute %s is not defined in AttributeDefinitions"
+	msgTypeRedefined        = "invalid attribute, SchemaElement redefined should be of same type as previously defined"
+	msgEmptyGSIList         = "GSI list is empty/invalid"
+	msgKeyAttributeNameSize = "Names of key attributes and attributes projected into an index must be between 1 and 255 characters, inclusive"
+	msgNoKeyAttribute       = "Attribute name must be specified."
+	msgDuplicateAttribute   = "Cannot have two attributes with the same name"
+	msgUnusedAttributes     = "The number of attributes in key schema must match the number of attributes defined in attribute definitions."
+	msgNoAttributeType      = "Invalid Attribute value. Must contain exactly one of the supported datatypes."
+	msgNullGSIAction        = "Update global secondary index action is null"
+	msgOneUpdatePerName     = "Only one global secondary index update per index is allowed simultaneously."
+	msgIndexExists          = "Attempting to create an index which already exists"
+	msgNoSuchIndex          = "The table does not have the specified index: "
+	msgGSIConsistentRead    = "Consistent reads are not supported on global secondary indexes"
+	msgIndexLimit           = "Subscriber limit exceeded: Only 1 online index can be created or deleted simultaneously per table"
 )
 
 // keyTypeHash and keyTypeRange are the two key types of a key schema element.
@@ -94,7 +94,24 @@ func validateIndexShape(indexName string, projection *types.Projection, keySchem
 		return validationError(msgNoProjection, "index", indexName)
 	}
 
+	// DynamoDB Local reads the names of the attributes an index projects right after its
+	// projection, ahead of its key schema (#344).
+	if err := validateProjectedNames(projection, indexName); err != nil {
+		return err
+	}
+
 	return validateKeySchemaShape(keySchema, global, "index", indexName)
+}
+
+// validateProjectedNames rejects an attribute an index projects whose name is empty or over 255 bytes.
+func validateProjectedNames(projection *types.Projection, indexName string) error {
+	for _, name := range projection.NonKeyAttributes {
+		if n := len(types.StringValue(name)); n == 0 || n > keyNameLimit {
+			return validationError(msgKeyAttributeNameSize, "index", indexName)
+		}
+	}
+
+	return nil
 }
 
 // validateKeySchemaShape checks the shape of a key schema in the order DynamoDB Local reports it:

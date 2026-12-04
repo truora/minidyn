@@ -177,10 +177,17 @@ ADRs for the layers:
     else: the key, the index keys, the placeholders and the condition. A batch
     sizes each request, in order, in the same pass as the numbers, and a
     transaction each item, in order, in the one pass of `ValidateWriteValues`;
-    both fail the whole request. An update is sized on the item it would store
-    (`validateUpdatedItemSize`), after its condition passed and the update ran
-    and before the index keys of the result, and inside a transaction it is the
-    `ValidationError` reason of its item. A top-level list or map in
+    both fail the whole request. An update is sized twice, with one text. First,
+    before it looks at the item (#343, `validateUpdateOperandsSize`), by the bytes
+    of the target names and the values of its SET and ADD actions: after its
+    numbers, its names and its own expression (syntax, undeclared names, undefined
+    values, operators), and ahead of the unused names and values, the condition,
+    `ReturnValuesOnConditionCheckFailure` and the key attributes it may not target;
+    in a transaction it fails the whole request, in the order of the items.
+    Then on the item it would store (`validateUpdatedItemSize`), after its
+    condition passed and the update ran and before the index keys of the result,
+    and inside a transaction it is the `ValidationError` reason of its item. A
+    top-level list or map in
     `ExpressionAttributeValues` over 400 KB is rejected
     (`validateExpressionValuesSize`), after the numbers and sets of the values.
     [`docs/adr/2026-12-01-reject-items-over-400-kb.md`](adr/2026-12-01-reject-items-over-400-kb.md);
@@ -200,6 +207,20 @@ ADRs for the layers:
     lookup. Local also rejects a null name differently ("Value null at
     'tableName'..."), which the front ends can't tell from an empty one;
     [`docs/adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md`](adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md);
+  - the length of an attribute name (#344, `core/attribute_name.go`): at least 1
+    and at most 64 KB (Local rejects 65536 bytes and more). An empty name of an
+    item, a key, a start key or a map nested in a value is "Empty attribute name",
+    read first (against a bad number or the size of the same item Local's order
+    follows the order of the request, #341; minidyn reports the name); a name of 65536 bytes or more is
+    rejected after the size of the item (Local cannot be probed above 50000 bytes:
+    its JSON parser answers a 500). An `ExpressionAttributeNames` value empty or
+    65536 bytes or more is rejected in every operation (`ValidateExpressionNames`),
+    whether or not an expression uses it, ahead of the unused names; where it falls
+    depends on the operation (after the item and key of a put, after the numbers of
+    an update or a search, before the key of a get). The names of the attribute
+    definitions of a CreateTable or of an UpdateTable that creates an index, and the
+    attributes an index projects, are 1 to 255 bytes; the key schemas are not
+    looked at;
   - the N values DynamoDB cannot store (#226, #273): not a number, out of range, or
     over 38 digits, in any item, key, set member or expression value
     (`types.ValidateItemMap`, `types.ValidateExpressionAttributeValues`, which

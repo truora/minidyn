@@ -404,65 +404,12 @@ func TestE2E_ItemSize_TransactWrite(t *testing.T) {
 	}
 }
 
-// DynamoDB Local sizes the values of an UpdateItem before it looks at the item, and fails an update
-// whose SET and ADD operands (the names of their targets and the values) are over 409600 bytes by
-// themselves, ahead of the condition, the unused names and values and the
-// ReturnValuesOnConditionCheckFailure; in a TransactWriteItems it fails the whole request. minidyn
-// sizes the item the update would store, after the condition, so a failing condition is
-// reported as such and a transaction cancels the item with the ValidationError reason. See
-// "Intentional divergences" in e2e/README.md.
-func TestE2E_ItemSize_UpdateValuesDivergence(t *testing.T) {
-	const (
-		minidyn = "minidyn"
-		local   = "dynamodb-local"
-		text    = "Item size to update has exceeded the maximum allowed size"
-	)
-
-	for engine, endpoint := range map[string]func(*testing.T) string{
-		minidyn: setupMinidynEndpoint,
-		local:   setupDynamoDBLocalEndpoint,
-	} {
-		t.Run(engine, func(t *testing.T) {
-			client := newSDKClient(t, endpoint(t))
-			ctx := context.Background()
-
-			ekCreateTables(ctx, t, client)
-
-			// the name and the value are 409601 bytes
-			big := ekItem{":v": ksS(isLimit)}
-			key := ekItem{"pk": ekS("a"), "sk": ekS("1")}
-			failing := func(in *dynamodb.UpdateItemInput) { in.ConditionExpression = aws.String("attribute_exists(zzz)") }
-
-			err := isUpdate(key, "SET n = :v", big, failing)(ctx, client)
-			if engine == local {
-				require.ErrorContains(t, err, text)
-			} else {
-				require.ErrorContains(t, err, "The conditional request failed")
-			}
-
-			err = isUpdate(key, "SET n = :v", big, func(in *dynamodb.UpdateItemInput) { in.ExpressionAttributeNames = map[string]string{"#a": "x"} })(ctx, client)
-			if engine == local {
-				require.ErrorContains(t, err, text)
-			} else {
-				require.ErrorContains(t, err, "unused in expressions")
-			}
-
-			err = ksTransact(isTxUpdate(key, "SET n = :v", big))(ctx, client)
-			if engine == local {
-				require.ErrorContains(t, err, "ValidationException")
-				require.ErrorContains(t, err, text)
-			} else {
-				require.ErrorContains(t, err, "TransactionCanceledException")
-				require.ErrorContains(t, err, "[ValidationError]")
-			}
-		})
-	}
-}
-
 // DynamoDB Local answers an InternalFailure (500) for an item with an attribute name of over 50000
 // bytes, whatever the size of the item: a limit of its JSON parser (Jackson's default maximum field
 // name length), not DynamoDB's documented one (#344). DynamoDB answers a ValidationException for an
-// item over 400 KB, and minidyn gives the size error, so they differ for a name of about 400 KB. See "Intentional divergences" in e2e/README.md.
+// item over 400 KB, and minidyn gives the size error, so they differ for a name of about 400 KB. An
+// item over the size limit is reported as that, ahead of a name that is too long. See
+// TestE2E_AttributeName_LongItemNameDivergence and "Intentional divergences" in e2e/README.md.
 func TestE2E_ItemSize_LongAttributeNameDivergence(t *testing.T) {
 	const (
 		minidyn = "minidyn"

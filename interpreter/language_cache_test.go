@@ -167,3 +167,39 @@ func checkProjectionErr(expr string, aliases map[string]string) error {
 
 	return err
 }
+
+// UpdateOperandBytes sizes an update that is valid, and says when it cannot: the write reports that
+// error itself (#343).
+func TestUpdateOperandBytes(t *testing.T) {
+	size := func(it *types.Item) int {
+		if it == nil || it.S == nil {
+			return 0
+		}
+
+		return len(*it.S)
+	}
+	v := "vvvvv"
+	values := map[string]*types.Item{":v": {S: &v}}
+	aliases := map[string]string{"#n": "name"}
+
+	total, ok := UpdateOperandBytes("SET #n = :v", aliases, values, size)
+	require.True(t, ok)
+	require.Equal(t, int64(4+5), total)
+
+	for name, expr := range map[string]string{
+		"empty":              "",
+		"a syntax error":     "SET a = :v :v",
+		"an undeclared name": "SET #z = :v",
+		"an undefined value": "SET a = :u",
+		"operand count":      "SET a = if_not_exists(b)",
+	} {
+		_, ok := UpdateOperandBytes(expr, aliases, values, size)
+		require.False(t, ok, name)
+	}
+}
+
+func TestUpdateStoredTargetPaths_skipsRemoveAndDelete(t *testing.T) {
+	require.Equal(t, [][]language.PathElement{{{Kind: language.PathKindMapKey, Key: "a"}}},
+		UpdateStoredTargetPaths("SET a = :v REMOVE b DELETE c :s", nil))
+	require.Empty(t, UpdateStoredTargetPaths("SET = =", nil))
+}

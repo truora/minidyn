@@ -90,3 +90,29 @@ func TestSize_NilAndEmptyBinary(t *testing.T) {
 		t.Fatalf("ItemSize of a nil B value = %d, want 2", got)
 	}
 }
+
+// ValueSize is the size of one value by the rules of ItemSize.
+func TestValueSize(t *testing.T) {
+	s := "abc"
+	tests := []struct {
+		name  string
+		value *types.Item
+		want  int
+	}{
+		{"string", &types.Item{S: &s}, 3},
+		{"binary", &types.Item{B: []byte{1, 2}}, 2},
+		{"null", &types.Item{NULL: new(true)}, 1},
+		{"nil is null", nil, 1},
+		{"list: 3 bytes, 1 per element, the elements", &types.Item{L: []*types.Item{{S: &s}}}, 3 + 1 + 3},
+		{"map: 3 bytes, 1 per element, names and values", &types.Item{M: map[string]*types.Item{"k": {S: &s}}}, 3 + 1 + 1 + 3},
+		{"string set", &types.Item{SS: []*string{&s, &s}}, 6},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ValueSize(tt.value); got != tt.want {
+				t.Fatalf("ValueSize() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

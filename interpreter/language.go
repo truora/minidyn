@@ -295,6 +295,39 @@ func UpdateTargetPaths(expression string, aliases map[string]string) [][]languag
 	return language.UpdateTargetPaths(pu.stmt, aliases)
 }
 
+// UpdateStoredTargetPaths is UpdateTargetPaths for the SET and ADD targets only, the paths whose
+// names the update stores (#344).
+func UpdateStoredTargetPaths(expression string, aliases map[string]string) [][]language.PathElement {
+	pu := parseUpdate(expression)
+	if len(pu.errs) != 0 {
+		return nil
+	}
+
+	return language.UpdateStoredTargetPaths(pu.stmt, aliases)
+}
+
+// UpdateOperandBytes is language.UpdateOperandBytes for the cached parse of an update expression:
+// the bytes of the target names and of the values of its SET and ADD actions (#343). ok is false
+// when the expression cannot be sized because the write reports an error of it first: it does not
+// parse, a name has no alias or a value placeholder no value, or a function has the wrong number of
+// operands.
+func UpdateOperandBytes(expression string, aliases map[string]string, values map[string]*types.Item, size func(*types.Item) int) (total int64, ok bool) {
+	if expression == "" {
+		return 0, false
+	}
+
+	if err := ValidateExpressionsInOrder(aliases, values, LabeledExpression{Label: "UpdateExpression", Expression: expression}); err != nil {
+		return 0, false
+	}
+
+	pu := parseUpdate(expression)
+	if len(pu.errs) != 0 || pu.operandErr != nil {
+		return 0, false
+	}
+
+	return language.UpdateOperandBytes(pu.stmt, aliases, values, size), true
+}
+
 // UpdateNestedRootAttributes returns the top-level attributes an update expression goes into with
 // a map lookup or a list index, in a target or an operand, once each, in order of first
 // appearance. An expression that does not parse reads none.

@@ -40,7 +40,7 @@ minidyn rejects both, in `core`, with Local's text and in Local's place in the o
 - The check is the first of each request after an emulated failure (D13). A batch checks the
   names of all its tables once the shape, the numbers and the keys of the request are known, and
   before looking for any table; a transaction checks each item where it looks the table up.
-- `CreateTable` counts the local indexes after the check that a table with a sort key has them
+- `CreateTable` counts the local indexes after rejecting local indexes on a table without a sort key
   and before it reads any of them, and the global ones after the local ones were read in full
   and before it reads any global one. `UpdateTable` counts the global indexes of the table when
   the request creates one, after the attribute definitions and before the capacity, name,

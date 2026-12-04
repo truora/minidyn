@@ -370,9 +370,10 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 		return validationError(msgBatchGetNoRequests)
 	}
 
+	names := slices.Sorted(maps.Keys(requests))
 	count := 0
 
-	for _, name := range slices.Sorted(maps.Keys(requests)) {
+	for _, name := range names {
 		keys := requests[name]
 		if len(keys) == 0 {
 			return validationError(fmt.Sprintf(msgBatchGetEmptyKeys, name))
@@ -400,7 +401,7 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 	}
 
 	// the names come after every key, as DynamoDB Local reads them, and before any table is looked up
-	return validateTableReferences(slices.Sorted(maps.Keys(requests)))
+	return validateTableReferences(names)
 }
 
 // validateKeyValues rejects the first invalid value of a key of a BatchGetItem, by attribute

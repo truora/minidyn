@@ -59,7 +59,7 @@ func limitsTable(globals, locals int) *dynamodb.CreateTableInput {
 	return in
 }
 
-func TestServerCreateTableIndexLimits(t *testing.T) {
+func TestClientCreateTableIndexLimits(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := NewClient().CreateTable(ctx, limitsTable(20, 5))
@@ -84,7 +84,7 @@ func TestServerCreateTableIndexLimits(t *testing.T) {
 	}
 }
 
-func TestServerUpdateTableIndexLimit(t *testing.T) {
+func TestClientUpdateTableIndexLimit(t *testing.T) {
 	cli := NewClient()
 	ctx := context.Background()
 

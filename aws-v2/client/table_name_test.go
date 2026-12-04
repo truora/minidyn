@@ -21,8 +21,8 @@ const (
 	arnOfTable       = "arn:aws:dynamodb:us-east-1:123456789012:table/orders"
 )
 
-// tableOperations calls every operation that takes the name of a table with it, against a server
-// that has no table, and returns what each one answers. CreateTable goes last.
+// tableOperations calls every operation that takes the name of a table with it, against a client
+// with no table, and returns what each one answers. CreateTable goes last.
 func tableOperations(cli *Client, name string) map[string]error {
 	ctx := context.Background()
 	key := map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "a"}}
@@ -97,7 +97,7 @@ func tableOperations(cli *Client, name string) map[string]error {
 	return results
 }
 
-func TestServerRejectsInvalidTableNames(t *testing.T) {
+func TestClientRejectsInvalidTableNames(t *testing.T) {
 	cli := NewClient()
 
 	for _, name := range []string{"x", "ab", "a b", "a/b", "a:b", "nén", strings.Repeat("a", 256)} {
@@ -117,7 +117,7 @@ func TestServerRejectsInvalidTableNames(t *testing.T) {
 }
 
 // A well-formed name that no table has is still a missing table.
-func TestServerTableNamesThatAreValidAreLookedUp(t *testing.T) {
+func TestClientTableNamesThatAreValidAreLookedUp(t *testing.T) {
 	for _, name := range []string{"abc", "a.b", "a-_.", strings.Repeat("a", 255)} {
 		cli := NewClient()
 
@@ -134,7 +134,7 @@ func TestServerTableNamesThatAreValidAreLookedUp(t *testing.T) {
 
 // A table ARN is no table name for CreateTable and ListTables, and it is left to the lookup
 // in the other operations: DynamoDB Local reads it as the table it names (#348).
-func TestServerTableARNsAreNotRejectedByTheNameFormat(t *testing.T) {
+func TestClientTableARNsAreNotRejectedByTheNameFormat(t *testing.T) {
 	cli := NewClient()
 
 	for op, err := range tableOperations(cli, arnOfTable) {
@@ -147,7 +147,7 @@ func TestServerTableARNsAreNotRejectedByTheNameFormat(t *testing.T) {
 	}
 }
 
-func TestServerTableNameChecksComeFirst(t *testing.T) {
+func TestClientTableNameChecksComeFirst(t *testing.T) {
 	cli := NewClient()
 	ctx := context.Background()
 	createDescribedTable(t, cli, "orders", &dynamodb.CreateTableInput{BillingMode: ddbtypes.BillingModePayPerRequest})
@@ -186,7 +186,7 @@ func TestServerTableNameChecksComeFirst(t *testing.T) {
 	requireAPIError(t, err, "ValidationException", "Limit must be greater than or equal to 1")
 }
 
-func TestServerCreateTableChecksTheNameBeforeTheRest(t *testing.T) {
+func TestClientCreateTableChecksTheNameBeforeTheRest(t *testing.T) {
 	cli := NewClient()
 
 	_, err := cli.CreateTable(context.Background(), &dynamodb.CreateTableInput{TableName: aws.String("x")})

@@ -73,6 +73,20 @@ engine's behavior separately:
   571 words of the list are rejected by both. minidyn follows the documentation:
   `Attribute name is a reserved keyword; reserved keyword: convert`, at any step
   of a path.
+- **#140, an expression with names and values over 1 MiB**
+  (`TestE2E_ExpressionSubstitutionVariablesOver1MiB`). DynamoDB Local rejects an
+  expression whose text, `ExpressionAttributeNames` and `ExpressionAttributeValues`
+  add up to over 1 MiB (1048576 bytes) with `Invalid FilterExpression: Expression
+  size has exceeded the maximum allowed size;` (the label of the expression, no
+  size). The [Constraints page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html#limits-expression-parameters)
+  limits an expression string to 4 KB and "all substitution variables in an
+  expression" to 2 MB, and says nothing of 1 MiB. minidyn follows the
+  documentation: it rejects `ExpressionAttributeNames` or
+  `ExpressionAttributeValues` over 2 MiB (Local's text, `ExpressionAttributeValues
+  exceeds max size`, at the same place and the same limit) and accepts a request
+  below it. A request whose two maps are each below 2 MiB but together over it is
+  accepted too: Local rejects it only through the 1 MiB rule. The test asserts the
+  success on minidyn and the error on Local.
 - **#153, `LastEvaluatedKey` at the end of the sort key range**
   (`TestE2E_FuzzFindings/QueryLimitEndsAtRangeEnd`). When a `Query` page fills
   at `Limit`, DynamoDB Local leaves out `LastEvaluatedKey` if the last item

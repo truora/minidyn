@@ -1,6 +1,6 @@
 # Emulate TransactWriteItems idempotency with a token ledger in core
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

@@ -42,7 +42,7 @@ func defWaitSettled(ctx context.Context, t *testing.T, client *dynamodb.Client) 
 			}
 		}
 
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(parityPollInterval)
 	}
 
 	t.Fatalf("timeout waiting for the indexes of %q to settle", parityPokemonTable)

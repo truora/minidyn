@@ -19,6 +19,11 @@ import (
 const (
 	parityPokemonTable    = "pokemons"
 	parityByTypeIndexName = "by-type"
+
+	// parityPollInterval is the pause between DescribeTable polls while waiting for an index.
+	// DynamoDB Local and minidyn both answer a call in a few milliseconds, so a long stride only
+	// adds idle time to every wait.
+	parityPollInterval = 20 * time.Millisecond
 )
 
 // parityPokemon mirrors aws-v2/client/client_test pokemon struct (json tag for MarshalMapWithOptions).
@@ -35,9 +40,37 @@ type parityPokemon struct {
 func parityCreatePokemonTable(ctx context.Context, t *testing.T, client *dynamodb.Client) {
 	t.Helper()
 
+	parityCreateTable(ctx, t, client, parityPokemonTableInput())
+}
+
+// parityCreatePokemonTableWithByTypeIndex creates the pokemon table with the by-type index declared
+// in CreateTable, so the index is ACTIVE at once. Use it when a test needs the index only as a
+// fixture; a test about creating the index uses parityAddByTypeGlobalSecondaryIndex.
+func parityCreatePokemonTableWithByTypeIndex(ctx context.Context, t *testing.T, client *dynamodb.Client) {
+	t.Helper()
+
+	input := parityPokemonTableInput()
+	input.AttributeDefinitions = append(input.AttributeDefinitions,
+		dynamodbtypes.AttributeDefinition{AttributeName: aws.String("type"), AttributeType: dynamodbtypes.ScalarAttributeTypeS})
+	input.GlobalSecondaryIndexes = []dynamodbtypes.GlobalSecondaryIndex{
+		{
+			IndexName: aws.String(parityByTypeIndexName),
+			KeySchema: []dynamodbtypes.KeySchemaElement{
+				{AttributeName: aws.String("type"), KeyType: dynamodbtypes.KeyTypeHash},
+				{AttributeName: aws.String("id"), KeyType: dynamodbtypes.KeyTypeRange},
+			},
+			Projection: &dynamodbtypes.Projection{ProjectionType: dynamodbtypes.ProjectionTypeAll},
+		},
+	}
+
+	parityCreateTable(ctx, t, client, input)
+	parityWaitUntilGSIActive(ctx, t, client, parityPokemonTable, parityByTypeIndexName)
+}
+
+func parityPokemonTableInput() *dynamodb.CreateTableInput {
 	var cunit int64 = 10
 
-	input := &dynamodb.CreateTableInput{
+	return &dynamodb.CreateTableInput{
 		AttributeDefinitions: []dynamodbtypes.AttributeDefinition{
 			{AttributeName: aws.String("id"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
 		},
@@ -51,6 +84,10 @@ func parityCreatePokemonTable(ctx context.Context, t *testing.T, client *dynamod
 			WriteCapacityUnits: &cunit,
 		},
 	}
+}
+
+func parityCreateTable(ctx context.Context, t *testing.T, client *dynamodb.Client, input *dynamodb.CreateTableInput) {
+	t.Helper()
 
 	_, err := client.CreateTable(ctx, input)
 	if err == nil {
@@ -114,7 +151,7 @@ func parityWaitUntilGlobalSecondaryIndexRemoved(ctx context.Context, t *testing.
 			return
 		}
 
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(parityPollInterval)
 	}
 
 	t.Fatalf("timeout waiting for GSI %q to be removed from table %q", indexName, table)
@@ -204,7 +241,7 @@ func parityWaitUntilGSIActive(ctx context.Context, t *testing.T, client *dynamod
 			}
 		}
 
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(parityPollInterval)
 	}
 
 	t.Fatalf("timeout waiting for GSI %q ACTIVE on table %q", indexName, table)

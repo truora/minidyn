@@ -425,8 +425,7 @@ func TestE2E_ConsumedCapacityIndexes(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.Query(ctx, &dynamodb.QueryInput{
@@ -451,8 +450,7 @@ func TestE2E_ConsumedCapacityIndexes(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.Scan(ctx, &dynamodb.ScanInput{
@@ -473,8 +471,7 @@ func TestE2E_ConsumedCapacityIndexes(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				out, err := client.PutItem(ctx, &dynamodb.PutItemInput{
 					TableName:              aws.String(parityPokemonTable),
@@ -492,8 +489,7 @@ func TestE2E_ConsumedCapacityIndexes(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
@@ -517,8 +513,7 @@ func TestE2E_ConsumedCapacityIndexes(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "bulbasaur"})
 
 				out, err := client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
@@ -539,8 +534,7 @@ func TestE2E_ConsumedCapacityIndexes(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				out, err := client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
 					ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacityIndexes,
@@ -563,8 +557,7 @@ func TestE2E_ConsumedCapacityIndexes(t *testing.T) {
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				out, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 					ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacityIndexes,

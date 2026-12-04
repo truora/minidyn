@@ -137,8 +137,7 @@ func TestE2E_Item(t *testing.T) {
 				t.Helper()
 				ctx := context.Background()
 
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				var steps []string
 
@@ -672,8 +671,7 @@ func TestE2E_Item(t *testing.T) {
 				t.Helper()
 				ctx := context.Background()
 
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
 
 				items := parityGetPokemonsByType(ctx, t, client, "grass")
@@ -708,8 +706,7 @@ func TestE2E_Item(t *testing.T) {
 				t.Helper()
 				ctx := context.Background()
 
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
 
 				_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
@@ -891,8 +888,7 @@ func TestE2E_Item(t *testing.T) {
 				t.Helper()
 				ctx := context.Background()
 
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "002", Type: "grass", Name: "Ivysaur"})

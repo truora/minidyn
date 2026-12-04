@@ -105,8 +105,7 @@ func TestE2E_QueryBatch(t *testing.T) {
 				t.Helper()
 				ctx := context.Background()
 
-				parityCreatePokemonTable(ctx, t, client)
-				parityAddByTypeGlobalSecondaryIndex(ctx, t, client)
+				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
 
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "002", Type: "grass", Name: "Ivysaur"})

@@ -1,5 +1,14 @@
 // Command run-e2e runs e2e parity tests via go test -json and prints only failures, or OK
 // with a test-case count (pass/fail/skip events from test2json).
+//
+// Flags, written before or after the optional test pattern; any other flag goes to go test.
+// A flag's value is the next argument (-shards 4) or follows "=" (-shards=4):
+//
+//	-timings N         after the summary, print the N slowest tests and leaf subtests
+//	-shards N|auto     run N go test processes at once, each with its own DynamoDB Local
+//	-shard i/N         run only shard i of N (CI runs one shard per job)
+//	-write-timings     after a passing run, record each top-level test's time in the timings file
+//	-timings-file path timings file (default e2e/timings.json)
 package main
 
 import (
@@ -11,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 )
 
 // testEvent matches go test -json output lines.
@@ -20,39 +30,148 @@ type testEvent struct {
 	Package string `json:"Package"`
 	Test    string `json:"Test"`
 	Output  string `json:"Output"`
+	// Elapsed is in seconds, set on pass, fail and skip events.
+	Elapsed float64 `json:"Elapsed"`
 }
 
 func main() {
-	pattern, extra := parseArgs(os.Args)
+	opts, err := parseOptions(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "run-e2e: %v\n", err)
+		os.Exit(2)
+	}
 
-	cmd, stdout, err := startGoTest(pattern, extra)
+	res, err := run(opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "run-e2e: %v\n", err)
 		os.Exit(1)
 	}
 
-	col := newJSONLCollector()
-	if err := col.scan(stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "run-e2e: reading test output: %v\n", err)
-		_ = cmd.Process.Kill()
+	col := res.col
+	code := report(col, res.waitErr)
 
-		os.Exit(1)
+	if opts.timings > 0 {
+		printTimings(os.Stdout, col, opts.timings)
 	}
 
-	waitErr := cmd.Wait()
-	os.Exit(report(col, waitErr))
+	if opts.writeTimings && code == 0 {
+		if err := writeTimings(opts.timingsFile, col); err != nil {
+			fmt.Fprintf(os.Stderr, "run-e2e: %v\n", err)
+
+			code = 1
+		}
+	}
+
+	os.Exit(code)
 }
 
-func parseArgs(argv []string) (pattern string, extra []string) {
-	pattern = "TestE2E_"
-	extra = argv[1:]
+// runResult is what a go test process, or all the shards together, produced: the collected
+// events and the first error go test exited with.
+type runResult struct {
+	col     *jsonlCollector
+	waitErr error
+}
 
-	if len(extra) > 0 && !strings.HasPrefix(extra[0], "-") {
-		pattern = extra[0]
-		extra = extra[1:]
+// run starts go test (one process, or one per shard) and returns the merged result.
+func run(opts options) (runResult, error) {
+	if opts.shards == 0 && opts.shardTotal == 0 {
+		return runProcess(opts.pattern, opts.goTestArgs, nil)
 	}
 
-	return pattern, extra
+	tests, err := listTests(opts.pattern)
+	if err != nil {
+		return runResult{}, err
+	}
+
+	if len(tests) == 0 {
+		return runResult{}, fmt.Errorf("no tests match %q", opts.pattern)
+	}
+
+	timings, err := readTimings(opts.timingsFile)
+	if err != nil {
+		return runResult{}, err
+	}
+
+	n := opts.shards
+	if opts.shardTotal > 0 {
+		n = opts.shardTotal
+	}
+
+	// More shards than tests would only start containers that have nothing to run.
+	if opts.shards > len(tests) {
+		n = len(tests)
+	}
+
+	groups := splitTests(tests, timings, n)
+
+	if opts.shardTotal > 0 {
+		group := groups[opts.shardIndex-1]
+		if len(group) == 0 {
+			fmt.Printf("shard %d/%d has no tests\n", opts.shardIndex, n)
+
+			return runResult{col: newJSONLCollector()}, nil
+		}
+
+		return runProcess(shardPattern(group, opts.pattern), withCount1(opts.goTestArgs), shardEnv(opts.shardIndex))
+	}
+
+	return runShards(groups, opts)
+}
+
+// runShards runs one go test process per group at the same time and merges their collectors.
+func runShards(groups [][]string, opts options) (runResult, error) {
+	results := make([]runResult, len(groups))
+	errs := make([]error, len(groups))
+
+	var wg sync.WaitGroup
+
+	for i, group := range groups {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			results[i], errs[i] = runProcess(shardPattern(group, opts.pattern), withCount1(opts.goTestArgs), shardEnv(i+1))
+		}()
+	}
+
+	wg.Wait()
+
+	merged := newJSONLCollector()
+
+	var firstWait error
+
+	for i, r := range results {
+		if errs[i] != nil {
+			return runResult{}, errs[i]
+		}
+
+		merged.merge(r.col)
+
+		if firstWait == nil {
+			firstWait = r.waitErr
+		}
+	}
+
+	return runResult{merged, firstWait}, nil
+}
+
+// runProcess runs one go test and collects its events. extraEnv is added to the environment.
+func runProcess(pattern string, extra, extraEnv []string) (runResult, error) {
+	cmd, stdout, err := startGoTest(pattern, extra, extraEnv)
+	if err != nil {
+		return runResult{}, err
+	}
+
+	col := newJSONLCollector()
+	if err := col.scan(stdout); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+
+		return runResult{}, fmt.Errorf("reading test output: %w", err)
+	}
+
+	return runResult{col, cmd.Wait()}, nil
 }
 
 // defaultTimeout bounds a run. The full parity suite takes longer than go test's default of
@@ -87,10 +206,11 @@ func goTestEnv(environ []string) []string {
 	return append(environ, requireDockerEnv+"=1")
 }
 
-func startGoTest(pattern string, extra []string) (*exec.Cmd, io.ReadCloser, error) {
+func startGoTest(pattern string, extra, extraEnv []string) (*exec.Cmd, io.ReadCloser, error) {
 	args := append([]string{"test", "./e2e/...", "-json", "-run", pattern}, withDefaultTimeout(extra)...)
 	cmd := exec.Command("go", args...) //nolint:gosec // variable args are required here
-	cmd.Env = goTestEnv(os.Environ())
+
+	cmd.Env = append(goTestEnv(os.Environ()), extraEnv...)
 	cmd.Stderr = os.Stderr
 
 	stdout, err := cmd.StdoutPipe()
@@ -122,12 +242,16 @@ type jsonlCollector struct {
 	nPass       int
 	nFail       int
 	nSkip       int
+	elapsed     map[string]float64 // seconds per test, by full name
+	parents     map[string]bool    // names that have subtests
 }
 
 func newJSONLCollector() *jsonlCollector {
 	return &jsonlCollector{
 		testOut: make(map[string]*strings.Builder),
 		pkgOut:  make(map[string]*strings.Builder),
+		elapsed: make(map[string]float64),
+		parents: make(map[string]bool),
 	}
 }
 
@@ -146,6 +270,10 @@ func (c *jsonlCollector) scan(r io.Reader) error {
 }
 
 func (c *jsonlCollector) handle(ev testEvent) {
+	if ev.Test != "" && (ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip") {
+		c.recordElapsed(ev)
+	}
+
 	switch ev.Action {
 	case "output":
 		c.recordOutput(ev)

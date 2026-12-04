@@ -177,7 +177,7 @@ func newWrappedSDKClient(t *testing.T, baseURL string, wrap func(http.RoundTripp
 
 	ctx := context.Background()
 
-	var transport http.RoundTripper = &http.Transport{
+	base := &http.Transport{
 		DisableCompression:  true,
 		MaxIdleConns:        1,
 		MaxIdleConnsPerHost: 1,
@@ -189,7 +189,12 @@ func newWrappedSDKClient(t *testing.T, baseURL string, wrap func(http.RoundTripp
 			KeepAlive: 5 * time.Second,
 		}).DialContext,
 	}
+	// Each subtest builds its own clients, so close their idle connections when it ends instead of
+	// leaving them to the timeout. Cleanups run last in, first out: the dropAllTables cleanup of
+	// setupDynamoDBLocalEndpoint, registered after this client, still reuses the connection.
+	t.Cleanup(base.CloseIdleConnections)
 
+	var transport http.RoundTripper = base
 	if wrap != nil {
 		transport = wrap(transport)
 	}

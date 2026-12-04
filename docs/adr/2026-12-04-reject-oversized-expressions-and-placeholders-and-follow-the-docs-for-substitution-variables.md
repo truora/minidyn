@@ -1,6 +1,6 @@
 # Reject expressions over 4096 bytes and placeholders over 255 where DynamoDB does, and let substitution variables reach 2 MB
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

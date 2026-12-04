@@ -133,3 +133,43 @@ func TestServerTransactionCanceledItemOnlyOnFailedIndex(t *testing.T) {
 		tce.CancellationReasons[1].Item["name"],
 	)
 }
+
+func TestTransactionCanceledReasonMessageDependsOnTheKind(t *testing.T) {
+	ts := httptest.NewServer(NewServer())
+	defer ts.Close()
+
+	ctx := context.Background()
+	cli := newTestDynamoClient(t, ts.URL)
+	makeBasicTable(t, cli, "pokemons", "id")
+	_, err := cli.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("pokemons"), Item: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}}})
+	require.NoError(t, err)
+
+	key := map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}}
+	failing := aws.String("attribute_not_exists(id)")
+
+	tests := []struct {
+		name    string
+		item    ddbtypes.TransactWriteItem
+		message string
+	}{
+		{"Put", ddbtypes.TransactWriteItem{Put: &ddbtypes.Put{TableName: aws.String("pokemons"), Item: key, ConditionExpression: failing}}, "The conditional request failed"},
+		{"Update", ddbtypes.TransactWriteItem{Update: &ddbtypes.Update{
+			TableName: aws.String("pokemons"), Key: key, UpdateExpression: aws.String("SET x = :v"), ConditionExpression: failing,
+			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "v"}},
+		}}, "The conditional request failed"},
+		{"Delete", ddbtypes.TransactWriteItem{Delete: &ddbtypes.Delete{TableName: aws.String("pokemons"), Key: key, ConditionExpression: failing}}, "The conditional request failed"},
+		{"ConditionCheck", ddbtypes.TransactWriteItem{ConditionCheck: &ddbtypes.ConditionCheck{TableName: aws.String("pokemons"), Key: key, ConditionExpression: failing}}, "The conditional request failed."},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{tt.item}})
+
+			var tce *ddbtypes.TransactionCanceledException
+			require.ErrorAs(t, err, &tce)
+			require.Len(t, tce.CancellationReasons, 1)
+			require.Equal(t, "ConditionalCheckFailed", aws.ToString(tce.CancellationReasons[0].Code))
+			require.Equal(t, tt.message, aws.ToString(tce.CancellationReasons[0].Message))
+		})
+	}
+}

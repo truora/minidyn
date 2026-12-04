@@ -40,3 +40,11 @@ func TestConditionalCheckFailedCancellationCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestConditionalCheckFailedReasonMessageDependsOnTheKind(t *testing.T) {
+	require.Equal(t, "The conditional request failed.", ConditionalCheckFailedReasonMessage(TransactItemConditionCheck))
+
+	for _, kind := range []TransactItemKind{TransactItemPut, TransactItemUpdate, TransactItemDelete} {
+		require.Equal(t, "The conditional request failed", ConditionalCheckFailedReasonMessage(kind))
+	}
+}

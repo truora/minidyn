@@ -151,10 +151,11 @@ ADRs for the layers:
     tells it from none), the index, names and values with no expression to
     use them (names first; the values error lists `FilterExpression and
     KeyConditionExpression are null` for a Query), the key of each name and
-    then of each value (`#` or `:` and letters, digits, `_`), the number values,
+    then of each value (empty, over 255 bytes, then `#` or `:` and letters,
+    digits, `_`), the number values, the 2 MiB of the names and of the values,
     then each expression in full, one at a time: the `FilterExpression`, the
     `ProjectionExpression`, the `KeyConditionExpression`. Each is checked in
-    this order: syntax (a list index that is not a literal comes with it), the
+    this order: its size (over 4096 bytes), syntax (a list index that is not a literal comes with it), the
     static errors (a literal list index above the range, a function that is not one
     or is used where it is not allowed, a reserved word in a path: below), the
     operand count of a function, then the first placeholder the request does not
@@ -191,6 +192,31 @@ ADRs for the layers:
     `ExpressionAttributeValues` over 400 KB is rejected
     (`validateExpressionValuesSize`), after the numbers and sets of the values.
     [`docs/adr/2026-12-01-reject-items-over-400-kb.md`](adr/2026-12-01-reject-items-over-400-kb.md);
+  - the limits of the expression parameters (#140, #362): an expression over 4096
+    bytes (`interpreter.CheckExpressionSize`) is the first check of that
+    expression, before its syntax and before the unused names and values, with
+    DynamoDB's text per label (a condition, a filter and a key condition add
+    `expression size: N`, an update and a projection do not). A placeholder
+    key is rejected when empty (`The expression attribute map contains an empty
+    key;`), over 255 bytes or not `#`/`:` and letters, digits and `_`
+    (`interpreter.PlaceholderKeyProblem`), by `core` for a Query or Scan and by
+    the front ends' pre-check for the rest, which runs it before the unused
+    names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
+    over 2 MiB each, a key counted with its value
+    (`core.validateExpressionAttributesSize`), come after the keys and the
+    numbers and before every expression. A number counts by the length of its
+    text, not by DynamoDB's smaller encoded size (an intentional divergence,
+    `TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
+    (`validateExpressionKeys` in each front end) before `ValidateUpdateLimits`,
+    and `ValidateWriteValues` checks those of each transaction item right after
+    its operation count and before its numbers. A GetItem checks them and its
+    projection before its key, a BatchGetItem after its keys, and a
+    TransactWriteItems the expressions of each item (`WriteValues.Sized`) after the
+    numbers of its expression values, its name entries and the 2 MiB, and before its
+    item. An UpdateItem checks its update expression after those and before the
+    operands (#343). Local also rejects an expression, its names and its
+    values over 1 MiB together, which the guide allows: not copied (D1).
+    [`docs/adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md`](adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md);
   - the name of a table (#356, #342, `core.ValidateTableName` and
     `ValidateTableReference`): 3 to 255 letters, digits, `_`, `-` and `.`, the
     rule of an index name. It is the first check of `CreateTable`, of

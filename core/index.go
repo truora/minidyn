@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,17 @@ const (
 	msgIndexLimit           = "Subscriber limit exceeded: Only 1 online index can be created or deleted simultaneously per table"
 )
 
+// The messages of the projection of an index (#369), as DynamoDB Local words them. Local's text
+// for the count of the projected names speaks of 20 attributes and of local indexes, whatever the
+// indexes and the limit are (it counts 100, across all the indexes of the table).
+const (
+	msgProjectionType    = "Projection type must be INCLUDE, ALL, or KEYS_ONLY"
+	msgNonKeyNotInclude  = "No attributes should be specified to be projected unless projection type is INCLUDE"
+	msgIncludeNeedsNames = "If Projection type INCLUDE is specified, some non-key attributes to include in the projection must be specified as well"
+	msgTooManyProjected  = "No more than 20 attributes per table can be projected into Local Secondary Indices"
+	maxProjectedNames    = 100
+)
+
 // keyTypeHash and keyTypeRange are the two key types of a key schema element.
 const (
 	keyTypeHash  = "HASH"
@@ -87,31 +99,80 @@ func validNameRune(r rune) bool {
 }
 
 // validateIndexShape checks what every index definition needs, in the order DynamoDB reports it:
-// a projection, then a key schema of the right shape. A global index with several attributes in a
-// part of its key is rejected last (#239): DynamoDB Local takes up to four of each.
-func validateIndexShape(indexName string, projection *types.Projection, keySchema []*types.KeySchemaElement, global bool) error {
+// a projection (#369: its type, its names, then the count of the names across the table's indexes,
+// projected being the count of the indexes read before this one), then a key schema of the right
+// shape. A global index with several attributes in a part of its key is rejected last (#239):
+// DynamoDB Local takes up to four of each.
+func validateIndexShape(indexName string, projection *types.Projection, keySchema []*types.KeySchemaElement, global bool, projected int) error {
 	if projection == nil || types.StringValue(projection.ProjectionType) == "" {
 		return validationError(msgNoProjection, "index", indexName)
 	}
 
-	// DynamoDB Local reads the names of the attributes an index projects right after its
-	// projection, ahead of its key schema (#344).
-	if err := validateProjectedNames(projection, indexName); err != nil {
+	if err := validateProjection(indexName, projection, projected); err != nil {
 		return err
 	}
 
 	return validateKeySchemaShape(keySchema, global, "index", indexName)
 }
 
-// validateProjectedNames rejects an attribute an index projects whose name is empty or over 255 bytes.
-func validateProjectedNames(projection *types.Projection, indexName string) error {
-	for _, name := range projection.NonKeyAttributes {
-		if n := len(types.StringValue(name)); n == 0 || n > keyNameLimit {
+// validateProjection checks the projection of an index as DynamoDB Local does: the type is one of
+// the three, only INCLUDE lists attributes and it lists at least one, each name in order is
+// present, 1 to 255 bytes long and not one listed before, and the names of all the indexes of the
+// table (an index counts what it lists, a key attribute and a name another index lists too
+// included) are at most 100.
+func validateProjection(indexName string, projection *types.Projection, projected int) error {
+	typ, names := *projection.ProjectionType, projection.NonKeyAttributes
+
+	switch {
+	case typ != "INCLUDE" && typ != "ALL" && typ != "KEYS_ONLY":
+		return validationError(msgProjectionType, "index", indexName)
+	case typ != "INCLUDE" && len(names) > 0:
+		return validationError(msgNonKeyNotInclude, "index", indexName)
+	case typ == "INCLUDE" && len(names) == 0:
+		return validationError(msgIncludeNeedsNames, "index", indexName)
+	case typ != "INCLUDE":
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(names))
+
+	for _, name := range names {
+		if name == nil {
+			return validationError(msgNoKeyAttribute, "index", indexName)
+		}
+
+		if n := len(*name); n == 0 || n > keyNameLimit {
 			return validationError(msgKeyAttributeNameSize, "index", indexName)
 		}
+
+		if _, ok := seen[*name]; ok {
+			return validationError(msgDuplicateAttribute, "index", indexName)
+		}
+
+		seen[*name] = struct{}{}
+	}
+
+	if projected+len(names) > maxProjectedNames {
+		return validationError(msgTooManyProjected, "index", indexName, "limit", strconv.Itoa(maxProjectedNames))
 	}
 
 	return nil
+}
+
+// projectedNames counts the attribute names the indexes of the table list in their projections,
+// and the ones of the indexes of a CreateTable request read so far (built, not yet in the table).
+func (t *Table) projectedNames(built map[string]*index) int {
+	count := 0
+
+	for _, indexes := range []map[string]*index{t.Indexes, built} {
+		for _, idx := range indexes {
+			if idx != nil && idx.projection != nil {
+				count += len(idx.projection.NonKeyAttributes)
+			}
+		}
+	}
+
+	return count
 }
 
 // validateKeySchemaShape checks the shape of a key schema in the order DynamoDB Local reports it:

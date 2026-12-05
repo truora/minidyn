@@ -1404,7 +1404,7 @@ func (t *Table) buildGSI(definitions map[string]string, gsiInput *types.GlobalSe
 		return nil, validationError(msgDuplicateGSI, "index", name, "table", t.Name)
 	}
 
-	if err := validateIndexShape(name, gsiInput.Projection, gsiInput.KeySchema, true); err != nil {
+	if err := validateIndexShape(name, gsiInput.Projection, gsiInput.KeySchema, true, t.projectedNames(seen)); err != nil {
 		return nil, err
 	}
 
@@ -1510,7 +1510,7 @@ func (t *Table) buildCreateTableLSI(lsi *types.LocalSecondaryIndex, seen map[str
 		return "", nil, validationError(msgDuplicateLSI, "index", name, "table", t.Name)
 	}
 
-	if err := validateIndexShape(name, lsi.Projection, lsi.KeySchema, false); err != nil {
+	if err := validateIndexShape(name, lsi.Projection, lsi.KeySchema, false, t.projectedNames(seen)); err != nil {
 		return "", nil, err
 	}
 
@@ -1634,9 +1634,15 @@ func validateKeyConditionShape(input QueryInput) error {
 	return nil
 }
 
-// validateKeyConditionOperandTypes rejects a key condition with a begins_with of a size().
+// validateKeyConditionOperandTypes rejects a key condition with an operand its operator does not
+// take: a set, a List, a Map, a Boolean or a null after a comparison, a BETWEEN or a begins_with,
+// a number or a size() after a begins_with. A Scan has no key condition.
 func validateKeyConditionOperandTypes(input QueryInput) error {
-	if err := interpreter.KeyConditionOperandTypeError(input.KeyConditionExpression); err != nil {
+	if input.Scan || input.KeyConditionExpression == "" {
+		return nil
+	}
+
+	if err := interpreter.KeyConditionOperandTypeError(input.KeyConditionExpression, input.ExpressionAttributeValues); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 

@@ -139,11 +139,13 @@ func TestToStringPtrsAndFromStringPtrs(t *testing.T) {
 		require.Nil(t, toStringPtrs([]string{}))
 	})
 
-	t.Run("toStringPtrs_mixed_empty_strings", func(t *testing.T) {
+	t.Run("toStringPtrs_keeps_empty_strings", func(t *testing.T) {
+		// an empty name an index projects is DynamoDB's to reject (#369), not a missing one
 		t.Parallel()
 		out := toStringPtrs([]string{"", "z"})
 		require.Len(t, out, 2)
-		require.Nil(t, out[0])
+		require.Equal(t, "", aws.ToString(out[0]))
+		require.NotNil(t, out[0])
 		require.Equal(t, "z", aws.ToString(out[1]))
 	})
 

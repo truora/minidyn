@@ -333,6 +333,16 @@ ADRs for the layers:
     request validated and compared by its stored key with the requests
     before it (#235, a put and a delete included). The error names the table
     and the position of the repeated request (`request: 3`);
+  - the operands of a key condition (#367,
+    `interpreter.KeyConditionOperandTypeError`): a comparison, BETWEEN or
+    begins_with whose operand is of a type it does not take (a set, a list, a
+    map, a boolean or a null; a number for begins_with, a `size()` included) is
+    `Invalid KeyConditionExpression: Incorrect operand type for operator or
+    function`, naming the first such operand of the text. Local reads the whole
+    expression for it, an OR or a NOT included, before the shape of the
+    condition, the key schema, the types of the key and the placeholders no
+    expression uses, and after the values and the placeholders with no value;
+    an equality takes any type;
   - the shape and types of a key condition, with BETWEEN bounds checked
     first (same type, then lower <= upper, comparing by type);
   - the `ExclusiveStartKey` of a Query or Scan (`Table.validateStartKey`, #171,
@@ -439,8 +449,8 @@ ADRs for the layers:
     (`LimitExceededException`, "Number of global secondary indexes exceeds
     per-table limit"; the one-index-per-request check came before). Then each
     index to create: its capacity, name (3 to 255 letters, digits, `_`, `-`,
-    `.`), projection, key schema shape and key attributes. Last, the settings of the
-    table (capacity, then the on-demand limits). A problem with an index change
+    `.`), projection (as below), key schema shape and key attributes. Last, the
+    settings of the table (capacity, then the on-demand limits). A problem with an index change
     is reported ahead of one with the table settings, as Local does;
   - `CreateTable` (#272, #212; the two caller-breaking checks, definitions in an
     `UpdateTable` that creates an index and no local index on a hash-only table,
@@ -457,7 +467,7 @@ ADRs for the layers:
     indexes (#342): more than 5 fail with "Cannot have more than 5 local
     secondary indexes per table", before any of them is read. Then each LSI in
     order completely: its name (3 to 255 letters, digits, `_`, `-`, `.`), whether the
-    name came before, projection, key schema shape, a range key, the table's
+    name came before, projection (see below), key schema shape, a range key, the table's
     hash key, the definition of its range key. Then the number of global
     indexes: more than 20 fail with "GlobalSecondaryIndex count exceeds the
     per-table limit" (a `ValidationException`, unlike `UpdateTable`'s), before
@@ -465,6 +475,19 @@ ADRs for the layers:
     error as Local has it (an empty LSI list is fine), then each GSI: its
     capacity first, then the same name checks (also against the LSIs),
     projection, key schema shape, then that each key attribute is defined.
+    The projection of an index (#369, `validateProjection`) is read right after
+    its name and before its key schema, in the same order for both kinds of index
+    and for `UpdateTable`: the type must be `INCLUDE`, `ALL` or `KEYS_ONLY`;
+    `NonKeyAttributes` only with `INCLUDE`, and then at least one; each name in
+    order must be present, 1 to 255 bytes and not one listed before (so a repeat
+    ahead of an empty name is the repeat that is reported); and the names listed
+    by all the indexes read so far, this one included, are at most 100. Local
+    counts what each index lists (a name two indexes list counts twice, a key
+    attribute counts, an `ALL` index counts none) and words the error as "No
+    more than 20 attributes per table can be projected into Local Secondary
+    Indices", a text that fits neither the limit nor the kinds of index.
+    Because the count runs index by index, an earlier index's count is reported
+    before a later index's own problems, and a later index's name before its count.
     Then, in `Table.ValidateCreate`, that every definition is a key of the
     table or of an index, then the capacity and the on-demand limits of the
     table. Local words an unused definition as a mismatch of counts that names
@@ -870,12 +893,18 @@ ADRs for the layers:
   Local words an empty list as a null one). Then the entries are walked in
   request order: an entry without a Get (what a null entry decodes to,
   `core.TransactGetNoGetError`) answers before `ReturnConsumedCapacity` and
-  the emulated failure, and the first other problem (a missing table, an
-  empty table name included, an invalid key, a duplicate) answers after them,
-  as in the batches; the walk stops at the first error of either kind.
-  DynamoDB Local ignores an invalid `ReturnConsumedCapacity` on transactions
-  (see `e2e/README.md`), so the order of the mode against the items is
-  pinned by unit tests only.
+  the emulated failure. The first other problem (a missing table, an empty
+  table name included, an invalid key, a duplicate) answers after them, as in
+  the batches; the walk stops at the first error of either kind. A key with a
+  String, a Number or a Binary of another type than the key attribute's (#367)
+  is one of those: Local cancels the transaction with that text as the message
+  of the exception and no cancellation reasons
+  (`core.TransactGetKeyCancellation`; the server leaves the field out of the
+  response), where the rest of the key problems are a ValidationException
+  (#181). It is an item error because the table is looked up to know it, so it
+  answers after the mode and the emulated failure. DynamoDB Local ignores an
+  invalid `ReturnConsumedCapacity` on transactions (see `e2e/README.md`), so
+  the order of the mode against the items is pinned by unit tests only.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.

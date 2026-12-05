@@ -181,6 +181,7 @@ func validateSearchKeyConditionPresent(input QueryInput) error {
 //   - names and values with no expression to use them, then, for a Scan, Limit;
 //   - the keys of the names and of the values, then the number values;
 //   - the filter, the projection and a Query's key condition, each in full before the next;
+//   - the operands of the key condition its operators do not take (#188, #367);
 //   - the names, then the values, no expression uses;
 //   - a Query's missing key condition, the nested key paths (#316), the shape of the key
 //     condition, then ConsistentRead on a GSI.
@@ -225,21 +226,20 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 		return err
 	}
 
+	// An operand the operator of the key condition does not take, such as a set after >, or a
+	// begins_with with a size(), is rejected while DynamoDB reads the key condition (#188, #367):
+	// ahead of the placeholders nothing uses, of the nested paths and of everything that reads
+	// the shape of the condition or the key schema.
+	if err := validateKeyConditionOperandTypes(*input); err != nil {
+		return err
+	}
+
 	if err := validateSearchUnusedPlaceholders(*input); err != nil {
 		return err
 	}
 
 	if err := validateSearchKeyConditionPresent(*input); err != nil {
 		return err
-	}
-
-	// A begins_with with a size() operand is rejected while DynamoDB reads the key condition, ahead
-	// of the nested paths of the other expressions (#188). Only a request with a path can have
-	// both, so a valid one without any does not look.
-	if !input.Scan && input.hasPathSyntax() {
-		if err := validateKeyConditionOperandTypes(*input); err != nil {
-			return err
-		}
 	}
 
 	// A nested key path comes after the expressions' own errors and before everything that reads

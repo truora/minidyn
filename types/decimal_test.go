@@ -36,6 +36,7 @@ func TestParseDecimal(t *testing.T) {
 		{"0e5", Decimal{}, true},
 		{"1e-0", Decimal{Digits: "1", Exp: 1}, true},
 		{"1e2147483648", Decimal{}, false},
+		// The text String writes for 10e2147483647 would not parse back: not a stored number (#365).
 		{"10e2147483647", Decimal{}, false},
 		{"0.1e2147483648", Decimal{}, false},
 		// DynamoDB Local rejects a number whose last written digit, trailing zeros included, is

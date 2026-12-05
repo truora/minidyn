@@ -525,6 +525,17 @@ engine's behavior separately:
   fixed order with a body-rewriting transport: with the hash key first both
   engines agree, with the sort key first Local reports the sort key's problem
   and minidyn still the hash key's. It asserts each engine's answer.
+- **Order of an empty attribute name and a bad number in one key**
+  (`TestE2E_AttributeName_EmptyAndBadNumberKeyWireOrder`, #341). The same wire
+  order decides a `BatchGetItem` key that has both an empty attribute name and
+  a bad number: Local answers "Empty attribute name" when the name comes first
+  on the wire and "A value provided cannot be converted into a number" when the
+  number does. The plain case flaked for that reason. minidyn checks the names
+  of the whole key before its values, so it always answers "Empty attribute
+  name". The test sends the key in four fixed orders and asserts each engine's
+  answer; the cases of the key's problems alone, and in different keys of one
+  batch (where the order of the list decides), stay plain parity cases in
+  `TestE2E_AttributeName_EmptyInBatchGetKeys`.
 - **Order of several nested key paths on indexes of one kind**
   (`TestE2E_ValidationOrder_NestedKeyIndexOrderDivergence`). A map lookup or
   list index on a key attribute of the table or of any index is rejected naming

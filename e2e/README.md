@@ -7,6 +7,7 @@ the results. They need Docker.
 ```bash
 go run ./tools/run-e2e                            # every parity test
 go run ./tools/run-e2e TestE2E_Item/PutWithGSI    # one test
+go run ./tools/run-e2e -shards auto -count=1      # every parity test, in parallel shards
 ```
 
 `run-e2e` fails when Docker isn't running, rather than skipping every comparison
@@ -15,6 +16,47 @@ to check that the suite builds on a machine without Docker. A plain `go test ./.
 still skips the parity tests without Docker. `run-e2e` also gives `go test` a 45m
 timeout, since the full suite takes longer than the default 10m. Pass `-timeout` to
 override it.
+
+## Running faster: shards and timings
+
+A full run is one `go test` process that runs its tests one after the other. To use
+more of the machine, split the top-level tests into shards that run at the same time:
+
+```bash
+go run ./tools/run-e2e -shards 4 -count=1          # 4 go test processes at once
+go run ./tools/run-e2e -shards auto -count=1       # min(4, NumCPU/2)
+go run ./tools/run-e2e -shard 2/4 -count=1         # only shard 2 of 4 (what CI runs)
+go run ./tools/run-e2e TestE2E_Item -shards 2      # a pattern works too, also TestX/sub
+```
+
+- **One Local per shard.** Each process starts its own DynamoDB Local container. Shards
+  cannot share one: the tests delete every table at the start and use fixed table
+  names. Shards need that many containers' worth of memory (about 200 MiB each) and
+  the Docker CPUs. Stop at 4 unless the machine is idle.
+- **Same output.** The shards' results are merged into one summary and one failure
+  list, as in an unsharded run. `-count=1` is added when you don't pass `-count`, so
+  `go test` does not replay cached results. The default is still one unsharded process.
+- **The split.** `run-e2e` lists the tests that match the pattern (`go test -list`),
+  then deals them out longest first, using the seconds in `e2e/timings.json`. A test
+  that is not in the file goes round-robin in alphabetical order, so a new test is
+  still run, but possibly in an unbalanced shard. The split depends only on the list
+  and the file. A `TestX/sub` pattern lists by its part before the first `/` and runs
+  `sub` in each shard; a `/` inside brackets, as in `(A/x|B/y)`, is not supported.
+- **Trace files.** With `MINIDYN_E2E_TRACE_OUT=f`, shard i writes `f.shardi`.
+- **Timings.** `-timings N` prints the N slowest top-level tests and the N slowest leaf
+  subtests after the summary. `-write-timings` (after a passing run) records the time of
+  every top-level test that ran into `e2e/timings.json`, or the file named by
+  `-timings-file`. Regenerate it from one unsharded run when the suite changes much:
+
+  ```bash
+  go run ./tools/run-e2e -count=1 -timings 20 -write-timings
+  ```
+
+  Times from a shard under load are larger than from an idle run, but they only need to
+  be in proportion.
+- **DynamoDB Local image.** `dynamoDBLocalImage` in `setup.go` is pinned by digest, not
+  `:latest`, so a new Local release cannot change the reference under a run. To move to
+  a newer one, pull it, run the suite, and replace the digest.
 
 ## Known divergences
 

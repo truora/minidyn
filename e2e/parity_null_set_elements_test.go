@@ -5,8 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,52 +29,20 @@ import (
 // nullMember stands for a JSON null member: as a string for SS and NS, as its bytes for BS.
 const nullMember = "__NULL_MEMBER__"
 
-// nullSetTransport replaces the sentinel members of a request body with JSON null.
-type nullSetTransport struct{ next http.RoundTripper }
-
-func (n nullSetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body == nil {
-		return n.next.RoundTrip(req)
-	}
-
-	body, err := io.ReadAll(req.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	_ = req.Body.Close()
-
-	for _, quoted := range []string{
-		strconv.Quote(nullMember),
-		strconv.Quote(base64.StdEncoding.EncodeToString([]byte(nullMember))),
-	} {
-		body = bytes.ReplaceAll(body, []byte(quoted), []byte("null"))
-	}
-
-	req = req.Clone(req.Context())
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	req.ContentLength = int64(len(body))
-	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
-
-	return n.next.RoundTrip(req)
-}
-
-// nullSetClient is client with its requests rewritten by nullSetTransport.
+// nullSetClient is client with the sentinel members of its requests replaced by JSON null.
 func nullSetClient(t *testing.T, client *dynamodb.Client) *dynamodb.Client {
 	t.Helper()
 
-	opts := client.Options()
+	return rawBodyClient(t, client, func(body []byte) []byte {
+		for _, quoted := range []string{
+			strconv.Quote(nullMember),
+			strconv.Quote(base64.StdEncoding.EncodeToString([]byte(nullMember))),
+		} {
+			body = bytes.ReplaceAll(body, []byte(quoted), []byte("null"))
+		}
 
-	httpClient, ok := opts.HTTPClient.(*http.Client)
-	if !ok {
-		t.Fatalf("the e2e client's HTTP client is %T, not *http.Client", opts.HTTPClient)
-	}
-
-	wrapped := *httpClient
-	wrapped.Transport = nullSetTransport{next: httpClient.Transport}
-	opts.HTTPClient = &wrapped
-
-	return dynamodb.New(opts)
+		return body
+	})
 }
 
 type nullSetValue struct {

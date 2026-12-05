@@ -202,9 +202,21 @@ ADRs for the layers:
     request, the numbers and the keys, and before it looks for any table; a
     `TransactWriteItems` checks each item where it looks the table up, in
     request order; a `TransactGetItems` does not check the format: Local answers
-    a missing table. A name that starts with `arn:` passes every check but
-    `CreateTable`'s and `ListTables`', which leaves the table ARNs of #348 to the
-    lookup. Local also rejects a null name differently ("Value null at
+    a missing table. A table ARN (#348) is a table name in every operation but
+    `CreateTable` and `ListTables`, as the API reference says of every
+    `TableName`: `core.TableNameOf` turns `arn:aws:dynamodb:<region>:<account>:table/<name>`
+    into `<name>` once, at the top of each front-end operation, and everything
+    after it (the failures armed for the table, the lookup, the capacity and the
+    names in the answer) goes by the plain name, as Local answers. The region
+    and the account are not looked at, as in Local, even when empty.
+    `ResolveTableReference` checks what starts with `arn:` as Local does: the
+    ARN format error when it is not the ARN of a table, the name error when the
+    name inside is not valid. Local reads an ARN in every operation but the two
+    transactions, which answer a missing table (awslabs/amazon-dynamodb-local-samples#34);
+    minidyn follows the API reference there. A batch that names one table twice,
+    by its name and by an ARN, is one table: each entry is checked and read with its
+    own options, the keys of both are compared for duplicates, and the answer is
+    one list under the name. Local also rejects a null name differently ("Value null at
     'tableName'..."), which the front ends can't tell from an empty one;
     [`docs/adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md`](adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md);
   - the length of an attribute name (#344, `core/attribute_name.go`): at least 1
@@ -333,6 +345,16 @@ ADRs for the layers:
     request validated and compared by its stored key with the requests
     before it (#235, a put and a delete included). The error names the table
     and the position of the repeated request (`request: 3`);
+  - the operands of a key condition (#367,
+    `interpreter.KeyConditionOperandTypeError`): a comparison, BETWEEN or
+    begins_with whose operand is of a type it does not take (a set, a list, a
+    map, a boolean or a null; a number for begins_with, a `size()` included) is
+    `Invalid KeyConditionExpression: Incorrect operand type for operator or
+    function`, naming the first such operand of the text. Local reads the whole
+    expression for it, an OR or a NOT included, before the shape of the
+    condition, the key schema, the types of the key and the placeholders no
+    expression uses, and after the values and the placeholders with no value;
+    an equality takes any type;
   - the shape and types of a key condition, with BETWEEN bounds checked
     first (same type, then lower <= upper, comparing by type);
   - the `ExclusiveStartKey` of a Query or Scan (`Table.validateStartKey`, #171,
@@ -439,8 +461,8 @@ ADRs for the layers:
     (`LimitExceededException`, "Number of global secondary indexes exceeds
     per-table limit"; the one-index-per-request check came before). Then each
     index to create: its capacity, name (3 to 255 letters, digits, `_`, `-`,
-    `.`), projection, key schema shape and key attributes. Last, the settings of the
-    table (capacity, then the on-demand limits). A problem with an index change
+    `.`), projection (as below), key schema shape and key attributes. Last, the
+    settings of the table (capacity, then the on-demand limits). A problem with an index change
     is reported ahead of one with the table settings, as Local does;
   - `CreateTable` (#272, #212; the two caller-breaking checks, definitions in an
     `UpdateTable` that creates an index and no local index on a hash-only table,
@@ -457,7 +479,7 @@ ADRs for the layers:
     indexes (#342): more than 5 fail with "Cannot have more than 5 local
     secondary indexes per table", before any of them is read. Then each LSI in
     order completely: its name (3 to 255 letters, digits, `_`, `-`, `.`), whether the
-    name came before, projection, key schema shape, a range key, the table's
+    name came before, projection (see below), key schema shape, a range key, the table's
     hash key, the definition of its range key. Then the number of global
     indexes: more than 20 fail with "GlobalSecondaryIndex count exceeds the
     per-table limit" (a `ValidationException`, unlike `UpdateTable`'s), before
@@ -465,6 +487,19 @@ ADRs for the layers:
     error as Local has it (an empty LSI list is fine), then each GSI: its
     capacity first, then the same name checks (also against the LSIs),
     projection, key schema shape, then that each key attribute is defined.
+    The projection of an index (#369, `validateProjection`) is read right after
+    its name and before its key schema, in the same order for both kinds of index
+    and for `UpdateTable`: the type must be `INCLUDE`, `ALL` or `KEYS_ONLY`;
+    `NonKeyAttributes` only with `INCLUDE`, and then at least one; each name in
+    order must be present, 1 to 255 bytes and not one listed before (so a repeat
+    ahead of an empty name is the repeat that is reported); and the names listed
+    by all the indexes read so far, this one included, are at most 100. Local
+    counts what each index lists (a name two indexes list counts twice, a key
+    attribute counts, an `ALL` index counts none) and words the error as "No
+    more than 20 attributes per table can be projected into Local Secondary
+    Indices", a text that fits neither the limit nor the kinds of index.
+    Because the count runs index by index, an earlier index's count is reported
+    before a later index's own problems, and a later index's name before its count.
     Then, in `Table.ValidateCreate`, that every definition is a key of the
     table or of an index, then the capacity and the on-demand limits of the
     table. Local words an unused definition as a mismatch of counts that names
@@ -660,6 +695,8 @@ ADRs for the layers:
     (`AddMatcher`, `AddUpdater`) and for a custom interpreter set with
     `SetInterpreter`: they run under the lock too, so they must not call the
     client either.
+  - The `ClientRequestToken` ledger of `TransactWriteItems` (`core.TransactTokens`,
+    #345) is a field of each `Client`, used under the lock; `Reset` clears it.
 - **Why:** a single lock is simple to reason about. minidyn's goal is
   correctness, not throughput.
 - **Check:** does a new public method take the lock before it touches
@@ -858,7 +895,8 @@ ADRs for the layers:
   exactly one operation is checked with the numbers, item by item in request
   order (`core.ValidateWriteValues`), after the emulated failure, because
   Local reports an invalid number in an earlier item before the shape of a
-  later one. Both come before the table lookup. A `ClientRequestToken` that is
+  later one. Both come before the table lookup and before the
+  `ClientRequestToken` lookup (#345). A `ClientRequestToken` that is
   set and empty or over 36 UTF-16 code units (#319) is rejected right after
   the count, before `ReturnConsumedCapacity`
   (`core.ValidateClientRequestToken`; the empty one is a divergence from
@@ -867,16 +905,31 @@ ADRs for the layers:
   Local words an empty list as a null one). Then the entries are walked in
   request order: an entry without a Get (what a null entry decodes to,
   `core.TransactGetNoGetError`) answers before `ReturnConsumedCapacity` and
-  the emulated failure, and the first other problem (a missing table, an
-  empty table name included, an invalid key, a duplicate) answers after them,
-  as in the batches; the walk stops at the first error of either kind.
-  DynamoDB Local ignores an invalid `ReturnConsumedCapacity` on transactions
-  (see `e2e/README.md`), so the order of the mode against the items is
-  pinned by unit tests only.
+  the emulated failure. The first other problem (a missing table, an empty
+  table name included, an invalid key, a duplicate) answers after them, as in
+  the batches; the walk stops at the first error of either kind. A key with a
+  String, a Number or a Binary of another type than the key attribute's (#367)
+  is one of those: Local cancels the transaction with that text as the message
+  of the exception and no cancellation reasons
+  (`core.TransactGetKeyCancellation`; the server leaves the field out of the
+  response), where the rest of the key problems are a ValidationException
+  (#181). It is an item error because the table is looked up to know it, so it
+  answers after the mode and the emulated failure. DynamoDB Local ignores an
+  invalid `ReturnConsumedCapacity` on transactions (see `e2e/README.md`), so
+  the order of the mode against the items is pinned by unit tests only.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.
   Unprocessed-items emulation is the only partial path.
+- **Idempotency (#345):** a `TransactWriteItems` with a `ClientRequestToken`
+  looks the token up after the emulated failure and the per-item validation that needs no
+  table (`core.ValidateWriteValues`), and before the other item checks:
+  the same parameters replay the call without applying it (consumed capacity is
+  then two reads of each target, D12), other parameters fail with
+  `IdempotentParameterMismatchException`, and only a call that applied its
+  writes is remembered, for 10 minutes. The tests' clock is
+  `SetClientRequestTokenClock`, one per front end.
+  [ADR](adr/2026-12-04-emulate-transact-write-idempotency-with-a-token-ledger-in-core.md).
 - **Indexes:** GSIs are written synchronously and are strongly consistent. The
   only emulated delay is `Table.IndexActivationDelay`:
   - `Description` reports a new index as `CREATING` until the delay has

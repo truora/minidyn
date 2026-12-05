@@ -1,10 +1,8 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
-	"io"
-	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -17,32 +15,6 @@ import (
 // with a single attribute and given its two, in a fixed order, on the wire.
 const wireKeyPlaceholder = `{"pk":{"S":"X"}}`
 
-type wireKeyRewrite struct {
-	next http.RoundTripper
-	key  string
-	seen *bool
-}
-
-func (r wireKeyRewrite) RoundTrip(req *http.Request) (*http.Response, error) {
-	raw, err := io.ReadAll(req.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	body := string(raw)
-	if strings.Contains(body, wireKeyPlaceholder) {
-		*r.seen = true
-	}
-
-	body = strings.ReplaceAll(body, wireKeyPlaceholder, r.key)
-
-	req.Body = io.NopCloser(strings.NewReader(body))
-	req.ContentLength = int64(len(body))
-	req.Header.Del("Content-Length")
-
-	return r.next.RoundTrip(req)
-}
-
 const (
 	wireKeyBadNumber = "A value provided cannot be converted into a number"
 	wireKeyEmptySet  = "One or more parameter values were invalid: An string set  may not be empty"
@@ -53,9 +25,13 @@ func wireKeyBatchGet(t *testing.T, endpoint, key string) string {
 
 	var seen bool
 
-	client := newWrappedSDKClient(t, endpoint, func(next http.RoundTripper) http.RoundTripper {
-		return wireKeyRewrite{next: next, key: key, seen: &seen}
-	})
+	client := newWrappedSDKClient(t, endpoint, rewriteBodies(func(body []byte) []byte {
+		if bytes.Contains(body, []byte(wireKeyPlaceholder)) {
+			seen = true
+		}
+
+		return bytes.ReplaceAll(body, []byte(wireKeyPlaceholder), []byte(key))
+	}))
 
 	emptySetSetup(t, client)
 

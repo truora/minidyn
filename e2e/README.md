@@ -7,6 +7,7 @@ the results. They need Docker.
 ```bash
 go run ./tools/run-e2e                            # every parity test
 go run ./tools/run-e2e TestE2E_Item/PutWithGSI    # one test
+go run ./tools/run-e2e -shards auto -count=1      # every parity test, in parallel shards
 ```
 
 `run-e2e` fails when Docker isn't running, rather than skipping every comparison
@@ -15,6 +16,47 @@ to check that the suite builds on a machine without Docker. A plain `go test ./.
 still skips the parity tests without Docker. `run-e2e` also gives `go test` a 45m
 timeout, since the full suite takes longer than the default 10m. Pass `-timeout` to
 override it.
+
+## Running faster: shards and timings
+
+A full run is one `go test` process that runs its tests one after the other. To use
+more of the machine, split the top-level tests into shards that run at the same time:
+
+```bash
+go run ./tools/run-e2e -shards 4 -count=1          # 4 go test processes at once
+go run ./tools/run-e2e -shards auto -count=1       # min(4, NumCPU/2)
+go run ./tools/run-e2e -shard 2/4 -count=1         # only shard 2 of 4 (what CI runs)
+go run ./tools/run-e2e TestE2E_Item -shards 2      # a pattern works too, also TestX/sub
+```
+
+- **One Local per shard.** Each process starts its own DynamoDB Local container. Shards
+  cannot share one: the tests delete every table at the start and use fixed table
+  names. Shards need that many containers' worth of memory (about 200 MiB each) and
+  the Docker CPUs. Stop at 4 unless the machine is idle.
+- **Same output.** The shards' results are merged into one summary and one failure
+  list, as in an unsharded run. `-count=1` is added when you don't pass `-count`, so
+  `go test` does not replay cached results. The default is still one unsharded process.
+- **The split.** `run-e2e` lists the tests that match the pattern (`go test -list`),
+  then deals them out longest first, using the seconds in `e2e/timings.json`. A test
+  that is not in the file goes round-robin in alphabetical order, so a new test is
+  still run, but possibly in an unbalanced shard. The split depends only on the list
+  and the file. A `TestX/sub` pattern lists by its part before the first `/` and runs
+  `sub` in each shard; a `/` inside brackets, as in `(A/x|B/y)`, is not supported.
+- **Trace files.** With `MINIDYN_E2E_TRACE_OUT=f`, shard i writes `f.shardi`.
+- **Timings.** `-timings N` prints the N slowest top-level tests and the N slowest leaf
+  subtests after the summary. `-write-timings` (after a passing run) records the time of
+  every top-level test that ran into `e2e/timings.json`, or the file named by
+  `-timings-file`. Regenerate it from one unsharded run when the suite changes much:
+
+  ```bash
+  go run ./tools/run-e2e -count=1 -timings 20 -write-timings
+  ```
+
+  Times from a shard under load are larger than from an idle run, but they only need to
+  be in proportion.
+- **DynamoDB Local image.** `dynamoDBLocalImage` in `setup.go` is pinned by digest, not
+  `:latest`, so a new Local release cannot change the reference under a run. To move to
+  a newer one, pull it, run the suite, and replace the digest.
 
 ## Known divergences
 
@@ -66,6 +108,37 @@ a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
 
+- **#348, a table ARN in `TransactWriteItems` and `TransactGetItems`**
+  (`TestE2E_TableARNInTransactions`). DynamoDB Local takes the ARN of a table
+  as its name in every operation but these two, where it answers
+  `ResourceNotFoundException` ("Cannot do operations on a non-existent table"),
+  even for the ARN of a table that exists
+  ([awslabs/amazon-dynamodb-local-samples#34](https://github.com/awslabs/amazon-dynamodb-local-samples/issues/34)).
+  minidyn follows the API reference, which says of the `TableName` of every
+  `Put`, `Update`, `Delete`, `ConditionCheck` and `Get`: "You can also provide
+  the Amazon Resource Name (ARN) of the table in this parameter". The region and
+  the account of the ARN are not looked at, as in Local. A transaction that
+  writes one item through the name and through the ARN is the same item twice,
+  and fails as such. Malformed ARNs get Local's answers everywhere else, and a
+  `TransactGetItems` does not check the format of a name, an ARN included
+  (`TestE2E_TableARNMalformed`).
+- **#348, one table named by its name and by its ARN in a batch**
+  (`TestE2E_TableARNAndNameOfOneTableInABatch`). Both engines take the ARN as a
+  key of `RequestItems`. When a batch names one table twice, DynamoDB Local
+  keeps the two requests apart: it compares the keys of each alone, and answers
+  one of the two lists under the plain name in `Responses` (the SDK writes the
+  map in random order, and the entry that comes last wins), so the items of the
+  other are lost. minidyn reads it as one table: the keys of both are read or
+  written, and a key named by both is a duplicate ("Provided list of item keys
+  contains duplicates"). Each entry is validated on its own, as in Local (an
+  empty list, a bad projection, unused placeholders; the empty list is named by
+  the reference the request wrote, ARN included), and read with its own
+  projection, placeholders and consistency. The answer is one list under the
+  plain name and one consumed capacity entry for the table, summed, where Local
+  answers one entry for each reference
+  (`TestE2E_TableARNAndNameOfOneTableInABatchKeepsTheOptionsOfEachEntry`). Keys
+  of the table left unprocessed by the emulation come back together under the
+  name, with the options of the first entry in byte order.
 - **#338, `CONVERT` as an attribute name**
   (`TestE2E_ConvertIsReservedOnlyInMinidyn`). `CONVERT` is on the
   [list of reserved words](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ReservedWords.html),
@@ -163,6 +236,48 @@ engine's behavior separately:
   success on Local; the 36 character maximum is a plain parity case
   (`TestE2E_TransactWriteClientRequestToken`). The exact text of real DynamoDB
   is unverified (#224).
+- **`ClientRequestToken` idempotency of `TransactWriteItems` (#345)**
+  (`TestE2E_TransactWriteClientRequestTokenReplay`, `...Mismatch`,
+  `...IgnoresCallLevelOptions`, `...IsKeptOnlyOnSuccess`, `...ReplayBillsReads`
+  are plain parity cases: both engines replay a token with the same parameters,
+  answer `IdempotentParameterMismatchException` with an empty message for other
+  ones, leave a token free after a call that applied nothing, and bill a repeat
+  of one item as two reads of it). Three differences remain, each with a
+  per-engine test (the third is the last sentence below):
+  - *A repeat of several items of one table*
+    (`TestE2E_TransactWriteClientRequestTokenReplayBillsEveryItem`). The
+    [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
+    says a repeat reports read capacity, and the
+    [transactions guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html#transaction-capacity-handling)
+    says DynamoDB performs two reads of every item. minidyn sums them (three
+    small puts: 6); Local bills the table once (2), as it bills the first call
+    of such a transaction (the entry on batch and transactional billing below).
+  - *A token after its 10 minutes*
+    (`TestE2E_TransactWriteClientRequestTokenExpiryOnLocal`). The reference
+    says a token is valid for 10 minutes and the
+    [idempotency note](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
+    treats a later request with it as a new one; minidyn applies it. Local
+    answers success, applies nothing and never rejects it, whatever its
+    parameters (probed at 10:30 and at 23 minutes, with the same and with other
+    parameters; a repeat inside the window does not extend it). The test waits
+    for the window, so it runs only with `MINIDYN_E2E_SLOW_TOKEN_EXPIRY=1` and
+    `-timeout 20m` and asserts Local's side. Only that opt-in test (about 11
+    minutes) checks Local's side, so run it by hand before a release.
+    minidyn's own window is covered by the unit tests of `core`, `server` and
+    `aws-v2/client` with an injected clock.
+  Tokens are kept for the whole Local process, across tables and tests, so the
+  parity cases use a token no other test uses. Real DynamoDB is unverified
+  (#224). Local validates each item that needs no table before it looks the token
+  up, item by item (an item that sets no operation or two, an invalid number,
+  an empty name value, an item over 400 KB), so a repeat with such an item is
+  that ValidationException, not a mismatch, in both engines
+  (`...Mismatch` cases `EmptyItemAppended`, `TwoOperationsInOneItem`,
+  `NumberBeforeALaterEmptyItem`, `EmptyItemBeforeALaterNumber`,
+  `EmptyNameValue`). Two request-level checks of the expressions still come
+  before the token in Local and after it in minidyn: an unused name
+  (`TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`) and a
+  placeholder key without its `#` or `:` (`ExpressionAttributeNames contains
+  invalid key: Syntax error`); minidyn answers the mismatch first.
 - **Transactional `ConditionCheck` billing**
   (`TestE2E_ConsumedCapacityConditionCheck`). DynamoDB Local bills 2 x the
   read units of the checked item (20 KB item: 10). The

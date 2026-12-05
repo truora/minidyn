@@ -439,6 +439,8 @@ From the repository root:
 go test ./e2e/... -v
 ```
 
+`go run ./tools/run-e2e` runs the same tests and prints only failures; `-shards auto` runs them in parallel shards, each with its own DynamoDB Local (see [`e2e/README.md`](e2e/README.md)).
+
 If Docker is unavailable, those tests **skip** after `docker info` fails (so the comparison against DynamoDB Local is not run).
 
 #### Install and run `amazon/dynamodb-local` yourself

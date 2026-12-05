@@ -125,6 +125,8 @@ func mapDynamoToTypesProjection(input *dynamodbtypes.Projection) *types.Projecti
 	}
 }
 
+// mapDynamoToTypesStringSlice keeps every entry, an empty one too: DynamoDB rejects an empty name
+// an index projects (#369), which a nil entry would turn into another error.
 func mapDynamoToTypesStringSlice(input []string) []*string {
 	if len(input) == 0 {
 		return nil
@@ -133,7 +135,7 @@ func mapDynamoToTypesStringSlice(input []string) []*string {
 	output := []*string{}
 
 	for _, str := range input {
-		output = append(output, toString(str))
+		output = append(output, aws.String(str))
 	}
 
 	return output
@@ -879,6 +881,8 @@ func mapKnownError(err error) error {
 		return checkErr
 	case "ResourceNotFoundException":
 		return &dynamodbtypes.ResourceNotFoundException{Message: aws.String(intErr.Message())}
+	case "IdempotentParameterMismatchException":
+		return &dynamodbtypes.IdempotentParameterMismatchException{Message: aws.String(intErr.Message())}
 	default:
 		return &smithy.GenericAPIError{Code: intErr.Code(), Message: intErr.Message()}
 	}

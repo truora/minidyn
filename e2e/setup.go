@@ -23,7 +23,11 @@ import (
 	"github.com/truora/minidyn/server"
 )
 
-const dynamoDBLocalImage = "amazon/dynamodb-local:latest"
+// dynamoDBLocalImage is pinned by digest, so a new upstream release cannot change the parity
+// reference under a CI run (#341). It is the multi-arch index of the 3.3.2 image that
+// amazon/dynamodb-local:latest pointed to when it was pinned. To move to a newer Local, pull
+// it, check the suite against it, and replace the digest.
+const dynamoDBLocalImage = "amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86"
 
 // setupMinidynEndpoint starts an httptest.Server with server.NewServer and returns its URL.
 func setupMinidynEndpoint(t *testing.T) string {

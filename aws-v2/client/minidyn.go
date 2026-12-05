@@ -200,6 +200,18 @@ func SetIndexActivationDelay(client FakeClient, delay time.Duration) {
 	fakeClient.setIndexActivationDelay(delay)
 }
 
+// SetClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
+// ClientRequestToken is measured with, so a test can move time without sleeping. A nil clock
+// restores the wall clock.
+func SetClientRequestTokenClock(client FakeClient, now func() time.Time) {
+	fakeClient, ok := client.(*Client)
+	if !ok {
+		panic("SetClientRequestTokenClock: invalid client type")
+	}
+
+	fakeClient.setClientRequestTokenClock(now)
+}
+
 // ClearTable removes all data from a specific table
 func ClearTable(client FakeClient, tableName string) error {
 	fakeClient, ok := client.(*Client)

@@ -53,6 +53,30 @@ jobs:
         go run ./tools/generate_requests
         git diff --exit-code server/requests.go
 
+  # Parity tests against DynamoDB Local, in 6 shards that run at once: each shard starts its own
+  # Local container (the tests delete every table, so containers cannot be shared). The split
+  # follows e2e/timings.json (the slowest test takes about 5 minutes, so more shards would not
+  # help); regenerate it with -write-timings when the suite changes much.
+  # Docker is preinstalled on ubuntu-latest, so testcontainers needs no setup. fail-fast is off
+  # so one failing shard does not hide the others' results.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.27'
+
+    - name: Parity tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+      run: go run ./tools/run-e2e -shard ${{ matrix.shard }}/${{ strategy.job-total }} -count=1
+
   # int is 32 bits on 386, as in TinyGo's WebAssembly build: arithmetic on exponents and sizes
   # must not wrap there. The runner executes 386 binaries natively. tools/ is left out, as in
   # check_coverage.sh: parity-surface type-checks the SDK, which needs cgo for 386.

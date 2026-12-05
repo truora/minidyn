@@ -114,6 +114,17 @@ func (s *Server) SetIndexActivationDelay(delay time.Duration) {
 	s.client.setIndexActivationDelay(delay)
 }
 
+// SetClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
+// ClientRequestToken is measured with, so a test can move time without sleeping. A nil clock
+// restores the wall clock.
+func (s *Server) SetClientRequestTokenClock(now func() time.Time) {
+	if s == nil || s.client == nil {
+		return
+	}
+
+	s.client.setClientRequestTokenClock(now)
+}
+
 // ClearTable removes all data from a table and its indexes using the in-memory client.
 func (s *Server) ClearTable(tableName string) error {
 	if s == nil || s.client == nil {

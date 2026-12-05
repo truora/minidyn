@@ -101,12 +101,15 @@ type cancellationCoder interface {
 type cancellingError struct {
 	inner types.Error
 	code  string
+	// cause is the error the validation error was made of, for errors.Is.
+	cause error
 }
 
 func (e cancellingError) Error() string   { return e.inner.Error() }
 func (e cancellingError) Code() string    { return e.inner.Code() }
 func (e cancellingError) Message() string { return e.inner.Message() }
 func (e cancellingError) OrigErr() error  { return e.inner.OrigErr() }
+func (e cancellingError) Unwrap() error   { return e.cause }
 
 func (e cancellingError) CancellationCode() string { return e.code }
 
@@ -120,6 +123,23 @@ func CancellationCodeOf(err error) string {
 	return ""
 }
 
+// TransactGetKeyCancellation reports whether err, the error of the key of a TransactGetItems Get, is
+// one DynamoDB answers with a TransactionCanceledException that has no cancellation reasons instead
+// of a ValidationException, and returns its message. DynamoDB Local does so for a key attribute
+// that holds a String, a Number or a Binary of another type than the one declared (#367). The other
+// problems of a key, among them a set where a scalar goes, stay a ValidationException.
+func TransactGetKeyCancellation(err error) (message string, ok bool) {
+	if !errors.Is(err, ErrKeyTypeMismatch) {
+		return "", false
+	}
+
+	if verr, ok := errors.AsType[types.Error](err); ok {
+		return verr.Message(), true
+	}
+
+	return err.Error(), true
+}
+
 // validationFailure is err as a ValidationException. A type mismatch of a key or of an index key,
 // and a primary key over the size limit, carry the ValidationError code of a transaction item.
 // An update whose item is over the size limit carries it too (#320). An index key over the limit
@@ -128,7 +148,7 @@ func validationFailure(err error) error {
 	verr := types.NewError("ValidationException", err.Error(), nil)
 
 	if errors.Is(err, ErrIndexKeyTypeMismatch) || errors.Is(err, ErrKeyTypeMismatch) || errors.Is(err, ErrPrimaryKeySize) || errors.Is(err, ErrUpdateItemSize) {
-		return cancellingError{inner: verr, code: CancellationReasonCodeValidationError}
+		return cancellingError{inner: verr, code: CancellationReasonCodeValidationError, cause: err}
 	}
 
 	return verr

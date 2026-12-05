@@ -13,10 +13,10 @@ import (
 )
 
 // A transactional ConditionCheck or Get with an invalid key fails as a ValidationException
-// (not as a cancelled transaction, except a ConditionCheck key type mismatch, whose item is
-// cancelled with ValidationError), with the message of the same key in a GetItem. This pins
-// current behavior; DynamoDB Local answers TransactionCanceledException for most
-// TransactGetItems key errors and for a ConditionCheck key type mismatch (see #181).
+// (not as a cancelled transaction, except a key type mismatch: a ConditionCheck item is cancelled
+// with ValidationError, and a Get cancels the transaction with no reasons, #367), with the message
+// of the same key in a GetItem. This pins current behavior; DynamoDB Local answers
+// TransactionCanceledException for most TransactGetItems key errors (see #181).
 func TestTransactInvalidKeys(t *testing.T) {
 	client := setupClient(tableName)
 
@@ -101,9 +101,29 @@ func requireTransactKeyErrors(t *testing.T, client FakeClient, table string, tes
 			_, err := client.TransactGetItems(context.Background(), &dynamodb.TransactGetItemsInput{
 				TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(table), Key: tt.key}}},
 			})
+			if tt.name == "WrongType" || tt.name == "WrongRangeType" {
+				// DynamoDB cancels the transaction, with no reason per item (#367).
+				requireGetKeyTypeMismatch(t, err, tt.want)
+
+				return
+			}
+
 			requireValidationError(t, err, tt.want)
 		})
 	}
+}
+
+// requireGetKeyTypeMismatch requires the TransactionCanceledException DynamoDB Local answers a
+// TransactGetItems with whose key has a scalar of the wrong type: the text of the type mismatch as
+// the message of the exception, and no cancellation reasons.
+func requireGetKeyTypeMismatch(t *testing.T, err error, want string) {
+	t.Helper()
+
+	var canceled *dynamodbtypes.TransactionCanceledException
+
+	require.ErrorAs(t, err, &canceled)
+	require.Equal(t, want, aws.ToString(canceled.Message))
+	require.Nil(t, canceled.CancellationReasons)
 }
 
 // The same guard on a table with a hash and a range key.
@@ -147,4 +167,60 @@ func requireValidationError(t *testing.T, err error, want string) {
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, "ValidationException", apiErr.ErrorCode())
 	require.Equal(t, want, apiErr.ErrorMessage())
+}
+
+// A TransactGetItems whose key holds a String, a Number or a Binary of another type than the key
+// attribute's cancels the transaction with the type mismatch as its message and no reasons, ahead
+// of ReturnConsumedCapacity and of any item after it, as DynamoDB Local does (#367). The other
+// problems of an item keep their order.
+func TestTransactGetItemsKeyTypeMismatchOrder(t *testing.T) {
+	client := setupClient(tableName)
+	require.NoError(t, ensurePokemonTable(client))
+	require.NoError(t, createPokemon(client, pokemon{ID: "001", Name: "Bulbasaur"}))
+
+	good := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: "001"}}
+	wrong := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberN{Value: "1"}}
+	binary := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberB{Value: []byte("a")}}
+	set := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberSS{Value: []string{"a"}}}
+	badNumber := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberN{Value: "abc"}}
+	get := func(table string, key map[string]dynamodbtypes.AttributeValue) dynamodbtypes.TransactGetItem {
+		return dynamodbtypes.TransactGetItem{Get: &dynamodbtypes.Get{TableName: aws.String(table), Key: key}}
+	}
+	const mismatch = "One or more parameter values were invalid: Type mismatch for key | field: id; expected: S; actual: "
+
+	tests := []struct {
+		name     string
+		items    []dynamodbtypes.TransactGetItem
+		capacity dynamodbtypes.ReturnConsumedCapacity
+		want     string // the message of a cancelled transaction
+		invalid  string // the message of a ValidationException
+	}{
+		{name: "Wrong", items: []dynamodbtypes.TransactGetItem{get(tableName, wrong)}, want: mismatch + "N"},
+		{name: "Binary", items: []dynamodbtypes.TransactGetItem{get(tableName, binary)}, want: mismatch + "B"},
+		{name: "AfterAValidOne", items: []dynamodbtypes.TransactGetItem{get(tableName, good), get(tableName, wrong)}, want: mismatch + "N"},
+		{name: "BeforeABadNumber", items: []dynamodbtypes.TransactGetItem{get(tableName, wrong), get(tableName, badNumber)}, want: mismatch + "N"},
+		{name: "BeforeASet", items: []dynamodbtypes.TransactGetItem{get(tableName, wrong), get(tableName, set)}, want: mismatch + "N"},
+		{name: "BeforeAMissingTable", items: []dynamodbtypes.TransactGetItem{get(tableName, wrong), get("nope", good)}, want: mismatch + "N"},
+		{name: "AfterABadNumber", items: []dynamodbtypes.TransactGetItem{get(tableName, badNumber), get(tableName, wrong)}, invalid: "A value provided cannot be converted into a number | path: id; number: abc"},
+		{name: "AfterAMissingTable", items: []dynamodbtypes.TransactGetItem{get("nope", good), get(tableName, wrong)}},
+		{name: "AfterADuplicate", items: []dynamodbtypes.TransactGetItem{get(tableName, good), get(tableName, good), get(tableName, wrong)}, invalid: "Transaction request cannot include multiple operations on one item"},
+		{name: "ASetIsNotAMismatch", items: []dynamodbtypes.TransactGetItem{get(tableName, set)}, invalid: "Invalid attribute value type | field: id; expected: S; actual: SS"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := client.TransactGetItems(context.Background(), &dynamodb.TransactGetItemsInput{
+				TransactItems: tt.items, ReturnConsumedCapacity: tt.capacity,
+			})
+
+			switch {
+			case tt.want != "":
+				requireGetKeyTypeMismatch(t, err, tt.want)
+			case tt.invalid != "":
+				requireValidationError(t, err, tt.invalid)
+			default:
+				require.ErrorContains(t, err, "ResourceNotFoundException")
+			}
+		})
+	}
 }

@@ -3,9 +3,6 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,46 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nullEntryTransport sends every empty entry ({}) of a request body as null. The SDK will not
-// serialize a null entry in a list, so a request with one is built with an empty entry and the
-// body is edited on the way out. It wraps the transport of the client it is set on, so a traced
-// client (MINIDYN_E2E_TRACE) still records the request.
-type nullEntryTransport struct{ next http.RoundTripper }
-
-func (n nullEntryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body == nil {
-		return n.next.RoundTrip(req)
-	}
-
-	body, err := io.ReadAll(req.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	_ = req.Body.Close()
-
-	body = bytes.ReplaceAll(body, []byte("{}"), []byte("null"))
-
-	req = req.Clone(req.Context())
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	req.ContentLength = int64(len(body))
-	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
-
-	return n.next.RoundTrip(req)
-}
-
 // nullEntries sends every empty entry ({}) of a request as null, and does not retry: DynamoDB
-// Local answers such a request with a 500. It copies the *http.Client of the client it is applied
-// to and swaps only its transport.
-func nullEntries(o *dynamodb.Options) {
-	httpClient, ok := o.HTTPClient.(*http.Client)
-	if !ok {
-		panic(fmt.Sprintf("the e2e client's HTTP client is %T, not *http.Client", o.HTTPClient))
-	}
+// Local answers such a request with a 500. The SDK will not serialize a null entry in a list, so
+// a request with one is built with an empty entry and the body is edited on the way out.
+var nullEntries = func(o *dynamodb.Options) {
+	withRewrittenBody(func(body []byte) []byte {
+		return bytes.ReplaceAll(body, []byte("{}"), []byte("null"))
+	})(o)
 
-	wrapped := *httpClient
-	wrapped.Transport = nullEntryTransport{next: httpClient.Transport}
-	o.HTTPClient = &wrapped
 	o.RetryMaxAttempts = 1
 	skipClientValidation(o)
 }

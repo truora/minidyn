@@ -122,12 +122,10 @@ func TestE2E_TableDefinitionsLocalFails(t *testing.T) {
 		}
 
 		// the SDK can't send a null entry: the only index of the list becomes one
-		wrap := func(next http.RoundTripper) http.RoundTripper {
-			return rewriteBody{
-				next: next, from: []string{`"GlobalSecondaryIndexes":[{"IndexName":"by-gk","KeySchema":[{"AttributeName":"gk","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}]`},
-				to: []string{`"GlobalSecondaryIndexes":[null]`},
-			}
-		}
+		wrap := rewriteBodies(replaceInBody(
+			[]string{`"GlobalSecondaryIndexes":[{"IndexName":"by-gk","KeySchema":[{"AttributeName":"gk","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}]`},
+			[]string{`"GlobalSecondaryIndexes":[null]`},
+		))
 
 		defOnEach(t, wrap, create, contains("ValidationException: Invalid table/index name."), contains(internalFailure))
 	})

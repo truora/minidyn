@@ -28,6 +28,8 @@ type Client struct {
 	tableFailureErrs     map[string]error
 	unprocessedMatchers  map[string]func(int, map[string]*AttributeValue) bool
 	indexActivationDelay time.Duration
+	// tokens remembers the ClientRequestToken of every successful TransactWriteItems (#345).
+	tokens core.TransactTokens
 }
 
 // NewClient creates a new in-memory DynamoDB-compatible client used by the HTTP server.
@@ -171,6 +173,15 @@ func (c *Client) batchEmulationLocked(tables ...string) batchEmulation {
 	return snap
 }
 
+// setClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
+// ClientRequestToken is measured with. A nil clock restores the wall clock.
+func (c *Client) setClientRequestTokenClock(now func() time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.tokens.SetClock(now)
+}
+
 func (c *Client) setIndexActivationDelay(delay time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -184,9 +195,185 @@ func (c *Client) setIndexActivationDelay(delay time.Duration) {
 
 // Table helpers
 
+// withTableARN returns input with the name of the table an ARN stands for in place of the ARN: a
+// table is named by its ARN wherever DynamoDB takes a table name (#348). Everything after it, the
+// failures armed for the table, the lookup, the capacity and the names in the answer, goes by the
+// name of the table, as DynamoDB Local answers. What is not the ARN of a table is left as it is, for
+// the check of the name to report. input is not changed: a request that names its table by ARN is
+// copied.
+func withTableARN[T any](input *T, table func(*T) **string) *T {
+	name := aws.ToString(*table(input))
+
+	resolved := core.TableNameOf(name)
+	if resolved == name {
+		return input
+	}
+
+	out := *input
+	*table(&out) = &resolved
+
+	return &out
+}
+
+// withBatchWriteTableARNs names the tables of a BatchWriteItem by their names, where the request
+// names them by ARN. A table named twice, by its name and by an ARN, is one table with the requests
+// of both, so its keys are compared with each other. DynamoDB Local keeps them apart (#348).
+func withBatchWriteTableARNs(input *BatchWriteItemInput) *BatchWriteItemInput {
+	if !namesATableARN(input.RequestItems) {
+		return input
+	}
+
+	requests := make(map[string][]WriteRequest, len(input.RequestItems))
+
+	for _, ref := range tableNames(input.RequestItems) {
+		name := core.TableNameOf(ref)
+
+		if reqs, merged := requests[name]; merged {
+			requests[name] = append(reqs[:len(reqs):len(reqs)], input.RequestItems[ref]...)
+		} else {
+			requests[name] = input.RequestItems[ref]
+		}
+	}
+
+	out := *input
+	out.RequestItems = requests
+
+	return &out
+}
+
+// validateBatchWriteLists rejects an entry of a BatchWriteItem without requests when the batch
+// names a table by its ARN, by the reference the request wrote, as Local does. It comes before the
+// entries of one table are merged, where an empty list would go away in the other.
+func validateBatchWriteLists(requestItems map[string][]WriteRequest) error {
+	if !namesATableARN(requestItems) {
+		return nil
+	}
+
+	return mapKnownError(core.ValidateBatchWriteLists(listLengths(requestItems)))
+}
+
+// listLengths is the length of the list of each entry of a batch.
+func listLengths[V any](requestItems map[string][]V) map[string]int {
+	lengths := make(map[string]int, len(requestItems))
+	for ref, list := range requestItems {
+		lengths[ref] = len(list)
+	}
+
+	return lengths
+}
+
+// namesATableARN reports whether a key of a batch is the ARN of a table.
+func namesATableARN[V any](requestItems map[string]V) bool {
+	for ref := range requestItems {
+		if core.TableNameOf(ref) != ref {
+			return true
+		}
+	}
+
+	return false
+}
+
+// withTransactWriteTableARNs names the table of every operation of a TransactWriteItems by its
+// name, where the request names it by ARN. DynamoDB Local answers a missing table to an ARN here;
+// the API reference takes it (#348).
+func withTransactWriteTableARNs(input *TransactWriteItemsInput) *TransactWriteItemsInput {
+	named := false
+
+	for _, item := range input.TransactItems {
+		for _, ref := range transactWriteOperationTables(item) {
+			named = named || core.TableNameOf(ref) != ref
+		}
+	}
+
+	if !named {
+		return input
+	}
+
+	items := make([]TransactWriteItem, len(input.TransactItems))
+
+	for i, item := range input.TransactItems {
+		if item.Put != nil {
+			put := *item.Put
+			put.TableName = resolvedTable(put.TableName)
+			item.Put = &put
+		}
+
+		if item.Update != nil {
+			update := *item.Update
+			update.TableName = resolvedTable(update.TableName)
+			item.Update = &update
+		}
+
+		if item.Delete != nil {
+			del := *item.Delete
+			del.TableName = resolvedTable(del.TableName)
+			item.Delete = &del
+		}
+
+		if item.ConditionCheck != nil {
+			check := *item.ConditionCheck
+			check.TableName = resolvedTable(check.TableName)
+			item.ConditionCheck = &check
+		}
+
+		items[i] = item
+	}
+
+	out := *input
+	out.TransactItems = items
+
+	return &out
+}
+
+// withTransactGetTableARNs is withTransactWriteTableARNs for a TransactGetItems.
+func withTransactGetTableARNs(input *TransactGetItemsInput) *TransactGetItemsInput {
+	named := false
+
+	for _, item := range input.TransactItems {
+		if item.Get != nil {
+			named = named || core.TableNameOf(aws.ToString(item.Get.TableName)) != aws.ToString(item.Get.TableName)
+		}
+	}
+
+	if !named {
+		return input
+	}
+
+	items := make([]TransactGetItem, len(input.TransactItems))
+
+	for i, item := range input.TransactItems {
+		if item.Get != nil {
+			get := *item.Get
+			get.TableName = resolvedTable(get.TableName)
+			item.Get = &get
+		}
+
+		items[i] = item
+	}
+
+	out := *input
+	out.TransactItems = items
+
+	return &out
+}
+
+// resolvedTable is the name of the table a reference stands for, as core.TableNameOf.
+func resolvedTable(ref *string) *string {
+	if ref == nil {
+		return nil
+	}
+
+	name := core.TableNameOf(aws.ToString(ref))
+	if name == *ref {
+		return ref
+	}
+
+	return &name
+}
+
 // checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the
 // first check of the request after an emulated failure (D13), ahead of its expressions and the
-// lookup of the table. A table ARN passes: what it names is up to the lookup of the table (#348).
+// lookup of the table. A table ARN is checked as DynamoDB Local does (#348).
 func checkTableName(name string) error {
 	return mapKnownError(core.ValidateTableReference(name))
 }
@@ -267,6 +454,8 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	input = withTableARN(input, func(in *UpdateTableInput) **string { return &in.TableName })
+
 	tableName := aws.ToString(input.TableName)
 
 	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
@@ -300,6 +489,8 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	input = withTableARN(input, func(in *DeleteTableInput) **string { return &in.TableName })
+
 	tableName := aws.ToString(input.TableName)
 
 	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
@@ -331,6 +522,8 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (*DescribeTableOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	input = withTableARN(input, func(in *DescribeTableInput) **string { return &in.TableName })
 
 	tableName := aws.ToString(input.TableName)
 
@@ -410,12 +603,16 @@ func (c *Client) Reset() {
 		table.ForgetNativeRegistrations()
 		delete(c.tables, name)
 	}
+
+	c.tokens.Reset()
 }
 
 // PutItem inserts or replaces an item.
 func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	input = withTableARN(input, func(in *PutItemInput) **string { return &in.TableName })
 
 	return c.putItemLocked(ctx, input)
 }
@@ -483,6 +680,8 @@ func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItem
 func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	input = withTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
 
 	return c.deleteItemLocked(ctx, input)
 }
@@ -556,6 +755,8 @@ func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*D
 func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*UpdateItemOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	input = withTableARN(input, func(in *UpdateItemInput) **string { return &in.TableName })
 
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
@@ -648,6 +849,8 @@ func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutp
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	input = withTableARN(input, func(in *GetItemInput) **string { return &in.TableName })
+
 	return c.getItemLocked(ctx, input)
 }
 
@@ -714,6 +917,8 @@ func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*G
 func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	input = withTableARN(input, func(in *QueryInput) **string { return &in.TableName })
 
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
@@ -782,6 +987,8 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	input = withTableARN(input, func(in *ScanInput) **string { return &in.TableName })
 
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
@@ -870,6 +1077,10 @@ func validateBatchWriteItemInput(input *BatchWriteItemInput) error {
 		return nil
 	}
 
+	if err := validateBatchWriteLists(input.RequestItems); err != nil {
+		return err
+	}
+
 	count := 0
 
 	for _, reqs := range input.RequestItems {
@@ -917,6 +1128,8 @@ func (c *Client) BatchWriteItem(ctx context.Context, input *BatchWriteItemInput)
 	if err := validateBatchWriteItemInput(input); err != nil {
 		return nil, err
 	}
+
+	input = withBatchWriteTableARNs(input)
 
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 	if modeErr != nil {
@@ -1048,8 +1261,8 @@ func tableNames[V any](requestItems map[string]V) []string {
 }
 
 // validateBatchGetKeys runs the checks DynamoDB makes on the keys of a BatchGetItem before it looks
-// at any of them (core.ValidateBatchGetKeys), and returns the keys it mapped, by table, for the
-// read.
+// at any of them (core.ValidateBatchGetKeys), and returns the keys it mapped, by the reference of
+// each entry, for the read.
 func validateBatchGetKeys(requestItems map[string]KeysAndAttributes) (map[string][]map[string]*types.Item, error) {
 	requests := make(map[string][]map[string]*types.Item, len(requestItems))
 
@@ -1064,6 +1277,20 @@ func validateBatchGetKeys(requestItems map[string]KeysAndAttributes) (map[string
 
 	if err := core.ValidateBatchGetKeys(requests); err != nil {
 		return nil, mapKnownError(err)
+	}
+
+	// the entries of one table, by its name and by its ARN, are one list of keys for the duplicates
+	if len(batchTableNames(requestItems)) < len(requestItems) {
+		merged := make(map[string][]map[string]*types.Item, len(requestItems))
+
+		for _, ref := range tableNames(requests) {
+			name := core.TableNameOf(ref)
+			merged[name] = append(merged[name], requests[ref]...)
+		}
+
+		if err := core.ValidateBatchGetKeys(merged); err != nil {
+			return nil, mapKnownError(err)
+		}
 	}
 
 	return requests, nil
@@ -1084,7 +1311,10 @@ func (c *Client) BatchGetItem(ctx context.Context, input *BatchGetItemInput) (*B
 		return nil, mapKnownError(modeErr)
 	}
 
-	names := tableNames(input.RequestItems)
+	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
+	// own. One table named twice is read entry by entry and answered once, by its name (#348).
+	refs := tableNames(input.RequestItems)
+	names := batchTableNames(input.RequestItems)
 
 	emulation := c.batchEmulationLocked(names...)
 	if emulation.failErr != nil {
@@ -1096,25 +1326,30 @@ func (c *Client) BatchGetItem(ctx context.Context, input *BatchGetItemInput) (*B
 		return nil, err
 	}
 
-	responses := map[string][]map[string]*AttributeValue{}
+	responses := make(map[string][]map[string]*AttributeValue, len(names))
+	for _, name := range names {
+		responses[name] = []map[string]*AttributeValue{}
+	}
+
 	unprocessed := map[string]KeysAndAttributes{}
 	unitsByTable := map[string]float64{}
+	read := map[string]int{}
 
-	for _, tableName := range names {
-		reqs := input.RequestItems[tableName]
+	for _, ref := range refs {
+		tableName := core.TableNameOf(ref)
+		reqs := input.RequestItems[ref]
 
-		tableResponses, unprocessedKeys, units, err := c.batchGetItemForTable(ctx, tableName, reqs, keys[tableName], emulation, mode)
+		tableResponses, unprocessedKeys, units, err := c.batchGetItemForTable(ctx, tableName, reqs, keys[ref], read[tableName], emulation, mode)
 		if err != nil {
 			return nil, err
 		}
 
-		responses[tableName] = tableResponses
+		read[tableName] += len(reqs.Keys)
+		responses[tableName] = append(responses[tableName], tableResponses...)
 		unitsByTable[tableName] += units
 
 		if len(unprocessedKeys) > 0 {
-			tableUnprocessed := reqs
-			tableUnprocessed.Keys = unprocessedKeys
-			unprocessed[tableName] = tableUnprocessed
+			unprocessed[tableName] = withUnprocessedKeys(unprocessed, tableName, reqs, unprocessedKeys)
 		}
 	}
 
@@ -1125,8 +1360,34 @@ func (c *Client) BatchGetItem(ctx context.Context, input *BatchGetItemInput) (*B
 	}, nil
 }
 
-// batchGetItemForTable reads one table of a BatchGetItem. Callers must hold c.mu.
-func (c *Client) batchGetItemForTable(ctx context.Context, tableName string, reqs KeysAndAttributes, keys []map[string]*types.Item, emulation batchEmulation, mode capacity.Mode) ([]map[string]*AttributeValue, []map[string]*AttributeValue, float64, error) {
+// withUnprocessedKeys is the entry of UnprocessedKeys of a table with the keys of an entry of the
+// batch left to retry: the keys go together under the name, with the options of the first entry.
+func withUnprocessedKeys(unprocessed map[string]KeysAndAttributes, tableName string, reqs KeysAndAttributes, keys []map[string]*AttributeValue) KeysAndAttributes {
+	again, retried := unprocessed[tableName]
+	if !retried {
+		again = reqs
+		again.Keys = nil
+	}
+
+	again.Keys = append(again.Keys, keys...)
+
+	return again
+}
+
+// batchTableNames lists the table of each entry of a batch, by name, once each.
+func batchTableNames[V any](requestItems map[string]V) []string {
+	names := make([]string, 0, len(requestItems))
+	for ref := range requestItems {
+		names = append(names, core.TableNameOf(ref))
+	}
+
+	slices.Sort(names)
+
+	return slices.Compact(names)
+}
+
+// batchGetItemForTable reads one entry of a BatchGetItem. Callers must hold c.mu.
+func (c *Client) batchGetItemForTable(ctx context.Context, tableName string, reqs KeysAndAttributes, keys []map[string]*types.Item, first int, emulation batchEmulation, mode capacity.Mode) ([]map[string]*AttributeValue, []map[string]*AttributeValue, float64, error) {
 	read, err := c.batchGetTable(tableName, reqs, keys)
 	if err != nil {
 		return nil, nil, 0, err
@@ -1139,7 +1400,8 @@ func (c *Client) batchGetItemForTable(ctx context.Context, tableName string, req
 	units := 0.0
 
 	for i, key := range reqs.Keys {
-		if emulation.unprocessed(tableName, i, key) {
+		// the keys of a table named twice go on counting where the entry before stopped (first)
+		if emulation.unprocessed(tableName, first+i, key) {
 			unprocessedKeys = append(unprocessedKeys, key)
 
 			continue
@@ -1293,9 +1555,12 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	input = withTransactWriteTableARNs(input)
+
 	// The order is the batches' (D13): the item count, the ClientRequestToken length
-	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. That pass checks the numbers and that the item sets exactly one
-	// operation together, in request order, as DynamoDB Local does (#291). A
+	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. The first pass checks the
+	// numbers and that the item sets exactly one operation together, in request order, as DynamoDB
+	// Local does (#291), and it comes before the ClientRequestToken lookup (#345). A
 	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
 	// the single-item operations.
 	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
@@ -1316,9 +1581,14 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	}
 
 	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
-	// item by item, before any other problem.
+	// item by item, before the ClientRequestToken is looked up and before any other problem (#345).
 	if err := core.ValidateWriteValues(transactWriteValues(input.TransactItems)); err != nil {
 		return nil, mapKnownError(err)
+	}
+
+	fingerprint, replay, tokenErr := c.checkClientRequestToken(input, mode)
+	if tokenErr != nil || replay != nil {
+		return replay, tokenErr
 	}
 
 	if err := validateTransactReturnValuesOnConditionCheckFailure(input.TransactItems); err != nil {
@@ -1332,14 +1602,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 
 	// Sizes are measured before the writes: a delete bills the item it removes and an update
 	// the larger of the item before and after.
-	var targets []capacity.WriteTarget
-	if mode != capacity.ModeNone {
-		targets = transactWriteTargets(input.TransactItems)
-
-		for i := range targets {
-			targets[i].Snapshot(c.tableOrNil)
-		}
-	}
+	targets := c.snapshotWriteTargets(mode, input.TransactItems)
 
 	var execErr error
 
@@ -1360,6 +1623,31 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		}
 	}
 
+	c.tokens.Remember(input.ClientRequestToken, fingerprint)
+
+	return &TransactWriteItemsOutput{
+		ConsumedCapacity: wireConsumedList(c.transactWriteConsumed(mode, targets)),
+	}, nil
+}
+
+// snapshotWriteTargets measures the items a transaction is about to write, when the caller asked
+// for consumed capacity.
+func (c *Client) snapshotWriteTargets(mode capacity.Mode, items []TransactWriteItem) []capacity.WriteTarget {
+	if mode == capacity.ModeNone {
+		return nil
+	}
+
+	targets := transactWriteTargets(items)
+
+	for i := range targets {
+		targets[i].Snapshot(c.tableOrNil)
+	}
+
+	return targets
+}
+
+// transactWriteConsumed bills the writes of a transaction that has been applied.
+func (c *Client) transactWriteConsumed(mode capacity.Mode, targets []capacity.WriteTarget) []*capacity.Consumed {
 	acc := capacity.NewWriteAccumulator()
 
 	for i := range targets {
@@ -1367,9 +1655,110 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		acc.AddTransact(targets[i].Table, size, indexes)
 	}
 
-	return &TransactWriteItemsOutput{
-		ConsumedCapacity: wireConsumedList(acc.Consumed(mode)),
-	}, nil
+	return acc.Consumed(mode)
+}
+
+// checkClientRequestToken is the idempotency step of TransactWriteItems (#345). A token that was
+// used by an earlier call that applied its writes replays that call (the output returned) or, with
+// other parameters, is rejected, before any item is looked at, as in DynamoDB Local. It also
+// returns the fingerprint the call must remember once it succeeds. A call that fails is not
+// remembered, so the retry of an emulated failure applies.
+func (c *Client) checkClientRequestToken(input *TransactWriteItemsInput, mode capacity.Mode) (core.Fingerprint, *TransactWriteItemsOutput, error) {
+	if input.ClientRequestToken == nil {
+		return core.Fingerprint{}, nil, nil
+	}
+
+	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(input.TransactItems))
+
+	replay, err := c.tokens.Check(input.ClientRequestToken, fingerprint)
+	if err != nil {
+		return fingerprint, nil, mapKnownError(err)
+	}
+
+	if replay {
+		return fingerprint, &TransactWriteItemsOutput{
+			ConsumedCapacity: c.transactReplayConsumed(mode, input.TransactItems),
+		}, nil
+	}
+
+	return fingerprint, nil, nil
+}
+
+// transactReplayConsumed is the consumed capacity of a TransactWriteItems that repeats an earlier
+// call with the same ClientRequestToken: the API reference says a repeat reports read capacity.
+// Each target costs two reads of the item stored now (D12).
+func (c *Client) transactReplayConsumed(mode capacity.Mode, items []TransactWriteItem) []ConsumedCapacity {
+	if mode == capacity.ModeNone {
+		return nil
+	}
+
+	unitsByTable := map[string]float64{}
+
+	for _, target := range transactWriteTargets(items) {
+		unitsByTable[target.Table] += target.TransactReadUnits(c.tableOrNil)
+	}
+
+	return wireConsumedSlice(mode, unitsByTable)
+}
+
+// transactWriteOps maps the operations of a transaction to what the ClientRequestToken is bound
+// to, one list of operations per item: an empty item and an item that sets several operations
+// keep their boundaries.
+func transactWriteOps(items []TransactWriteItem) [][]core.TransactWriteOp {
+	groups := make([][]core.TransactWriteOp, 0, len(items))
+
+	for _, item := range items {
+		var ops []core.TransactWriteOp
+
+		if item.Put != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemPut, Table: aws.ToString(item.Put.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.Put.Item),
+				ConditionExpression:                 item.Put.ConditionExpression,
+				Names:                               item.Put.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Put.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.Update != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemUpdate, Table: aws.ToString(item.Update.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.Update.Key),
+				UpdateExpression:                    item.Update.UpdateExpression,
+				ConditionExpression:                 item.Update.ConditionExpression,
+				Names:                               item.Update.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Update.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.Delete != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemDelete, Table: aws.ToString(item.Delete.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.Delete.Key),
+				ConditionExpression:                 item.Delete.ConditionExpression,
+				Names:                               item.Delete.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Delete.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.ConditionCheck != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemConditionCheck, Table: aws.ToString(item.ConditionCheck.TableName),
+				Item:                                mapAttributeValueMapToTypes(item.ConditionCheck.Key),
+				ConditionExpression:                 item.ConditionCheck.ConditionExpression,
+				Names:                               item.ConditionCheck.ExpressionAttributeNames,
+				Values:                              mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.ConditionCheck.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		groups = append(groups, ops)
+	}
+
+	return groups
 }
 
 // transactWriteValues lists the attribute values of every operation of a transaction, in order.
@@ -1495,9 +1884,10 @@ func transactGetTableNames(input *TransactGetItemsInput) []string {
 // validateTransactGetItems walks the items in request order, as DynamoDB Local does, and
 // returns two errors: entryErr for an entry without a Get, which answers before
 // ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the first other
-// problem (a missing table, an empty table name included, an invalid key, a duplicate), which
-// answers after them (D13). The walk stops at the first error of either kind, so an item that
-// comes after an itemErr is never examined. The caller must hold c.mu.
+// problem (a missing table, an empty table name included, an invalid key, a key of the wrong
+// type, which cancels the transaction (#367), a duplicate), which answers after them (D13). The
+// walk stops at the first error of either kind, so an item that comes after an itemErr is never
+// examined. The caller must hold c.mu.
 func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 
@@ -1521,6 +1911,12 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr
 
 		key, err := table.CheckedKeyOf(mapAttributeValueMapToTypes(get.Key))
 		if err != nil {
+			// A key of the wrong type cancels the transaction. The table is looked up to know it,
+			// so it answers after ReturnConsumedCapacity and the emulated failure (#367, D13).
+			if message, ok := core.TransactGetKeyCancellation(err); ok {
+				return nil, &ddbtypes.TransactionCanceledException{Message: aws.String(message)}
+			}
+
 			return nil, mapKnownError(err)
 		}
 
@@ -1543,6 +1939,13 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr
 func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsInput) (*TransactGetItemsOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	// a nil input is an empty request, as in the client of the SDK
+	if input == nil {
+		input = &TransactGetItemsInput{}
+	}
+
+	input = withTransactGetTableARNs(input)
 
 	// The order is the batches' (D13): input shape, ReturnConsumedCapacity, the emulated
 	// failure, then each item, except that an entry without a Get answers before
@@ -1802,6 +2205,8 @@ func mapKnownError(err error) error {
 		return checkErr
 	case "ResourceNotFoundException":
 		return &ddbtypes.ResourceNotFoundException{Message: aws.String(intErr.Message())}
+	case "IdempotentParameterMismatchException":
+		return &ddbtypes.IdempotentParameterMismatchException{Message: aws.String(intErr.Message())}
 	default:
 		return &smithy.GenericAPIError{Code: intErr.Code(), Message: intErr.Message()}
 	}

@@ -160,10 +160,17 @@ func writeError(w http.ResponseWriter, err error) {
 		type tceBody struct {
 			Type                string                   `json:"__type"`
 			Message             string                   `json:"message"`
-			CancellationReasons []cancellationReasonWire `json:"CancellationReasons"`
+			CancellationReasons []cancellationReasonWire `json:"CancellationReasons,omitempty"`
 		}
 
-		wireReasons := make([]cancellationReasonWire, len(tce.CancellationReasons))
+		// A cancellation with no reasons (a TransactGetItems key of the wrong type, #367) leaves
+		// the field out, as DynamoDB does.
+		var wireReasons []cancellationReasonWire
+
+		if len(tce.CancellationReasons) > 0 {
+			wireReasons = make([]cancellationReasonWire, len(tce.CancellationReasons))
+		}
+
 		for i, r := range tce.CancellationReasons {
 			wireReasons[i] = cancellationReasonWire{
 				Code:    aws.ToString(r.Code),

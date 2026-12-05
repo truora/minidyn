@@ -95,34 +95,7 @@ func primaryKeyTypeError(field, want, actual string) error {
 	return fmt.Errorf("%w%s", cause, types.Detail("field", field, "expected", want, "actual", actual))
 }
 
-func itemTypeName(it *types.Item) string {
-	switch {
-	case it == nil:
-		return ""
-	case it.S != nil:
-		return "S"
-	case it.N != nil:
-		return "N"
-	case it.B != nil:
-		return "B"
-	case it.BOOL != nil:
-		return "BOOL"
-	case it.NULL != nil:
-		return "NULL"
-	case it.SS != nil:
-		return "SS"
-	case it.NS != nil:
-		return "NS"
-	case it.BS != nil:
-		return "BS"
-	case it.L != nil:
-		return "L"
-	case it.M != nil:
-		return "M"
-	}
-
-	return ""
-}
+func itemTypeName(it *types.Item) string { return it.TypeName() }
 
 // encodeHashKey returns the encoded hash key of item: the prefix shared by every key of its
 // partition.

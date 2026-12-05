@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/stretchr/testify/require"
 )
 
 // The documented limits of the expression parameters (an expression is at most 4096 bytes, a
@@ -332,4 +333,100 @@ func TestE2E_ExpressionSubstitutionVariablesOver1MiB(t *testing.T) {
 		equals("<nil>"),
 		contains("Invalid FilterExpression: Expression size has exceeded the maximum allowed size;"),
 	)
+}
+
+// An expression of whitespace only is blank to DynamoDB, whatever its length (#140).
+func TestE2E_BlankExpressionOverLimit(t *testing.T) {
+	blank := strings.Repeat(" ", 5000)
+	names := map[string]string{"#a": "x"}
+
+	runLimitCases(t, []limCase{
+		{"PutCondition", "Put", limParts{cond: blank}},
+		{"PutConditionWithNames", "Put", limParts{cond: blank, names: names}},
+		{"UpdateExpression", "Update", limParts{update: blank}},
+		{"UpdateConditionWithUpdate", "Update", limParts{update: "REMOVE a", cond: blank}},
+		{"DeleteCondition", "Delete", limParts{cond: blank}},
+		{"DeleteConditionWithNames", "Delete", limParts{cond: blank, names: names}},
+		{"GetProjection", "Get", limParts{proj: blank}},
+		{"GetProjectionWithNames", "Get", limParts{proj: blank, names: names}},
+		{"ScanFilter", "Scan", limParts{cond: blank}},
+		{"ScanProjection", "Scan", limParts{proj: blank}},
+		{"ScanFilterWithNames", "Scan", limParts{cond: blank, names: names}},
+		{"QueryFilter", "Query", limParts{cond: blank}},
+		{"QueryProjection", "Query", limParts{proj: blank}},
+		{"QueryKeyCondition", "QueryKeyCondition", limParts{cond: blank}},
+		{"BatchGetProjection", "BatchGet", limParts{proj: blank}},
+		{"BatchGetProjectionWithNames", "BatchGet", limParts{proj: blank, names: names}},
+		{"TransactGetProjection", "TransactGet", limParts{proj: blank}},
+		{"TransactGetProjectionWithNames", "TransactGet", limParts{proj: blank, names: names}},
+		{"TransactPutCondition", "TransactPut", limParts{cond: blank}},
+		{"TransactPutConditionWithNames", "TransactPut", limParts{cond: blank, names: names}},
+		{"TransactDeleteCondition", "TransactDelete", limParts{cond: blank}},
+		{"TransactCheckCondition", "TransactCheck", limParts{cond: blank}},
+	})
+}
+
+// Binary values and the members of binary and string sets count by their bytes, not by their wire
+// form, and an attribute map over 2 MiB is rejected for them (#140). A list or a map is stopped by
+// the 400 KB of an item first. A number set is not here: Local counts its numbers in a shorter form
+// than their text, which minidyn does not reproduce.
+func TestE2E_ExpressionValuesSizeByType(t *testing.T) {
+	half := 1024*1024 + 1
+	values := func(v dynamodbtypes.AttributeValue) map[string]dynamodbtypes.AttributeValue {
+		return map[string]dynamodbtypes.AttributeValue{":v": v}
+	}
+	second := append(make([]byte, 1024*1024-1), 1)
+
+	runLimitCases(t, []limCase{
+		{"BinaryOver", "Put", limParts{cond: "a = :v", values: values(&dynamodbtypes.AttributeValueMemberB{Value: make([]byte, 2*1024*1024+1)})}},
+		{"BinarySetOver", "Put", limParts{cond: "a = :v", values: values(&dynamodbtypes.AttributeValueMemberBS{Value: [][]byte{make([]byte, half), second}})}},
+		{"StringSetOver", "Put", limParts{cond: "a = :v", values: values(&dynamodbtypes.AttributeValueMemberSS{Value: []string{strings.Repeat("x", half), strings.Repeat("y", 1024*1024)}})}},
+	})
+}
+
+// minidyn counts a number set in ExpressionAttributeValues by the length of its numbers' text,
+// as the limit above does for the other types. Local counts a number in a shorter, encoded form,
+// so a set of 38-digit numbers with a bit over 2 MiB of text passes its 2 MiB check (a set of about
+// 3 MB of text passes and one of 4 MB fails). An intentional divergence of D1 (#140), tracked for
+// a closer count in a follow-up issue. See "Intentional divergences" in e2e/README.md. Each engine's
+// answer is asserted.
+func TestE2E_ExpressionValuesNumberSetSize(t *testing.T) {
+	const (
+		minidyn = "minidyn"
+		local   = "dynamodb-local"
+	)
+
+	// 58000 numbers of 38 digits: 2204000 bytes of text, over 2 MiB (2097152).
+	numbers := make([]string, 58000)
+	for i := range numbers {
+		numbers[i] = fmt.Sprintf("1%037d", i)
+	}
+
+	ops := limOps()
+	parts := limParts{
+		cond:   "a = :v",
+		values: map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberNS{Value: numbers}},
+	}
+
+	for engine, endpoint := range map[string]func(*testing.T) string{
+		minidyn: setupMinidynEndpoint,
+		local:   setupDynamoDBLocalEndpoint,
+	} {
+		t.Run(engine, func(t *testing.T) {
+			client := newSDKClient(t, endpoint(t))
+			ctx := context.Background()
+
+			parityCreatePokemonTable(ctx, t, client)
+			parityCreatePokemon(ctx, t, client, parityPokemon{ID: "p1", Type: "fire", Name: "Charmander"})
+
+			err := ops["Put"](ctx, client, parts)
+
+			if engine == local {
+				// past the 2 MiB check, it stops at its 1 MiB limit for the expression, names and values
+				require.ErrorContains(t, err, "Invalid ConditionExpression: Expression size has exceeded the maximum allowed size;")
+			} else {
+				require.ErrorContains(t, err, "ExpressionAttributeValues exceeds max size")
+			}
+		})
+	}
 }

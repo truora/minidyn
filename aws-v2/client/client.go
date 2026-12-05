@@ -1714,8 +1714,15 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 			return nil, mapKnownError(err)
 		}
 
-		// The entries of ExpressionAttributeNames come before the key (#344).
-		if err = core.ValidateExpressionNames(get.ExpressionAttributeNames); err != nil {
+		// Each item is checked like a GetItem, ahead of its key: the placeholder keys, the entries
+		// of ExpressionAttributeNames (#344), their 2 MiB and the size of the projection (#140).
+		projection := aws.ToString(get.ProjectionExpression)
+
+		if err = validateExpressionKeys(get.ExpressionAttributeNames, nil, projection); err != nil {
+			return nil, mapKnownError(err)
+		}
+
+		if err = core.ValidateReadExpressions(projection, get.ExpressionAttributeNames); err != nil {
 			return nil, mapKnownError(err)
 		}
 
@@ -1883,7 +1890,7 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
 			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressions(item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
-			op.Update, op.UpdateExpression, op.Names = true, aws.ToString(item.Update.UpdateExpression), item.Update.ExpressionAttributeNames
+			op.Update, op.UpdateExpression = true, aws.ToString(item.Update.UpdateExpression)
 		case item.Delete != nil:
 			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
 			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Delete.ConditionExpression)
@@ -1982,7 +1989,7 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 		stored,
 	)
 	if mErr != nil {
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: mErr.Error()}
+		return mapConditionCheckError(mErr)
 	}
 
 	if !matched {
@@ -2233,13 +2240,15 @@ func (fd *Client) getTable(tableName string) (*core.Table, error) {
 
 // validateExpressionKeys is the part of validateExpressionAttributes that DynamoDB Local runs
 // before the numbers, the sizes and the expressions of a request: names, then values, sent with
-// no expression to use them, then the keys of the names and of the values. The UpdateItem and
-// the TransactWriteItems of both front ends call it ahead of the limits they check themselves
-// (#140).
+// no expression to use them, then the keys of the names and of the values. UpdateItem calls it
+// directly, ahead of the limits it checks itself, and TransactGetItems calls it for each item. A
+// TransactWriteItems gets the same order from core.ValidateWriteValues, whose validateWriteItemKeys
+// checks the keys of each item, so it does not call it (#140).
 func validateExpressionKeys(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
-	genericExpression := strings.TrimSpace(strings.Join(genericExpressions, " "))
+	// Only "" is no expression: a text of whitespace is one, as in DynamoDB.
+	hasExpression := interpreter.HasExpression(genericExpressions...)
 
-	if genericExpression == "" && len(exprNames) == 0 && len(exprValues) == 0 {
+	if !hasExpression && len(exprNames) == 0 && len(exprValues) == 0 {
 		return nil
 	}
 
@@ -2247,7 +2256,7 @@ func validateExpressionKeys(exprNames map[string]string, exprValues map[string]t
 
 	// With no expression to use them, names are rejected first, then values, ahead of any key.
 	// The text is DynamoDB's; the keys go in the detail.
-	if genericExpression == "" {
+	if !hasExpression {
 		if len(flattenNames) > 0 {
 			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeNamesOnlyWithExpressionsMsg + mtypes.Detail("keys", "{"+sortedKeyList(flattenNames)+"}")}
 		}
@@ -2269,7 +2278,8 @@ func validateExpressionKeys(exprNames map[string]string, exprValues map[string]t
 func validateExpressionAttributes(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
 	// An expression over 4096 bytes is reported by the core, first among the checks of that
 	// expression and so before an unused name or value (#140).
-	oversized := interpreter.HasOversizedExpression(genericExpressions...)
+	// A text of whitespace is reported the same way: its size or its syntax comes first.
+	oversized := interpreter.HasOversizedExpression(genericExpressions...) || interpreter.HasBlankExpression(genericExpressions...)
 
 	if err := validateExpressionKeys(exprNames, exprValues, genericExpressions...); err != nil {
 		return err
@@ -2278,7 +2288,7 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 	genericExpression := strings.Join(genericExpressions, " ")
 	genericExpression = strings.TrimSpace(genericExpression)
 
-	if genericExpression == "" && len(exprNames) == 0 && len(exprValues) == 0 {
+	if !interpreter.HasExpression(genericExpressions...) && len(exprNames) == 0 && len(exprValues) == 0 {
 		return nil
 	}
 

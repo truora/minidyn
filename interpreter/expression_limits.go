@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/truora/minidyn/types"
 )
@@ -61,6 +62,31 @@ func CheckExpressionSize(label, expression string) error {
 func HasOversizedExpression(expressions ...string) bool {
 	for _, e := range expressions {
 		if len(e) > ExpressionSizeLimit {
+			return true
+		}
+	}
+
+	return false
+}
+
+// HasExpression reports whether any of the expression texts is set. Only "" is no expression: DynamoDB
+// reads a text of whitespace as an expression, whose size is checked and whose syntax is wrong.
+func HasExpression(expressions ...string) bool {
+	for _, e := range expressions {
+		if e != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// HasBlankExpression reports whether any of the expression texts is set and only whitespace. The
+// core reports its size or its syntax error first, so front ends let it come ahead of their
+// pre-check of unused placeholders.
+func HasBlankExpression(expressions ...string) bool {
+	for _, e := range expressions {
+		if e != "" && strings.TrimSpace(e) == "" {
 			return true
 		}
 	}

@@ -23,13 +23,15 @@ const (
 
 // validateExpressionKeys is the part of validateExpressionAttributes that DynamoDB Local runs
 // before the numbers, the sizes and the expressions of a request: names, then values, sent with
-// no expression to use them, then the keys of the names and of the values. The UpdateItem and
-// the TransactWriteItems of both front ends call it ahead of the limits they check themselves
-// (#140).
+// no expression to use them, then the keys of the names and of the values. UpdateItem calls it
+// directly, ahead of the limits it checks itself, and TransactGetItems calls it for each item. A
+// TransactWriteItems gets the same order from core.ValidateWriteValues, whose validateWriteItemKeys
+// checks the keys of each item, so it does not call it (#140).
 func validateExpressionKeys(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
-	genericExpression := strings.TrimSpace(strings.Join(genericExpressions, " "))
+	// Only "" is no expression: a text of whitespace is one, as in DynamoDB.
+	hasExpression := interpreter.HasExpression(genericExpressions...)
 
-	if genericExpression == "" && len(exprNames) == 0 && len(exprValueKeys) == 0 {
+	if !hasExpression && len(exprNames) == 0 && len(exprValueKeys) == 0 {
 		return nil
 	}
 
@@ -37,7 +39,7 @@ func validateExpressionKeys(exprNames map[string]string, exprValueKeys []string,
 
 	// With no expression to use them, names are rejected first, then values, ahead of any key.
 	// The text is DynamoDB's; the keys go in the detail.
-	if genericExpression == "" {
+	if !hasExpression {
 		if len(flattenNames) > 0 {
 			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeNamesOnlyWithExpressionsMsg + types.Detail("keys", "{"+sortedKeyList(flattenNames)+"}")}
 		}
@@ -62,7 +64,8 @@ func validateExpressionKeys(exprNames map[string]string, exprValueKeys []string,
 func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
 	// An expression over 4096 bytes is reported by the core, first among the checks of that
 	// expression and so before an unused name or value (#140).
-	oversized := interpreter.HasOversizedExpression(genericExpressions...)
+	// A text of whitespace is reported the same way: its size or its syntax comes first.
+	oversized := interpreter.HasOversizedExpression(genericExpressions...) || interpreter.HasBlankExpression(genericExpressions...)
 
 	if err := validateExpressionKeys(exprNames, exprValueKeys, genericExpressions...); err != nil {
 		return err
@@ -71,7 +74,7 @@ func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []s
 	genericExpression := strings.Join(genericExpressions, " ")
 	genericExpression = strings.TrimSpace(genericExpression)
 
-	if genericExpression == "" && len(exprNames) == 0 && len(exprValueKeys) == 0 {
+	if !interpreter.HasExpression(genericExpressions...) && len(exprNames) == 0 && len(exprValueKeys) == 0 {
 		return nil
 	}
 

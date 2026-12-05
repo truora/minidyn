@@ -37,6 +37,12 @@ container; the exact requests are in the pull request:
   is rejected for them after every item, ahead of their own numbers and sizes (probed with
   the Update, Put and Delete of a transaction and with UpdateItem); its Item or Key is still
   checked.
+- **A blank expression.** Only a missing or empty text is no expression. A text of whitespace
+  is one: Local checks its size (5000 spaces fail with the expression-size text of that
+  expression, 4096 do not), reads one space as a syntax error, and does not call names sent
+  with it "without an expression" (probed with 5000 spaces on a Put, Update, Delete, Get,
+  Query, Scan, BatchGetItem and the members of both transactions, and with names on a Put,
+  Delete, Get, BatchGetItem and the members of both transactions).
 - **Placeholder length.** A key of 255 bytes, its `#` or `:` included, passes; 256
   fails with `ExpressionAttributeNames contains invalid key: The expression attribute
   map contains a key that is too long; size of key: 256` (the values' text has no
@@ -51,6 +57,14 @@ container; the exact requests are in the pull request:
   fail with `ExpressionAttributeNames exceeds max size` and `ExpressionAttributeValues
   exceeds max size`, after the keys and the numbers of the values and before every
   expression; the names come first.
+  A string and a binary count by their bytes (a binary is not counted in base64) and the members
+  of a string or binary set add up, with no overhead for a set; a value of 2 MiB and one byte
+  is rejected and one of exactly 2 MiB is not. A number, and each member of a number set, counts
+  by the length of its text, an intentional divergence (D1): Local counts it by a shorter encoded
+  size, so a number set of 2.2 MB of text is rejected here and passes Local's check
+  (`TestE2E_ExpressionValuesNumberSetSize`). The check comes after the entries of
+  `ExpressionAttributeNames`, so a name over 65535 bytes reports that first, and after the
+  primary key of a PutItem.
 - **1 MiB.** Local also rejects, after an expression parsed and its placeholders
   were found, a request whose expression text, names and values add up to over 1 MiB
   (1048576 bytes), with the expression-size text of the expression and no size
@@ -64,8 +78,11 @@ container; the exact requests are in the pull request:
 entry point reports it first and the front ends only have to let it come: their
 pre-check of unused names and values skips them when an expression is oversized
 (`interpreter.HasOversizedExpression`). `ValidateWriteValues` checks the expressions
-of every item of a `TransactWriteItems` before anything else of the item
-(`WriteValues.Sized`). `interpreter.PlaceholderKeyProblem` is the one check of a key,
+of every item of a `TransactWriteItems` (`WriteValues.Sized`) after its operation count,
+its placeholder keys, the numbers and sets of its values, the entries of its names and their
+2 MiB, and before its item or key. Each item of a `TransactGetItems` is checked like a
+GetItem, ahead of its key: the placeholder keys, the entries of the names, their 2 MiB and the
+size of the projection (`core.ValidateReadExpressions`). `interpreter.PlaceholderKeyProblem` is the one check of a key,
 used by `core`'s Query and Scan, by `ValidateWriteValues` and by both front ends, which now
 run it before the unused names and values and, in an UpdateItem, before `ValidateUpdateLimits`,
 as Local does. `core.validateExpressionAttributesSize` rejects

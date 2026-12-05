@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -165,4 +166,98 @@ func TestE2E_NoExpressionIsReportedBeforeItsOwnLimits(t *testing.T) {
 		{"TransactDeleteBadNumber", "TransactDelete", limParts{values: badNumber}},
 		{"TransactDeleteBigName", "TransactDelete", limParts{names: bigName}},
 	})
+}
+
+// A TransactGetItems item is checked like a GetItem: the keys of the maps, the entries of
+// ExpressionAttributeNames, their 2 MiB and the size of the projection come before the key of the
+// item (#140).
+func TestE2E_TransactGetChecksExpressionsBeforeKey(t *testing.T) {
+	bigName := map[string]string{"#long": strings.Repeat("a", 65536)}
+	badKey := map[string]dynamodbtypes.AttributeValue{"nope": limStr("x")}
+	manyNames := make(map[string]string, 33)
+	refs := make([]string, 0, 33)
+
+	for i := range 33 {
+		name := fmt.Sprintf("#a%02d", i)
+		manyNames[name] = fmt.Sprintf("%05d", i) + strings.Repeat("a", 65530)
+		refs = append(refs, name)
+	}
+
+	tests := []struct {
+		name  string
+		get   dynamodbtypes.Get
+		names map[string]string
+	}{
+		{"NamesWithoutProjectionAndBigName", dynamodbtypes.Get{}, bigName},
+		{"EmptyKeyAndBigName", dynamodbtypes.Get{ProjectionExpression: aws.String("a")}, map[string]string{"": "x", "#long": strings.Repeat("a", 65536)}},
+		{"LongKeyAndBigName", dynamodbtypes.Get{ProjectionExpression: aws.String("a")}, map[string]string{"#" + strings.Repeat("a", 255): "x", "#long": strings.Repeat("a", 65536)}},
+		{"SyntaxKeyAndBigName", dynamodbtypes.Get{ProjectionExpression: aws.String("a")}, map[string]string{"#a-b": "x", "#long": strings.Repeat("a", 65536)}},
+		{"BigProjectionAndBadKey", dynamodbtypes.Get{ProjectionExpression: aws.String(limPad("a", 5000)), Key: badKey}, nil},
+		{"BigNamesAndBadKey", dynamodbtypes.Get{ProjectionExpression: aws.String(strings.Join(refs, ",")), Key: badKey}, manyNames},
+		{"BigNameAndBadKey", dynamodbtypes.Get{ProjectionExpression: aws.String("#long"), Key: badKey}, bigName},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+				t.Helper()
+
+				ctx := context.Background()
+				parityCreatePokemonTable(ctx, t, client)
+
+				get := tt.get
+				get.TableName = aws.String(parityPokemonTable)
+				get.ExpressionAttributeNames = tt.names
+
+				if get.Key == nil {
+					get.Key = map[string]dynamodbtypes.AttributeValue{"id": limStr("p1")}
+				}
+
+				_, err := client.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{TransactItems: []dynamodbtypes.TransactGetItem{{Get: &get}}})
+
+				return errString(err)
+			})
+		})
+	}
+}
+
+// A PutItem checks the entries of ExpressionAttributeNames before their 2 MiB, and the primary
+// key of the item before both (#140).
+func TestE2E_PutChecksNamesAndKeyBeforeAttributesSize(t *testing.T) {
+	bigValues := map[string]dynamodbtypes.AttributeValue{":v": limStr(strings.Repeat("x", 2200000))}
+	tests := []struct {
+		name  string
+		input dynamodb.PutItemInput
+	}{
+		{"BigNameValueOverTwoMiB", dynamodb.PutItemInput{
+			Item: map[string]dynamodbtypes.AttributeValue{"id": limStr("p1")}, ConditionExpression: aws.String("attribute_not_exists(#a)"),
+			ExpressionAttributeNames: map[string]string{"#a": strings.Repeat("a", 2200000)},
+		}},
+		{"MissingKeyBeforeBigValues", dynamodb.PutItemInput{
+			Item: map[string]dynamodbtypes.AttributeValue{"name": limStr("x")}, ConditionExpression: aws.String("a = :v"),
+			ExpressionAttributeValues: bigValues,
+		}},
+		{"MissingKeyBeforeBigNames", dynamodb.PutItemInput{
+			Item: map[string]dynamodbtypes.AttributeValue{"name": limStr("x")}, ConditionExpression: aws.String("attribute_not_exists(#a)"),
+			ExpressionAttributeNames: map[string]string{"#a": strings.Repeat("a", 2200000)},
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+				t.Helper()
+
+				ctx := context.Background()
+				parityCreatePokemonTable(ctx, t, client)
+
+				input := tt.input
+				input.TableName = aws.String(parityPokemonTable)
+
+				_, err := client.PutItem(ctx, &input)
+
+				return errString(err)
+			})
+		})
+	}
 }

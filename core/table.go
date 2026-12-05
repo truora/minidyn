@@ -306,6 +306,22 @@ type ReadItem struct {
 	Stored, Projected map[string]*types.Item
 }
 
+// ValidateReadExpressions is what DynamoDB checks of a read's projection and names ahead of its
+// key, once the front end has checked the placeholder keys: the entries of ExpressionAttributeNames,
+// their 2 MiB, and the size of the ProjectionExpression. A TransactGetItems item is checked with it
+// before its key (#140). The syntax of the projection is checked later, by GetItem.
+func ValidateReadExpressions(projectionExpr string, aliases map[string]string) error {
+	if err := ValidateExpressionNames(aliases); err != nil {
+		return err
+	}
+
+	if err := validateExpressionAttributesSize(aliases, nil); err != nil {
+		return err
+	}
+
+	return validationException(interpreter.CheckExpressionSize("ProjectionExpression", projectionExpr))
+}
+
 // GetItem reads the item stored under key. Like DynamoDB's GetItem it rejects a bad
 // ProjectionExpression (its syntax, then an undeclared #name) before it looks at the key.
 func (t *Table) GetItem(key map[string]*types.Item, projectionExpr string, aliases map[string]string) (ReadItem, error) {
@@ -2714,16 +2730,19 @@ func (t *Table) InterpreterMatch(input interpreter.MatchInput) (bool, error) {
 // already run ValidateWriteValues over the request; checking again here keeps this the one safe
 // entry point and costs one walk of the condition's values.
 func (t *Table) MatchConditionCheck(expression string, aliases map[string]string, values, stored map[string]*types.Item) (bool, error) {
-	if err := interpreter.CheckExpressionSize("ConditionExpression", expression); err != nil {
-		return false, validationException(err)
-	}
-
 	if err := validateExpressionValues(values); err != nil {
 		return false, err
 	}
 
 	if err := validateExpressionAttributesSize(aliases, values); err != nil {
 		return false, err
+	}
+
+	// The text of a native matcher is not DynamoDB's, and has no 4096-byte limit.
+	if !t.nativeHasMatcher(expression, interpreter.ExpressionTypeConditional) {
+		if err := interpreter.CheckExpressionSize("ConditionExpression", expression); err != nil {
+			return false, validationException(err)
+		}
 	}
 
 	return t.InterpreterMatch(interpreter.MatchInput{
@@ -3157,16 +3176,17 @@ func validateWriteItemKeys(op WriteValues) error {
 	return nil
 }
 
-// hasExpression reports whether the item has an expression that is not blank.
+// hasExpression reports whether the item has an expression. Only "" is none: DynamoDB reads a text
+// of whitespace as an expression, whose size is checked and whose syntax is wrong (#140).
 func (op WriteValues) hasExpression() bool {
 	for _, e := range op.Sized {
-		if strings.TrimSpace(e.Expression) != "" {
+		if e.Expression != "" {
 			return true
 		}
 	}
 
 	for _, e := range op.Expressions {
-		if strings.TrimSpace(e) != "" {
+		if e != "" {
 			return true
 		}
 	}
@@ -3542,10 +3562,6 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
-	if err := validateExpressionAttributesSize(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
-		return nil, err
-	}
-
 	// DynamoDB reports the key values of the item before the placeholders of the condition.
 	if err := t.checkItemKeyValues(input.Item); err != nil {
 		return nil, err
@@ -3559,6 +3575,11 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	}
 
 	if err := ValidateExpressionNames(input.ExpressionAttributeNames); err != nil {
+		return nil, err
+	}
+
+	// The 2 MiB of the names and the values come after the entries of the names (#140).
+	if err := validateExpressionAttributesSize(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
 		return nil, err
 	}
 

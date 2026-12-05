@@ -1791,7 +1791,7 @@ func transactWriteValues(items []TransactWriteItem) []core.WriteValues {
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Update.Key)
 			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressions(item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
-			op.Update, op.UpdateExpression, op.Names = true, aws.ToString(item.Update.UpdateExpression), item.Update.ExpressionAttributeNames
+			op.Update, op.UpdateExpression = true, aws.ToString(item.Update.UpdateExpression)
 		case item.Delete != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Delete.Key)
 			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Delete.ConditionExpression)
@@ -1912,8 +1912,15 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr
 			return nil, mapKnownError(err)
 		}
 
-		// The entries of ExpressionAttributeNames come before the key (#344).
-		if err = core.ValidateExpressionNames(get.ExpressionAttributeNames); err != nil {
+		// Each item is checked like a GetItem, ahead of its key: the placeholder keys, the entries
+		// of ExpressionAttributeNames (#344), their 2 MiB and the size of the projection (#140).
+		projection := aws.ToString(get.ProjectionExpression)
+
+		if err = validateExpressionKeys(get.ExpressionAttributeNames, nil, projection); err != nil {
+			return nil, mapKnownError(err)
+		}
+
+		if err = core.ValidateReadExpressions(projection, get.ExpressionAttributeNames); err != nil {
 			return nil, mapKnownError(err)
 		}
 
@@ -2124,7 +2131,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 		stored,
 	)
 	if mErr != nil {
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: mErr.Error()}
+		return mapConditionCheckError(mErr)
 	}
 
 	if !matched {
@@ -2136,6 +2143,17 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 	}
 
 	return nil
+}
+
+// mapConditionCheckError is the error of evaluating a ConditionCheck's condition. One that has a
+// type already (a validation error of core) is mapped as the rest of the front end maps them, so its
+// text has the code once; an interpreter error has none and is a ValidationException.
+func mapConditionCheckError(err error) error {
+	if _, ok := errors.AsType[types.Error](err); ok {
+		return mapKnownError(err)
+	}
+
+	return &smithy.GenericAPIError{Code: "ValidationException", Message: err.Error()}
 }
 
 func newServerTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr error) error {

@@ -23,6 +23,19 @@ const (
 func wireKeyBatchGet(t *testing.T, endpoint, key string) string {
 	t.Helper()
 
+	setup := func(t *testing.T, client *dynamodb.Client) {
+		t.Helper()
+		emptySetSetup(t, client)
+	}
+
+	return wireBatchGet(t, endpoint, key, fuzzTable, setup, numValResult)
+}
+
+// wireBatchGet sends a BatchGetItem on table with one key, written on the wire as key, after
+// setup creates the tables, and returns the error as result formats it.
+func wireBatchGet(t *testing.T, endpoint, key, table string, setup func(*testing.T, *dynamodb.Client), result func(error) string) string {
+	t.Helper()
+
 	var seen bool
 
 	client := newWrappedSDKClient(t, endpoint, rewriteBodies(func(body []byte) []byte {
@@ -33,17 +46,17 @@ func wireKeyBatchGet(t *testing.T, endpoint, key string) string {
 		return bytes.ReplaceAll(body, []byte(wireKeyPlaceholder), []byte(key))
 	}))
 
-	emptySetSetup(t, client)
+	setup(t, client)
 
 	_, err := client.BatchGetItem(context.Background(), &dynamodb.BatchGetItemInput{
 		RequestItems: map[string]dynamodbtypes.KeysAndAttributes{
-			fuzzTable: {Keys: []numAV{{"pk": fzS("X")}}},
+			table: {Keys: []map[string]dynamodbtypes.AttributeValue{{"pk": fzS("X")}}},
 		},
 	})
 
 	require.True(t, seen, "the key was not rewritten")
 
-	return numValResult(err)
+	return result(err)
 }
 
 // TestE2E_EmptySetBatchGetKeyWireOrder pins the answer for a key of a BatchGetItem with a bad

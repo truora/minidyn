@@ -345,6 +345,16 @@ ADRs for the layers:
     request validated and compared by its stored key with the requests
     before it (#235, a put and a delete included). The error names the table
     and the position of the repeated request (`request: 3`);
+  - the operands of a key condition (#367,
+    `interpreter.KeyConditionOperandTypeError`): a comparison, BETWEEN or
+    begins_with whose operand is of a type it does not take (a set, a list, a
+    map, a boolean or a null; a number for begins_with, a `size()` included) is
+    `Invalid KeyConditionExpression: Incorrect operand type for operator or
+    function`, naming the first such operand of the text. Local reads the whole
+    expression for it, an OR or a NOT included, before the shape of the
+    condition, the key schema, the types of the key and the placeholders no
+    expression uses, and after the values and the placeholders with no value;
+    an equality takes any type;
   - the shape and types of a key condition, with BETWEEN bounds checked
     first (same type, then lower <= upper, comparing by type);
   - the `ExclusiveStartKey` of a Query or Scan (`Table.validateStartKey`, #171,
@@ -685,6 +695,8 @@ ADRs for the layers:
     (`AddMatcher`, `AddUpdater`) and for a custom interpreter set with
     `SetInterpreter`: they run under the lock too, so they must not call the
     client either.
+  - The `ClientRequestToken` ledger of `TransactWriteItems` (`core.TransactTokens`,
+    #345) is a field of each `Client`, used under the lock; `Reset` clears it.
 - **Why:** a single lock is simple to reason about. minidyn's goal is
   correctness, not throughput.
 - **Check:** does a new public method take the lock before it touches
@@ -883,7 +895,8 @@ ADRs for the layers:
   exactly one operation is checked with the numbers, item by item in request
   order (`core.ValidateWriteValues`), after the emulated failure, because
   Local reports an invalid number in an earlier item before the shape of a
-  later one. Both come before the table lookup. A `ClientRequestToken` that is
+  later one. Both come before the table lookup and before the
+  `ClientRequestToken` lookup (#345). A `ClientRequestToken` that is
   set and empty or over 36 UTF-16 code units (#319) is rejected right after
   the count, before `ReturnConsumedCapacity`
   (`core.ValidateClientRequestToken`; the empty one is a divergence from
@@ -892,16 +905,31 @@ ADRs for the layers:
   Local words an empty list as a null one). Then the entries are walked in
   request order: an entry without a Get (what a null entry decodes to,
   `core.TransactGetNoGetError`) answers before `ReturnConsumedCapacity` and
-  the emulated failure, and the first other problem (a missing table, an
-  empty table name included, an invalid key, a duplicate) answers after them,
-  as in the batches; the walk stops at the first error of either kind.
-  DynamoDB Local ignores an invalid `ReturnConsumedCapacity` on transactions
-  (see `e2e/README.md`), so the order of the mode against the items is
-  pinned by unit tests only.
+  the emulated failure. The first other problem (a missing table, an empty
+  table name included, an invalid key, a duplicate) answers after them, as in
+  the batches; the walk stops at the first error of either kind. A key with a
+  String, a Number or a Binary of another type than the key attribute's (#367)
+  is one of those: Local cancels the transaction with that text as the message
+  of the exception and no cancellation reasons
+  (`core.TransactGetKeyCancellation`; the server leaves the field out of the
+  response), where the rest of the key problems are a ValidationException
+  (#181). It is an item error because the table is looked up to know it, so it
+  answers after the mode and the emulated failure. DynamoDB Local ignores an
+  invalid `ReturnConsumedCapacity` on transactions (see `e2e/README.md`), so
+  the order of the mode against the items is pinned by unit tests only.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.
   Unprocessed-items emulation is the only partial path.
+- **Idempotency (#345):** a `TransactWriteItems` with a `ClientRequestToken`
+  looks the token up after the emulated failure and the per-item validation that needs no
+  table (`core.ValidateWriteValues`), and before the other item checks:
+  the same parameters replay the call without applying it (consumed capacity is
+  then two reads of each target, D12), other parameters fail with
+  `IdempotentParameterMismatchException`, and only a call that applied its
+  writes is remembered, for 10 minutes. The tests' clock is
+  `SetClientRequestTokenClock`, one per front end.
+  [ADR](adr/2026-12-04-emulate-transact-write-idempotency-with-a-token-ledger-in-core.md).
 - **Indexes:** GSIs are written synchronously and are strongly consistent. The
   only emulated delay is `Table.IndexActivationDelay`:
   - `Description` reports a new index as `CREATING` until the delay has

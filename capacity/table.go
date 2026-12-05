@@ -104,3 +104,16 @@ func (t *WriteTarget) Bill(tables TableLookup) (int, []IndexWrite) {
 
 	return BillWrite(table, t.Key, t.before, after)
 }
+
+// TransactReadUnits returns the read capacity units of the item stored under the target's key as
+// it is now: DynamoDB bills a repeated TransactWriteItems (same ClientRequestToken) as reads, not
+// writes (#345). A missing item, or a missing table, is billed the minimum.
+func (t *WriteTarget) TransactReadUnits(tables TableLookup) float64 {
+	var stored map[string]*types.Item
+
+	if table := tables(t.Table); table != nil {
+		stored = table.StoredItem(t.Key)
+	}
+
+	return TransactReadUnits(Size(stored))
+}

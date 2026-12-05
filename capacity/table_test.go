@@ -198,3 +198,35 @@ func TestWriteTargetBillsTheItemBeforeAndAfter(t *testing.T) {
 		}
 	})
 }
+
+// A repeated TransactWriteItems bills two strongly consistent reads of the item stored under the
+// target's key now, whatever the kind of write (#345).
+func TestWriteTargetTransactReadUnits(t *testing.T) {
+	table := newBillingTable(t)
+	big := pokemonItem("big", "", 5000)
+
+	if _, err := table.Put(&types.PutItemInput{TableName: new("pokemons"), Item: big}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, kind := range []WriteKind{WritePut, WriteUpdate, WriteDelete, WriteCheck} {
+		stored := WriteTarget{Table: "pokemons", Kind: kind, Key: map[string]*types.Item{"id": {S: new("big")}}}
+		if kind == WritePut {
+			stored.Key = pokemonItem("big", "", 1)
+		}
+
+		if got := stored.TransactReadUnits(lookup(table)); got != 4 {
+			t.Errorf("kind %d: units of a 5000 byte item = %v, want 4", kind, got)
+		}
+
+		missing := WriteTarget{Table: "pokemons", Kind: kind, Key: map[string]*types.Item{"id": {S: new("none")}}}
+		if got := missing.TransactReadUnits(lookup(table)); got != 2 {
+			t.Errorf("kind %d: units of a missing item = %v, want 2", kind, got)
+		}
+	}
+
+	unknown := WriteTarget{Table: "nope", Kind: WritePut, Key: big}
+	if got := unknown.TransactReadUnits(lookup(table)); got != 2 {
+		t.Errorf("units of an unknown table = %v, want 2", got)
+	}
+}

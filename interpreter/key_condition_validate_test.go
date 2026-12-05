@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/types"
 )
 
 func TestValidateKeyCondition(t *testing.T) {
@@ -159,12 +160,87 @@ func TestKeyConditionOperandTypeError(t *testing.T) {
 	for _, expr := range []string{
 		"pk = :p AND begins_with(:p, size(x))", "pk = :p AND begins_with(sk, size(x))", "begins_with(size(x), :p) AND pk = :p",
 	} {
-		require.EqualError(t, KeyConditionOperandTypeError(expr), want, expr)
+		require.EqualError(t, KeyConditionOperandTypeError(expr, nil), want, expr)
 	}
 
 	for _, expr := range []string{
-		"", "pk = :p", "pk = :p AND begins_with(sk, :p)", "pk = :p AND sk = size(x)", "pk = :p AND begins_with(sk,", "pk = :p OR begins_with(sk, size(x))",
+		"", "pk = :p", "pk = :p AND begins_with(sk, :p)", "pk = :p AND sk = size(x)", "pk = :p AND begins_with(sk,",
 	} {
-		require.NoError(t, KeyConditionOperandTypeError(expr), expr)
+		require.NoError(t, KeyConditionOperandTypeError(expr, nil), expr)
+	}
+}
+
+// DynamoDB reads every operand of a key condition before it looks at its shape, the schema or the
+// placeholders nothing uses: a comparison, a BETWEEN or a begins_with takes a String, a Number or a
+// Binary (a begins_with only a String or a Binary), and the first operand of another type, in the
+// order of the text, is the error (#367).
+func TestKeyConditionOperandTypeErrorOfValues(t *testing.T) {
+	str, num := &types.Item{S: new("a")}, &types.Item{N: new("1")}
+	values := map[string]*types.Item{
+		":s": str, ":n": num, ":b": {B: []byte("a")},
+		":ss": {SS: []*string{new("a")}}, ":ns": {NS: []*string{new("1")}}, ":bs": {BS: [][]byte{[]byte("a")}},
+		":l": {L: []*types.Item{}}, ":m": {M: map[string]*types.Item{}}, ":t": {BOOL: new(true)}, ":null": {NULL: new(true)},
+	}
+
+	tests := []struct {
+		expr string
+		want string // the operator or function and the type of the operand, "" when none
+	}{
+		{"pk = :p AND sk > :ss", "operator or function: >, operand type: SS"},
+		{"pk = :p AND sk < :ns", "operator or function: <, operand type: NS"},
+		{"pk = :p AND sk >= :bs", "operator or function: >=, operand type: BS"},
+		{"pk = :p AND sk <= :l", "operator or function: <=, operand type: L"},
+		{"pk = :p AND sk > :m", "operator or function: >, operand type: M"},
+		{"pk = :p AND sk > :t", "operator or function: >, operand type: BOOL"},
+		{"pk = :p AND sk > :null", "operator or function: >, operand type: NULL"},
+		{"pk = :p AND :ss < sk", "operator or function: <, operand type: SS"},
+		{"pk = :p AND sk BETWEEN :ss AND :n", "operator or function: BETWEEN, operand type: SS"},
+		{"pk = :p AND sk BETWEEN :n AND :ns", "operator or function: BETWEEN, operand type: NS"},
+		{"pk = :p AND sk BETWEEN :ss AND :ns", "operator or function: BETWEEN, operand type: SS"},
+		{"pk = :p AND begins_with(sk, :ss)", "operator or function: begins_with, operand type: SS"},
+		{"pk = :p AND begins_with(sk, :n)", "operator or function: begins_with, operand type: N"},
+		{"begins_with(pk, :t) AND sk = :s", "operator or function: begins_with, operand type: BOOL"},
+		{"pk > :ss", "operator or function: >, operand type: SS"},
+		// the first operand in the order of the text
+		{"pk > :ns AND sk > :ss", "operator or function: >, operand type: NS"},
+		{"sk > :ss AND pk > :ns", "operator or function: >, operand type: SS"},
+		{"pk = :p AND sk > :ss AND begins_with(sk, size(x))", "operator or function: >, operand type: SS"},
+		{"begins_with(sk, size(x)) AND sk > :ss", "operator or function: begins_with, operand type: N"},
+		// the whole tree is read: an operator OR, a NOT, a group, a function, a duplicate
+		{"pk = :p OR sk > :ss", "operator or function: >, operand type: SS"},
+		{"pk = :p AND NOT sk > :ss", "operator or function: >, operand type: SS"},
+		{"(pk = :p) AND (sk > :ss)", "operator or function: >, operand type: SS"},
+		{"pk = :p AND size(sk) > :ss", "operator or function: >, operand type: SS"},
+		{"attribute_exists(x) AND sk > :ss", "operator or function: >, operand type: SS"},
+		{"pk = :p AND sk > :ss AND sk < :ss", "operator or function: >, operand type: SS"},
+		{"pk = :p AND other > :ss", "operator or function: >, operand type: SS"},
+
+		// no error: the types a comparison takes, a type an equality takes, an operator it ignores
+		{"pk = :p AND sk > :s", ""},
+		{"pk = :p AND sk > :n", ""},
+		{"pk = :p AND sk > :b", ""},
+		{"pk = :p AND sk BETWEEN :s AND :b", ""},
+		{"pk = :p AND begins_with(sk, :s)", ""},
+		{"pk = :p AND begins_with(sk, :b)", ""},
+		{"pk = :ss", ""},
+		{"pk = :p AND sk = :ss", ""},
+		{"pk = :p AND sk <> :ss", ""},
+		{"pk = :p AND sk IN (:ss)", ""},
+		{"pk = :p AND contains(sk, :ss)", ""},
+		// a placeholder with no value is reported by the placeholders' own check
+		{"pk = :p AND sk > :missing", ""},
+		{"pk = :p AND sk > ", ""},
+	}
+
+	for _, tc := range tests {
+		err := KeyConditionOperandTypeError(tc.expr, values)
+
+		if tc.want == "" {
+			require.NoError(t, err, tc.expr)
+
+			continue
+		}
+
+		require.EqualError(t, err, "Invalid KeyConditionExpression: Incorrect operand type for operator or function; "+tc.want, tc.expr)
 	}
 }

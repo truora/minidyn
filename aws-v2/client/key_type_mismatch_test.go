@@ -16,6 +16,9 @@ const keyTypeMismatchMsg = "ValidationException: One or more parameter values we
 // a TransactWriteItems whose Put has a key of the wrong type with a ValidationError reason.
 const transactKeyTypeMismatchMsg = "TransactionCanceledException: Transaction cancelled, please refer cancellation reasons for specific reasons [ValidationError]"
 
+// A TransactGetItems is cancelled with the type mismatch as its message and no reasons (#367).
+const transactGetKeyTypeMismatchMsg = "TransactionCanceledException: One or more parameter values were invalid: Type mismatch for key"
+
 func TestKeyTypeMismatch(t *testing.T) {
 	t.Parallel()
 
@@ -106,6 +109,10 @@ func TestKeyTypeMismatch(t *testing.T) {
 			want := keyTypeMismatchMsg
 			if name == "TransactWriteItemsPut" {
 				want = transactKeyTypeMismatchMsg
+			}
+
+			if name == "TransactGetItems" {
+				want = transactGetKeyTypeMismatchMsg
 			}
 
 			require.Contains(t, err.Error(), want)

@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -130,18 +129,13 @@ func setKeyOps() []setKeyOp {
 type setKeyCase struct {
 	name string
 	key  numAV
-	// scalarMismatch is set when a scalar of the wrong type is in the key
-	scalarMismatch bool
 }
 
 func setKeyCases() []setKeyCase {
 	var out []setKeyCase
 
 	add := func(name string, key numAV) {
-		// the names that spell a scalar of the wrong type in the key
-		mismatch := strings.Contains(name, "wrongScalar") || strings.HasPrefix(name, "scalar/")
-
-		out = append(out, setKeyCase{name, key, mismatch})
+		out = append(out, setKeyCase{name, key})
 	}
 
 	sets := map[string]dynamodbtypes.AttributeValue{
@@ -188,12 +182,6 @@ func TestE2E_SetKeyValues(t *testing.T) {
 
 		for _, op := range setKeyOps() {
 			for _, c := range setKeyCases() {
-				// Local cancels a TransactGetItems whose key has a scalar of the wrong type, and
-				// minidyn fails the request: a divergence of its own, not about sets.
-				if op.name == "TransactGetItems" && c.scalarMismatch {
-					continue
-				}
-
 				out = append(out, fmt.Sprintf("%s %s => %s", op.name, c.name, fuzzErrString(op.run(env, c.key))))
 
 				resetEmptySetTable(t, env)
@@ -211,8 +199,9 @@ func TestE2E_SetKeyValues(t *testing.T) {
 }
 
 // A key condition that compares the key to a set with = is a condition type error, on the table
-// and on the sort key, next to the values it is checked with. Local words another operator
-// (>, BETWEEN, begins_with) as an operand type error of the KeyConditionExpression: not covered.
+// and on the sort key, next to the values it is checked with. Another operator (>, BETWEEN,
+// begins_with) is an operand type error of the KeyConditionExpression, covered by
+// TestE2E_KeyConditionOperandType (#367).
 func TestE2E_SetKeyConditionValues(t *testing.T) {
 	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()

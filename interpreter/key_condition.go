@@ -296,7 +296,9 @@ const (
 	keyConditionManyNames   = "Invalid condition in KeyConditionExpression: Multiple attribute names used in one condition"
 	// keyConditionBeginsWithSize is the error of a size() operand of begins_with: DynamoDB reads
 	// it as the number it evaluates to, which begins_with does not take.
-	keyConditionBeginsWithSize = "Invalid KeyConditionExpression: Incorrect operand type for operator or function; operator or function: begins_with, operand type: N"
+	keyConditionBeginsWithSize = operandTypeMessage + "begins_with, operand type: N"
+	// operandTypeMessage starts the error of an operand an operator or function does not take.
+	operandTypeMessage = "Invalid KeyConditionExpression: Incorrect operand type for operator or function; operator or function: "
 )
 
 // comparisonCondition builds the condition of "a op b", where the attribute may be on either
@@ -394,35 +396,87 @@ func isPath(e language.Expression) bool {
 	return ok
 }
 
-// KeyConditionOperandTypeError returns the error of a begins_with of the key condition that has a
-// size() among its operands, a number the function does not take, or nil. DynamoDB Local reports it
-// while it reads the key condition, ahead of the paths of the other expressions and of everything
-// that reads the key schema (#188). It is nil for a text that does not parse.
-func KeyConditionOperandTypeError(expr string) error {
+// KeyConditionOperandTypeError returns the error of the first operand of the key condition that
+// its operator or function does not take, or nil. A comparison (<, <=, >, >=) and BETWEEN take a
+// String, a Number or a Binary, and begins_with a String or a Binary (the number a size() gives it
+// is one of the others), whatever the key attribute is: a set, a List, a Map, a Boolean or a null
+// is rejected with the type of the operand (#367). An equality takes any type, and the type of the
+// key attribute is checked later.
+//
+// DynamoDB Local reads the whole condition for this, in the order of the text, before the shape of
+// the condition or the key schema and before it looks for the placeholders nothing uses (#188). A
+// placeholder with no value is skipped, and so is a text that does not parse: the evaluation
+// reports them. values are the ExpressionAttributeValues.
+func KeyConditionOperandTypeError(expr string, values map[string]*types.Item) error {
 	parsed := parseCondition(expr)
 	if len(parsed.errs) != 0 || parsed.conditional == nil {
 		return nil
 	}
 
-	return beginsWithSizeError(parsed.conditional.Expression)
+	return operandTypeError(parsed.conditional.Expression, values)
 }
 
-// beginsWithSizeError looks for the call in the operands of the top-level ANDs of e.
-func beginsWithSizeError(e language.Expression) error {
+// operandTypeError looks for the error in the operands of e, left to right.
+func operandTypeError(e language.Expression, values map[string]*types.Item) error {
 	switch n := e.(type) {
 	case *language.InfixExpression:
-		if !strings.EqualFold(n.Operator, "AND") {
-			return nil
+		switch op := strings.ToUpper(n.Operator); op {
+		case "<", "<=", ">", ">=":
+			return firstOperandTypeError(op, values, n.Left, n.Right)
 		}
 
-		if err := beginsWithSizeError(n.Left); err != nil {
+		if err := operandTypeError(n.Left, values); err != nil {
 			return err
 		}
 
-		return beginsWithSizeError(n.Right)
+		return operandTypeError(n.Right, values)
+	case *language.PrefixExpression:
+		return operandTypeError(n.Right, values)
+	case *language.BetweenExpression:
+		return firstOperandTypeError("BETWEEN", values, n.Left, n.Range[0], n.Range[1])
 	case *language.CallExpression:
-		if id, ok := n.Function.(*language.Identifier); ok && strings.EqualFold(id.Value, "begins_with") && slices.ContainsFunc(n.Arguments, isSizeCall) {
-			return &KeyConditionError{Message: keyConditionBeginsWithSize}
+		if id, ok := n.Function.(*language.Identifier); ok && strings.EqualFold(id.Value, "begins_with") {
+			return firstOperandTypeError("begins_with", values, n.Arguments...)
+		}
+	}
+
+	return nil
+}
+
+// firstOperandTypeError is the error of the first of operands that op does not take. The operands
+// that are neither a placeholder with a value nor a size() are read for the operations they hold.
+func firstOperandTypeError(op string, values map[string]*types.Item, operands ...language.Expression) error {
+	for _, o := range operands {
+		if isSizeCall(o) {
+			// size() is a number: a comparison takes it, begins_with does not.
+			if op == "begins_with" {
+				return &KeyConditionError{Message: keyConditionBeginsWithSize}
+			}
+
+			continue
+		}
+
+		ph, ok := placeholder(o)
+		if !ok {
+			if err := operandTypeError(o, values); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		typ := values[ph].TypeName()
+
+		switch typ {
+		case "", "S", "B":
+		case "N":
+			if op != "begins_with" {
+				continue
+			}
+
+			fallthrough
+		default:
+			return &KeyConditionError{Message: operandTypeMessage + op + ", operand type: " + typ}
 		}
 	}
 

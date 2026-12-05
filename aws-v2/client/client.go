@@ -73,6 +73,8 @@ type Client struct {
 	tableFailureErrs      map[string]error
 	unprocessedMatchers   map[string]func(int, map[string]types.AttributeValue) bool
 	indexActivationDelay  time.Duration
+	// tokens remembers the ClientRequestToken of every successful TransactWriteItems (#345).
+	tokens core.TransactTokens
 }
 
 // NewClient initializes dynamodb client with a mock
@@ -237,6 +239,15 @@ func (fd *Client) batchEmulationLocked(tables ...string) batchEmulation {
 	}
 
 	return snap
+}
+
+// setClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
+// ClientRequestToken is measured with. A nil clock restores the wall clock.
+func (fd *Client) setClientRequestTokenClock(now func() time.Time) {
+	fd.mu.Lock()
+	defer fd.mu.Unlock()
+
+	fd.tokens.SetClock(now)
 }
 
 func (fd *Client) setIndexActivationDelay(delay time.Duration) {
@@ -1420,8 +1431,9 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	defer fd.mu.Unlock()
 
 	// The order is the batches' (D13): the item count, the ClientRequestToken length
-	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. That pass checks the numbers and that the item sets exactly one
-	// operation together, in request order, as DynamoDB Local does (#291). A
+	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. The first pass checks the
+	// numbers and that the item sets exactly one operation together, in request order, as DynamoDB
+	// Local does (#291), and it comes before the ClientRequestToken lookup (#345). A
 	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
 	// the single-item operations.
 	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
@@ -1442,9 +1454,14 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	}
 
 	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
-	// item by item, before any other problem.
+	// item by item, before the ClientRequestToken is looked up and before any other problem (#345).
 	if err := core.ValidateWriteValues(transactWriteValues(input.TransactItems)); err != nil {
 		return nil, mapKnownError(err)
+	}
+
+	fingerprint, replay, tokenErr := fd.checkClientRequestToken(input, mode)
+	if tokenErr != nil || replay != nil {
+		return replay, tokenErr
 	}
 
 	if err := validateTransactReturnValuesOnConditionCheckFailure(input.TransactItems); err != nil {
@@ -1458,14 +1475,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 
 	// Sizes are measured before the writes: a delete bills the item it removes and an update
 	// the larger of the item before and after.
-	var targets []capacity.WriteTarget
-	if mode != capacity.ModeNone {
-		targets = transactWriteTargets(input.TransactItems)
-
-		for i := range targets {
-			targets[i].Snapshot(fd.tableOrNil)
-		}
-	}
+	targets := fd.snapshotWriteTargets(mode, input.TransactItems)
 
 	var execErr error
 
@@ -1486,6 +1496,31 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 		}
 	}
 
+	fd.tokens.Remember(input.ClientRequestToken, fingerprint)
+
+	return &dynamodb.TransactWriteItemsOutput{
+		ConsumedCapacity: sdkConsumedList(fd.transactWriteConsumed(mode, targets)),
+	}, nil
+}
+
+// snapshotWriteTargets measures the items a transaction is about to write, when the caller asked
+// for consumed capacity.
+func (fd *Client) snapshotWriteTargets(mode capacity.Mode, items []types.TransactWriteItem) []capacity.WriteTarget {
+	if mode == capacity.ModeNone {
+		return nil
+	}
+
+	targets := transactWriteTargets(items)
+
+	for i := range targets {
+		targets[i].Snapshot(fd.tableOrNil)
+	}
+
+	return targets
+}
+
+// transactWriteConsumed bills the writes of a transaction that has been applied.
+func (fd *Client) transactWriteConsumed(mode capacity.Mode, targets []capacity.WriteTarget) []*capacity.Consumed {
 	acc := capacity.NewWriteAccumulator()
 
 	for i := range targets {
@@ -1493,9 +1528,110 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 		acc.AddTransact(targets[i].Table, size, indexes)
 	}
 
-	return &dynamodb.TransactWriteItemsOutput{
-		ConsumedCapacity: sdkConsumedList(acc.Consumed(mode)),
-	}, nil
+	return acc.Consumed(mode)
+}
+
+// checkClientRequestToken is the idempotency step of TransactWriteItems (#345). A token that was
+// used by an earlier call that applied its writes replays that call (the output returned) or, with
+// other parameters, is rejected, before any item is looked at, as in DynamoDB Local. It also
+// returns the fingerprint the call must remember once it succeeds. A call that fails is not
+// remembered, so the retry of an emulated failure applies.
+func (fd *Client) checkClientRequestToken(input *dynamodb.TransactWriteItemsInput, mode capacity.Mode) (core.Fingerprint, *dynamodb.TransactWriteItemsOutput, error) {
+	if input.ClientRequestToken == nil {
+		return core.Fingerprint{}, nil, nil
+	}
+
+	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(input.TransactItems))
+
+	replay, err := fd.tokens.Check(input.ClientRequestToken, fingerprint)
+	if err != nil {
+		return fingerprint, nil, mapKnownError(err)
+	}
+
+	if replay {
+		return fingerprint, &dynamodb.TransactWriteItemsOutput{
+			ConsumedCapacity: fd.transactReplayConsumed(mode, input.TransactItems),
+		}, nil
+	}
+
+	return fingerprint, nil, nil
+}
+
+// transactReplayConsumed is the consumed capacity of a TransactWriteItems that repeats an earlier
+// call with the same ClientRequestToken: the API reference says a repeat reports read capacity.
+// Each target costs two reads of the item stored now (D12).
+func (fd *Client) transactReplayConsumed(mode capacity.Mode, items []types.TransactWriteItem) []types.ConsumedCapacity {
+	if mode == capacity.ModeNone {
+		return nil
+	}
+
+	unitsByTable := map[string]float64{}
+
+	for _, target := range transactWriteTargets(items) {
+		unitsByTable[target.Table] += target.TransactReadUnits(fd.tableOrNil)
+	}
+
+	return sdkConsumedSlice(mode, unitsByTable)
+}
+
+// transactWriteOps maps the operations of a transaction to what the ClientRequestToken is bound
+// to, one list of operations per item: an empty item and an item that sets several operations
+// keep their boundaries.
+func transactWriteOps(items []types.TransactWriteItem) [][]core.TransactWriteOp {
+	groups := make([][]core.TransactWriteOp, 0, len(items))
+
+	for _, item := range items {
+		var ops []core.TransactWriteOp
+
+		if item.Put != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemPut, Table: aws.ToString(item.Put.TableName),
+				Item:                                mapDynamoToTypesMapItem(item.Put.Item),
+				ConditionExpression:                 item.Put.ConditionExpression,
+				Names:                               item.Put.ExpressionAttributeNames,
+				Values:                              mapDynamoToTypesMapItem(item.Put.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Put.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.Update != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemUpdate, Table: aws.ToString(item.Update.TableName),
+				Item:                                mapDynamoToTypesMapItem(item.Update.Key),
+				UpdateExpression:                    item.Update.UpdateExpression,
+				ConditionExpression:                 item.Update.ConditionExpression,
+				Names:                               item.Update.ExpressionAttributeNames,
+				Values:                              mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Update.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.Delete != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemDelete, Table: aws.ToString(item.Delete.TableName),
+				Item:                                mapDynamoToTypesMapItem(item.Delete.Key),
+				ConditionExpression:                 item.Delete.ConditionExpression,
+				Names:                               item.Delete.ExpressionAttributeNames,
+				Values:                              mapDynamoToTypesMapItem(item.Delete.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.Delete.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		if item.ConditionCheck != nil {
+			ops = append(ops, core.TransactWriteOp{
+				Kind: core.TransactItemConditionCheck, Table: aws.ToString(item.ConditionCheck.TableName),
+				Item:                                mapDynamoToTypesMapItem(item.ConditionCheck.Key),
+				ConditionExpression:                 item.ConditionCheck.ConditionExpression,
+				Names:                               item.ConditionCheck.ExpressionAttributeNames,
+				Values:                              mapDynamoToTypesMapItem(item.ConditionCheck.ExpressionAttributeValues),
+				ReturnValuesOnConditionCheckFailure: string(item.ConditionCheck.ReturnValuesOnConditionCheckFailure),
+			})
+		}
+
+		groups = append(groups, ops)
+	}
+
+	return groups
 }
 
 // transactWriteTargets describes every write of the transaction for billing. A ConditionCheck is
@@ -1541,9 +1677,10 @@ func transactGetTableNames(input *dynamodb.TransactGetItemsInput) []string {
 // validateTransactGetItems walks the items in request order, as DynamoDB Local does, and
 // returns two errors: entryErr for an entry without a Get, which answers before
 // ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the first other
-// problem (a missing table, an empty table name included, an invalid key, a duplicate), which
-// answers after them (D13). The walk stops at the first error of either kind, so an item that
-// comes after an itemErr is never examined. The caller must hold fd.mu.
+// problem (a missing table, an empty table name included, an invalid key, a key of the wrong
+// type, which cancels the transaction (#367), a duplicate), which answers after them (D13). The
+// walk stops at the first error of either kind, so an item that comes after an itemErr is never
+// examined. The caller must hold fd.mu.
 func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput) (entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 
@@ -1567,6 +1704,12 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 
 		key, err := table.CheckedKeyOf(mapDynamoToTypesMapItem(get.Key))
 		if err != nil {
+			// A key of the wrong type cancels the transaction. The table is looked up to know it,
+			// so it answers after ReturnConsumedCapacity and the emulated failure (#367, D13).
+			if message, ok := core.TransactGetKeyCancellation(err); ok {
+				return nil, &types.TransactionCanceledException{Message: aws.String(message)}
+			}
+
 			return nil, mapKnownError(err)
 		}
 

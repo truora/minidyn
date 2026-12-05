@@ -21,19 +21,14 @@ const e2eBatchWriteRequestsLimit = 25
 
 var sdkErrRequestIDRE = regexp.MustCompile(`RequestID:\s*[^,]+,\s*`)
 
-// DynamoDB Local often omits the ": keys: {#...}" suffix for unused ExpressionAttributeNames
-// when no expression is present (for example GetItem with only ExpressionAttributeNames).
-// Minidyn includes that detail; strip it so parity compares the shared ValidationException text.
-var sdkErrUnusedExprAttrNamesKeysRE = regexp.MustCompile(
-	`ExpressionAttributeNames can only be specified when using expressions: keys: \{[^}]+\}`,
-)
-
 // DynamoDB Local appends ": <ExpressionType> is null" to the "ExpressionAttributeValues can
 // only be specified when using expressions" message (e.g. ": ConditionExpression is null").
 // Minidyn omits this suffix because the generic validation helper is not aware of the
-// calling operation's expression type. Strip it so both sides compare equal.
+// calling operation's expression type. Strip it so both sides compare equal. For an
+// UpdateItem Local names both of its expressions; the Query form ("FilterExpression and
+// KeyConditionExpression are null") is produced by minidyn too and is kept.
 var sdkErrExprAttrValuesNullExprRE = regexp.MustCompile(
-	`(ExpressionAttributeValues can only be specified when using expressions): \w+Expression is null`,
+	`(ExpressionAttributeValues can only be specified when using expressions): (?:\w+Expression is|UpdateExpression and ConditionExpression are) null`,
 )
 
 // DynamoDB Local lists the attributes of "Global secondary index <name> does not project [...]"
@@ -65,9 +60,6 @@ func normalizeSDKErrorString(s string) string {
 	if i := strings.LastIndex(s, sdkErrDetailSeparator); i >= 0 {
 		s = strings.TrimSpace(s[:i])
 	}
-
-	s = sdkErrUnusedExprAttrNamesKeysRE.ReplaceAllString(s,
-		"ExpressionAttributeNames can only be specified when using expressions")
 
 	s = sdkErrExprAttrValuesNullExprRE.ReplaceAllString(s, "$1")
 

@@ -117,7 +117,7 @@ func validateUpdateOperandsSize(update string, names map[string]string, values m
 // ValidateUpdateLimits runs the checks of an UpdateItem that DynamoDB makes after ReturnValues and
 // the key and before ReturnValuesOnConditionCheckFailure, the unused names and values and the
 // condition: the numbers, sets and sizes of the values, the entries of ExpressionAttributeNames
-// (#344), and the size of the operands of the SET and ADD actions (#343). The front ends call it
+// (#344), the 2 MiB of the names and the values, the size of the update expression (#140), and the size of the operands of the SET and ADD actions (#343). The front ends call it
 // ahead of the checks they make themselves; Update runs it again.
 func (t *Table) ValidateUpdateLimits(input *types.UpdateItemInput) error {
 	if err := validateExpressionValues(input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
@@ -128,9 +128,18 @@ func (t *Table) ValidateUpdateLimits(input *types.UpdateItemInput) error {
 		return err
 	}
 
+	if err := validateExpressionAttributesSize(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
+		return err
+	}
+
 	// The text of a native updater is not DynamoDB syntax.
 	if t.UseNativeInterpreter && t.nativeHasUpdater(input.UpdateExpression) {
 		return nil
+	}
+
+	// The size of the update expression comes before the size of its operands (#140, #343).
+	if err := interpreter.CheckExpressionSize("UpdateExpression", input.UpdateExpression); err != nil {
+		return validationException(err)
 	}
 
 	return validateUpdateOperandsSize(input.UpdateExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues)

@@ -146,6 +146,20 @@ engine's behavior separately:
   571 words of the list are rejected by both. minidyn follows the documentation:
   `Attribute name is a reserved keyword; reserved keyword: convert`, at any step
   of a path.
+- **#140, an expression with names and values over 1 MiB**
+  (`TestE2E_ExpressionSubstitutionVariablesOver1MiB`). DynamoDB Local rejects an
+  expression whose text, `ExpressionAttributeNames` and `ExpressionAttributeValues`
+  add up to over 1 MiB (1048576 bytes) with `Invalid FilterExpression: Expression
+  size has exceeded the maximum allowed size;` (the label of the expression, no
+  size). The [Constraints page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html#limits-expression-parameters)
+  limits an expression string to 4 KB and "all substitution variables in an
+  expression" to 2 MB, and says nothing of 1 MiB. minidyn follows the
+  documentation: it rejects `ExpressionAttributeNames` or
+  `ExpressionAttributeValues` over 2 MiB (Local's text, `ExpressionAttributeValues
+  exceeds max size`, at the same place and the same limit) and accepts a request
+  below it. A request whose two maps are each below 2 MiB but together over it is
+  accepted too: Local rejects it only through the 1 MiB rule. The test asserts the
+  success on minidyn and the error on Local.
 - **#153, `LastEvaluatedKey` at the end of the sort key range**
   (`TestE2E_FuzzFindings/QueryLimitEndsAtRangeEnd`). When a `Query` page fills
   at `Limit`, DynamoDB Local leaves out `LastEvaluatedKey` if the last item
@@ -551,6 +565,17 @@ engine's behavior separately:
   several of them reports first; either way it is rejected with the same text.
   The test asserts each engine's order for tables that have several indexes of
   one kind. Verifying the behavior against real DynamoDB is tracked in #224.
+- **Size of a number set in `ExpressionAttributeValues`**
+  (`TestE2E_ExpressionValuesNumberSetSize`). The values of a request are at most
+  2 MiB. minidyn counts a number (`N`, and each member of an `NS`) by the length
+  of its text, as it counts a string. DynamoDB Local counts it by a shorter
+  encoded size: a set of 38-digit numbers with about 3 MB of text passes its
+  2 MiB check and one with 4 MB fails. minidyn rejects a set whose text is over
+  2 MiB with `ExpressionAttributeValues exceeds max size`; Local accepts a set
+  of 2.2 MB of text past that check and answers the 1 MiB expression size error
+  (`Invalid ConditionExpression: Expression size has exceeded the maximum
+  allowed size;`) in the test. Counting `N` by DynamoDB's documented number size
+  is a follow-up. The test asserts each engine's answer.
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

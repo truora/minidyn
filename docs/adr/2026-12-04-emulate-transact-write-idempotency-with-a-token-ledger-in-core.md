@@ -109,6 +109,12 @@ the mismatch; minidyn answers the mismatch first
 **Neutral.** Tokens are per client, so two servers do not share them. `ClearTable` does not
 forget them (Local's tokens survive a table delete too).
 
+**Update 2026-12-05 (#392):** a table named by its ARN (#348) is the same table, but the token is
+bound to the reference as the request wrote it, as Local does: the name and then the ARN of one
+table under one token are other parameters (`IdempotentParameterMismatchException`), while the
+ARN twice replays. A replay reports its capacity under the plain table name. Local takes no ARN
+in a transaction, so on Local a call by ARN leaves no token (see `e2e/README.md`).
+
 ## References
 
 - `core/transact_token.go` — the ledger and the fingerprint

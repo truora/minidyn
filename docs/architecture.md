@@ -928,7 +928,10 @@ ADRs for the layers:
   then two reads of each target, D12), other parameters fail with
   `IdempotentParameterMismatchException`, and only a call that applied its
   writes is remembered, for 10 minutes. The tests' clock is
-  `SetClientRequestTokenClock`, one per front end.
+  `SetClientRequestTokenClock`, one per front end. The fingerprint is taken over
+  the table references as the request wrote them (a name and an ARN of one
+  table are other parameters, as in Local); the replay's consumed capacity goes
+  by the plain table name (#348).
   [ADR](adr/2026-12-04-emulate-transact-write-idempotency-with-a-token-ledger-in-core.md).
 - **Indexes:** GSIs are written synchronously and are strongly consistent. The
   only emulated delay is `Table.IndexActivationDelay`:

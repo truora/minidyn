@@ -3151,6 +3151,21 @@ func validateBatchValues(names []string, requests map[string][]WriteRequest) err
 	return nil
 }
 
+// ValidateBatchWriteLists rejects the first entry of a BatchWriteItem, in the order of the names it
+// goes by, that has no request: lengths are the lengths of the lists of the entries, by the
+// reference the request writes each with. A front end that merges the entries of one table, named
+// by its name and by its ARN, checks them with it first, as Local reports an empty list by its own
+// reference.
+func ValidateBatchWriteLists(lengths map[string]int) error {
+	for _, name := range slices.Sorted(maps.Keys(lengths)) {
+		if lengths[name] == 0 {
+			return validationError(fmt.Sprintf(msgBatchWriteEmptyList, name))
+		}
+	}
+
+	return nil
+}
+
 // ValidateBatchWrite rejects a whole batch write when any of its requests is invalid, so a
 // front end can apply none of them (D8). lookup finds a table by name.
 //
@@ -3175,10 +3190,13 @@ func ValidateBatchWrite(lookup func(name string) (*Table, bool), requests map[st
 
 	names := slices.Sorted(maps.Keys(requests))
 
-	for _, name := range names {
-		if len(requests[name]) == 0 {
-			return validationError(fmt.Sprintf(msgBatchWriteEmptyList, name))
-		}
+	lengths := make(map[string]int, len(requests))
+	for name, reqs := range requests {
+		lengths[name] = len(reqs)
+	}
+
+	if err := ValidateBatchWriteLists(lengths); err != nil {
+		return err
 	}
 
 	var missing error

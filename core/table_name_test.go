@@ -24,15 +24,87 @@ func TestValidateTableName(t *testing.T) {
 	}
 }
 
-// A table ARN names a table in every operation but CreateTable and ListTables: DynamoDB Local
-// reads it as the table it names, so the format check leaves it to the lookup (#348).
+// A table ARN names a table in every operation but CreateTable and ListTables (#348). DynamoDB
+// Local takes any region and account, even an empty one, in "arn:aws:dynamodb:<region>:<account>:
+// table/<name>", and checks the name inside as it checks any other.
 func TestValidateTableReference(t *testing.T) {
-	for _, name := range []string{"abc", "A_b-c.9", strings.Repeat("a", 255), arnOfTable, "arn:aws:dynamodb:us-east-1:123456789012:table/a"} {
+	for _, name := range []string{
+		"abc", "A_b-c.9", strings.Repeat("a", 255), arnOfTable,
+		"arn:aws:dynamodb:us-east-1:123456789012:table/a.b-c_9",
+		"arn:aws:dynamodb::123456789012:table/abc", "arn:aws:dynamodb:us-east-1::table/abc",
+		"arn:aws:dynamodb:::table/abc", "arn:aws:dynamodb:a b:c/d:table/abc",
+		"arn:aws:dynamodb:us-east-1:123456789012:table/" + strings.Repeat("a", 255),
+	} {
 		require.NoError(t, ValidateTableReference(name), name)
 	}
 
-	for _, name := range []string{"", "a", "ab", "a b", "a/b", "a:b", "nén", strings.Repeat("a", 256), "ARN:x"} {
+	for _, name := range []string{"", "a", "ab", "a b", "a/b", "a:b", "nén", strings.Repeat("a", 256), "ARN:x", " arn:aws:dynamodb:us-east-1:123456789012:table/abc"} {
 		requireValidation(t, ValidateTableReference(name), "ValidationException", msgInvalidIndexName)
+	}
+
+	// the name inside an ARN is checked like a name
+	for _, name := range []string{
+		"arn:aws:dynamodb:us-east-1:123456789012:table/", "arn:aws:dynamodb:us-east-1:123456789012:table/ab",
+		"arn:aws:dynamodb:us-east-1:123456789012:table/a b", "arn:aws:dynamodb:us-east-1:123456789012:table/abc ",
+		"arn:aws:dynamodb:us-east-1:123456789012:table/abc/index/idx", "arn:aws:dynamodb:us-east-1:123456789012:table/nén",
+		"arn:aws:dynamodb:us-east-1:123456789012:table//abc",
+		"arn:aws:dynamodb:us-east-1:123456789012:table/" + strings.Repeat("a", 256),
+	} {
+		requireValidation(t, ValidateTableReference(name), "ValidationException", msgInvalidIndexName)
+	}
+
+	// anything else that starts with "arn:" is not an ARN of a table
+	for _, name := range []string{
+		"arn:", "arn:foo", "arn:aws-cn:dynamodb:us-east-1:123456789012:table/abc",
+		"arn:aws:s3:us-east-1:123456789012:table/abc", "arn:aws:DynamoDB:us-east-1:123456789012:table/abc",
+		"arn:aws:dynamodb:us-east-1:123456789012:index/abc", "arn:aws:dynamodb:us-east-1:123456789012:TABLE/abc",
+		"arn:aws:dynamodb:us-east-1:123456789012:abc", "arn:aws:dynamodb:us-east-1:123456789012",
+		"arn:aws:dynamodb:us-east-1:123456789012:table", "arn:aws:dynamodb:us-east-1:123456789012:table/abc:def",
+		"arn:aws:dynamodb:a:b:c:table/abc", "arn:aws:dynamodb:us-east-1:123456789012:a/b/abc",
+	} {
+		requireValidation(t, ValidateTableReference(name), "ValidationException", msgInvalidTableARN)
+	}
+}
+
+func TestTableNameOf(t *testing.T) {
+	for name, want := range map[string]string{
+		"orders":                          "orders",
+		"":                                "",
+		"a b":                             "a b",
+		arnOfTable:                        "orders",
+		"arn:aws:dynamodb::1:table/abc":   "abc",
+		"arn:aws:dynamodb:::table/abc":    "abc",
+		"arn:aws:dynamodb:r:1:table/ab":   "ab", // the name is checked where the table is, not here
+		"arn:aws:dynamodb:r:1:table/a b":  "a b",
+		"arn:aws:dynamodb:r:1:table/":     "",
+		"arn:foo":                         "arn:foo", // not an ARN of a table: left for the check to report
+		"arn:aws:dynamodb:r:1:index/abc":  "arn:aws:dynamodb:r:1:index/abc",
+		"arn:aws:dynamodb:r:1:table/a:bc": "arn:aws:dynamodb:r:1:table/a:bc",
+		"ARN:aws:dynamodb:r:1:table/abc":  "ARN:aws:dynamodb:r:1:table/abc",
+	} {
+		require.Equal(t, want, TableNameOf(name), name)
+	}
+}
+
+// ResolveTableReference is the check of an operation and the name it goes on with.
+func TestResolveTableReference(t *testing.T) {
+	name, err := ResolveTableReference(arnOfTable)
+	require.NoError(t, err)
+	require.Equal(t, "orders", name)
+
+	name, err = ResolveTableReference("orders")
+	require.NoError(t, err)
+	require.Equal(t, "orders", name)
+
+	// an error comes with no name, whichever the check that failed
+	for ref, message := range map[string]string{
+		"arn:aws:dynamodb:us-east-1:123456789012:table/ab": msgInvalidIndexName,
+		"arn:foo": msgInvalidTableARN,
+		"ab":      msgInvalidIndexName,
+	} {
+		name, err = ResolveTableReference(ref)
+		requireValidation(t, err, "ValidationException", message)
+		require.Empty(t, name, ref)
 	}
 }
 
@@ -121,4 +193,13 @@ func TestValidateBatchGetKeysValidatesTableNames(t *testing.T) {
 	}
 
 	require.NoError(t, ValidateBatchGetKeys(map[string][]map[string]*types.Item{arnOfTable: keys(key("a"))}))
+}
+
+// An entry of a BatchWriteItem without requests is rejected by the reference it was written with,
+// the first in byte order.
+func TestValidateBatchWriteLists(t *testing.T) {
+	require.NoError(t, ValidateBatchWriteLists(map[string]int{"orders": 1, arnOfTable: 2}))
+
+	err := ValidateBatchWriteLists(map[string]int{"orders": 0, arnOfTable: 0})
+	requireValidation(t, err, "ValidationException", "The batch write request list for a table cannot be null or empty: "+arnOfTable)
 }

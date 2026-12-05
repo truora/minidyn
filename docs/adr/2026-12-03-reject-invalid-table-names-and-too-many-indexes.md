@@ -18,6 +18,11 @@ minidyn accepted table names and index counts that DynamoDB and DynamoDB Local r
   exception is `TransactGetItems`, which answers a missing table. A name that starts with
   `arn:` is read as a table ARN by every operation but `CreateTable` and `ListTables`, so a
   well-formed ARN of a missing table is a missing table, not an invalid name (#348).
+  **Update 2026-12-04 (#385):** minidyn now resolves a table ARN to the name of its table, in
+  every operation but `CreateTable` and `ListTables`, the transactions included, which Local
+  answers with a missing table. The region and the account are not looked at, as in Local; what
+  starts with `arn:` and is not the ARN of a table answers Local's "Valid ARN format is ..."
+  error. See `docs/architecture.md` (D3) and `e2e/README.md`.
 - **Index counts.** The
   [service quotas](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html)
   give a table at most 5 local and 20 global secondary indexes by default. Local rejects a

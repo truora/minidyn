@@ -202,9 +202,21 @@ ADRs for the layers:
     request, the numbers and the keys, and before it looks for any table; a
     `TransactWriteItems` checks each item where it looks the table up, in
     request order; a `TransactGetItems` does not check the format: Local answers
-    a missing table. A name that starts with `arn:` passes every check but
-    `CreateTable`'s and `ListTables`', which leaves the table ARNs of #348 to the
-    lookup. Local also rejects a null name differently ("Value null at
+    a missing table. A table ARN (#348) is a table name in every operation but
+    `CreateTable` and `ListTables`, as the API reference says of every
+    `TableName`: `core.TableNameOf` turns `arn:aws:dynamodb:<region>:<account>:table/<name>`
+    into `<name>` once, at the top of each front-end operation, and everything
+    after it (the failures armed for the table, the lookup, the capacity and the
+    names in the answer) goes by the plain name, as Local answers. The region
+    and the account are not looked at, as in Local, even when empty.
+    `ResolveTableReference` checks what starts with `arn:` as Local does: the
+    ARN format error when it is not the ARN of a table, the name error when the
+    name inside is not valid. Local reads an ARN in every operation but the two
+    transactions, which answer a missing table (awslabs/amazon-dynamodb-local-samples#34);
+    minidyn follows the API reference there. A batch that names one table twice,
+    by its name and by an ARN, is one table: each entry is checked and read with its
+    own options, the keys of both are compared for duplicates, and the answer is
+    one list under the name. Local also rejects a null name differently ("Value null at
     'tableName'..."), which the front ends can't tell from an empty one;
     [`docs/adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md`](adr/2026-12-03-reject-invalid-table-names-and-too-many-indexes.md);
   - the length of an attribute name (#344, `core/attribute_name.go`): at least 1

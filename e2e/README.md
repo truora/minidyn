@@ -513,7 +513,14 @@ engine's behavior separately:
   should not be specified for index: ... when BillingMode is PAY_PER_REQUEST",
   the text minidyn gives on both calls, leaving no table or index behind. A
   provisioned table needs at least 1 on each side of an index's capacity, as
-  Local says, on `CreateTable` and on `UpdateTable`.
+  Local says, on `CreateTable` and on `UpdateTable`. Since Local has no such
+  check, minidyn's error comes after every check Local makes (#388): on
+  `CreateTable` after all the indexes, the unused attribute definitions and the
+  limits of the table, on `UpdateTable` after the new index's checks and the
+  table settings. A request Local rejects gets Local's error from both engines
+  (`TestE2E_CreateTableOnDemandIndexCapacityOrder`,
+  `TestE2E_UpdateTableOnDemandIndexCapacityOrder`), and only one Local accepts
+  gets this one (`TestE2E_OnDemandIndexCapacityRejectedLast`).
 - **Order of the checks of one key's attributes**
   (`TestE2E_EmptySetBatchGetKeyWireOrder`). DynamoDB Local checks the
   attributes of a key in the order they come on the wire, so a `BatchGetItem`

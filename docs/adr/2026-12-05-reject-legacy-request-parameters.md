@@ -1,6 +1,6 @@
 # Reject the legacy request parameters instead of ignoring them
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 

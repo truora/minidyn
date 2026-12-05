@@ -257,6 +257,16 @@ func TestParseNumber(t *testing.T) {
 		"123456789012345678901234567890123456789": ErrNumberPrecision,
 		"1e126":  ErrNumberOverflow,
 		"1e-131": ErrNumberUnderflow,
+		// Local counts the scientific exponent in 32 bits: 2147483648 wraps below the range (#365).
+		"10e2147483647": ErrNumberUnderflow, "100e2147483646": ErrNumberUnderflow, "-10e2147483647": ErrNumberUnderflow,
+		"1000e2147483645": ErrNumberUnderflow, "99e2147483647": ErrNumberUnderflow, "00010e2147483647": ErrNumberUnderflow,
+		"123456789e2147483640": ErrNumberUnderflow, "12345678901234567890e2147483647": ErrNumberUnderflow,
+		// One digit less and the exponent fits: an overflow.
+		"100e2147483645": ErrNumberOverflow, "1000e2147483644": ErrNumberOverflow, "10e2147483646": ErrNumberOverflow,
+		"1.5e2147483647": ErrNumberOverflow, "0.1e2147483647": ErrNumberOverflow,
+		// Local's BigDecimal fails with a 500 when the last digit is above 10^2147483648.
+		"100e2147483647": ErrInvalidNumber, "1000000000e2147483640": ErrInvalidNumber,
+		"10000000000000000000000000000000000000e2147483647": ErrInvalidNumber,
 	} {
 		_, err := ParseNumber(in)
 		require.ErrorIs(t, err, want, in)

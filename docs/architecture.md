@@ -217,6 +217,25 @@ ADRs for the layers:
     operands (#343). Local also rejects an expression, its names and its
     values over 1 MiB together, which the guide allows: not copied (D1).
     [`docs/adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md`](adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md);
+  - the legacy, non-expression parameters (#156, `core.ValidateLegacyParameters`):
+    `Expected`, `ConditionalOperator`, `AttributeUpdates`, `KeyConditions`,
+    `QueryFilter`, `ScanFilter` and `AttributesToGet` are rejected, where Local reports
+    the mixed-parameter error ("Can not use both expression and non-expression
+    parameters in the same request") and so where it first looks at them: right after
+    `ReturnValues` in a `PutItem`, `UpdateItem` and `DeleteItem` (after the table
+    lookup, and ahead of the placeholders, which the front ends otherwise check before the
+    table lookup; an `UpdateItem` with a legacy parameter looks the table up first, so a
+    missing table is `ResourceNotFoundException` ahead of RVOCCF and the placeholders), after the format of the table name in a `GetItem`,
+    before everything in a `BatchGetItem` (`ReturnConsumedCapacity` and the emulated
+    failure included: Local ignores an invalid `ReturnConsumedCapacity` there, and D13
+    puts the emulated failure after the validation of the input), after the index in a `Query` (`Limit` is first) and after the
+    index and `ConsistentRead` on a GSI in a `Scan`. A front end sets
+    `types.LegacyParameters` from the request (a parameter that is empty is absent) and
+    core, or the front end where it works before core, reports the first one present. The
+    message names the replacement per operation: `ConditionExpression` for the
+    `ConditionalOperator` of a `PutItem`, `UpdateItem` and `DeleteItem`, `FilterExpression`
+    for that of a `Query` and `Scan`.
+    [`docs/adr/2026-12-05-reject-legacy-request-parameters.md`](adr/2026-12-05-reject-legacy-request-parameters.md);
   - the name of a table (#356, #342, `core.ValidateTableName` and
     `ValidateTableReference`): 3 to 255 letters, digits, `_`, `-` and `.`, the
     rule of an index name. It is the first check of `CreateTable`, of
@@ -357,7 +376,11 @@ ADRs for the layers:
     spells them (so `1` and `1.0` differ; `rawKeyID` builds a length-prefixed
     identity of the key map, so the scan is linear), then the 100 key count.
     The front ends run it in the order of `BatchWriteItem` (D13):
-    `ReturnConsumedCapacity`, the emulated failure, then these checks. The
+    `ReturnConsumedCapacity`, the emulated failure, then these checks, except
+    that the legacy parameters of an entry (`AttributesToGet`, #156) are part
+    of the input shape and come before `ReturnConsumedCapacity` and the
+    emulated failure: Local reports the mixed-parameter error before everything
+    and ignores an invalid `ReturnConsumedCapacity` there. The
     count stays with the duplicate check rather than with the front ends'
     shape checks, because Local reports a duplicate ahead of the limit. An
     error names the table and the position of the repeated key (`index: 3`),
@@ -916,6 +939,10 @@ ADRs for the layers:
   [ADR](adr/2026-11-28-check-emulated-failures-first-in-table-operations.md).
 - **Batches and transactions (#275):** these check, in order, the input shape,
   `ReturnConsumedCapacity`, the emulated failure, then each request or item.
+  A `BatchGetItem`'s legacy parameters (#156) are part of its input shape, so
+  they are checked before `ReturnConsumedCapacity` and the emulated failure:
+  Local reports the mixed-parameter error before everything and ignores an
+  invalid `ReturnConsumedCapacity` there.
   For `TransactWriteItems` the input shape is the item count (#291): null,
   empty, or over 100 (`core.ValidateTransactWriteCount`). That an item sets
   exactly one operation is checked with the numbers, item by item in request

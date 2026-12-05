@@ -249,6 +249,7 @@ func mapDynamoToTypesPutItemInput(input *dynamodb.PutItemInput) *types.PutItemIn
 	}
 
 	return &types.PutItemInput{
+		Legacy:                              types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""},
 		ConditionExpression:                 input.ConditionExpression,
 		ConditionalOperator:                 toString(string(input.ConditionalOperator)),
 		ExpressionAttributeNames:            input.ExpressionAttributeNames,
@@ -413,6 +414,7 @@ func mapDynamoToTypesDeleteItemInput(input *dynamodb.DeleteItemInput) *types.Del
 	}
 
 	return &types.DeleteItemInput{
+		Legacy:                              types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""},
 		ConditionExpression:                 input.ConditionExpression,
 		ConditionalOperator:                 toString(string(input.ConditionalOperator)),
 		Expected:                            mapDynamoToTypesExpectedAttributeValueMap(input.Expected),
@@ -496,8 +498,11 @@ func mapDynamoToTypesExpectedAttributeValueMap(input map[string]dynamodbtypes.Ex
 	return output
 }
 
+// mapDynamoToTypesUpdateItemInput maps an UpdateItem. A legacy request (AttributeUpdates) has no
+// UpdateExpression: it is rejected before the expression is read (#156).
 func mapDynamoToTypesUpdateItemInput(input *dynamodb.UpdateItemInput) *types.UpdateItemInput {
 	return &types.UpdateItemInput{
+		Legacy:                              updateItemLegacy(input),
 		ConditionExpression:                 input.ConditionExpression,
 		ConditionalOperator:                 toString(string(input.ConditionalOperator)),
 		Expected:                            mapDynamoToTypesExpectedAttributeValueMap(input.Expected),
@@ -519,6 +524,12 @@ func mapDynamoToTypesQueryInput(input *dynamodb.QueryInput, indexName string) co
 		ExpressionAttributeValues: mapDynamoToTypesMapItem(input.ExpressionAttributeValues),
 		Aliases:                   input.ExpressionAttributeNames,
 		ExclusiveStartKey:         mapDynamoToTypesStartKey(input.ExclusiveStartKey),
+		Legacy: types.LegacyParameters{
+			ConditionalOperator: input.ConditionalOperator != "",
+			KeyConditions:       len(input.KeyConditions) > 0,
+			QueryFilter:         len(input.QueryFilter) > 0,
+			AttributesToGet:     len(input.AttributesToGet) > 0,
+		},
 	}
 
 	if input.Limit != nil {

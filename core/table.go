@@ -85,6 +85,8 @@ type QueryInput struct {
 	// and an index read projects one more copy of it, so a request that does not report
 	// consumed capacity leaves it off.
 	TrackRead bool
+	// Legacy is the legacy parameters of the request, which validateSearchRequest rejects (#156).
+	Legacy types.LegacyParameters
 	// projection is ProjectionExpression, checked and parsed once by SearchData.
 	projection *interpreter.CheckedProjection
 }
@@ -3541,6 +3543,11 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
+	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
+	if err := ValidateLegacyParameters(input.Legacy); err != nil {
+		return nil, err
+	}
+
 	// DynamoDB reports the numbers of the item before RVOCCF, and RVOCCF before the numbers of the
 	// condition values.
 	if err := validateItemValues(input.Item); err != nil {
@@ -3736,6 +3743,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
+	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
+	if err := ValidateLegacyParameters(input.Legacy); err != nil {
+		return nil, err
+	}
+
 	key, keyErr := t.CheckedKeyOf(input.Key)
 	if keyErr != nil {
 		return nil, keyErr
@@ -3877,6 +3889,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 // Delete deletes an item in the table based on the input
 func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional delete, key resolution, index cleanup
 	if err := ValidateNoneOrAllOldReturnValues(input.ReturnValues); err != nil {
+		return nil, err
+	}
+
+	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
+	if err := ValidateLegacyParameters(input.Legacy); err != nil {
 		return nil, err
 	}
 

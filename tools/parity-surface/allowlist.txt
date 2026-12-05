@@ -5,28 +5,15 @@
 # line is removed; a new gap (e.g. a field added by an SDK bump) fails until it
 # is implemented, covered by a parity test or listed here.
 
-# legacy parameters (#156)
+# fields of the legacy parameters that minidyn rejects (#156): never read, the request fails first
 request AttributeValueUpdate.Action
 request AttributeValueUpdate.Value
 request Condition.AttributeValueList
 request Condition.ComparisonOperator
-request DeleteItemInput.Expected
 request ExpectedAttributeValue.AttributeValueList
 request ExpectedAttributeValue.ComparisonOperator
 request ExpectedAttributeValue.Exists
 request ExpectedAttributeValue.Value
-request GetItemInput.AttributesToGet
-request KeysAndAttributes.AttributesToGet
-request PutItemInput.Expected
-request QueryInput.AttributesToGet
-request QueryInput.ConditionalOperator
-request QueryInput.KeyConditions
-request QueryInput.QueryFilter
-request ScanInput.AttributesToGet
-request ScanInput.ConditionalOperator
-request ScanInput.ScanFilter
-request UpdateItemInput.AttributeUpdates
-request UpdateItemInput.Expected
 
 # not emulated: PartiQL
 operation BatchExecuteStatement

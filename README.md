@@ -415,6 +415,8 @@ For a detailed list of supported DynamoDB operations, types, and expressions, pl
 * [Supported Operations](docs/operations.md)
 * [Language Interpreter Support](docs/interpreter.md)
 
+minidyn does not support the legacy request parameters `Expected`, `ConditionalOperator`, `AttributeUpdates`, `KeyConditions`, `QueryFilter`, `ScanFilter` and `AttributesToGet`: a request that carries one fails with a `ValidationException` that names the expression parameter to use instead (for example `ConditionExpression` for `Expected`). DynamoDB itself still accepts them.
+
 ## Developer notes
 
 ### Regenerating HTTP request structs

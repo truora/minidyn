@@ -108,6 +108,37 @@ a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
 
+- **#156, the legacy parameters** (`TestE2E_LegacyParametersAreRejectedOnlyInMinidyn`,
+  `TestE2E_LegacyParametersWithExpressions`, `TestE2E_LegacyParametersPosition`).
+  DynamoDB and DynamoDB Local accept `Expected`, `ConditionalOperator`,
+  `AttributeUpdates`, `KeyConditions`, `QueryFilter`, `ScanFilter` and
+  `AttributesToGet`. minidyn does not translate them to expressions and rejects a
+  request that carries one, with a `ValidationException` that names the first of
+  them, in that order, and the expression parameter that replaces it: "minidyn
+  does not support the legacy parameter Expected; use ConditionExpression"
+  (`FilterExpression` for the `ConditionalOperator` of a `Query` and `Scan`, `ConditionExpression`
+  for that of a write; `UpdateExpression` for `AttributeUpdates`, `KeyConditionExpression` for
+  `KeyConditions`, `FilterExpression` for `QueryFilter` and `ScanFilter`,
+  `ProjectionExpression` for `AttributesToGet`). An empty map or list is no
+  parameter, as in Local. The request fails where Local reports the mixed-parameter
+  error ("Can not use both expression and non-expression parameters in the same
+  request"), which is the first place it looks at them: after the table lookup and
+  `ReturnValues` of a `PutItem`, `UpdateItem` and `DeleteItem`, ahead of their
+  placeholders; after the table name of a `GetItem`, ahead of the table lookup; before
+  everything else in a `BatchGetItem`, `ReturnConsumedCapacity` included (Local ignores an
+  invalid one); after the index of a `Query` (Local checks `Limit` first), and after
+  the index and `ConsistentRead` on a GSI of a `Scan`. A request with a legacy
+  parameter and an expression, which Local rejects as mixed, gets the legacy error
+  from minidyn. Not covered: a `ConditionalOperator` that is an empty string, which
+  the front ends cannot tell from none (Local rejects it); the legacy-only requests
+  that Local answers with its own errors after the mixed step, such as
+  `ConditionalOperator` with a single `Expected` or filter, or a `Query` with
+  `QueryFilter` and no key condition: minidyn answers the legacy error. The
+  `TransactGetItems`, `TransactWriteItems` and `BatchWriteItem` entries take none of
+  these parameters (Local ignores an unknown field there; so does minidyn).
+  [`docs/adr/2026-12-05-reject-legacy-request-parameters.md`](../docs/adr/2026-12-05-reject-legacy-request-parameters.md).
+  `TestE2E_LegacyParametersAreRejectedOnlyInMinidyn` replaces the three `Legacy*` cases that
+  `TestE2E_IgnoredParams` had while minidyn ignored these parameters.
 - **#348, a table ARN in `TransactWriteItems` and `TransactGetItems`**
   (`TestE2E_TableARNInTransactions`). DynamoDB Local takes the ARN of a table
   as its name in every operation but these two, where it answers

@@ -14,6 +14,8 @@ import (
 
 // Request parameters that minidyn decodes but never reads, as reported by
 // `go run ./tools/parity-surface`. Each case checks that the parameter has an effect.
+// The legacy parameters (#156) are rejected on purpose; e2e/parity_legacy_parameters_test.go
+// records each engine's answer for them.
 
 func TestE2E_IgnoredParams(t *testing.T) {
 	tests := []struct {
@@ -50,83 +52,6 @@ func TestE2E_IgnoredParams(t *testing.T) {
 
 				// Every item exactly once across the segments.
 				return all
-			},
-		},
-		{
-			name:       "LegacyExpectedOnPutItem",
-			knownIssue: "#156",
-			fn: func(t *testing.T, client *dynamodb.Client) any {
-				t.Helper()
-				ctx := context.Background()
-
-				parityCreatePokemonTable(ctx, t, client)
-				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
-
-				_, err := client.PutItem(ctx, &dynamodb.PutItemInput{
-					TableName: aws.String(parityPokemonTable),
-					Item:      parityMarshalPokemon(t, parityPokemon{ID: "001", Type: "fire", Name: "Impostor"}),
-					Expected: map[string]dynamodbtypes.ExpectedAttributeValue{
-						"id": {Exists: aws.Bool(false)},
-					},
-				})
-
-				var ccf *dynamodbtypes.ConditionalCheckFailedException
-
-				return []any{errors.As(err, &ccf), parityAttrValueString(parityGetPokemon(ctx, t, client, "001")["name"])}
-			},
-		},
-		{
-			name:       "LegacyAttributeUpdatesOnUpdateItem",
-			knownIssue: "#156",
-			fn: func(t *testing.T, client *dynamodb.Client) any {
-				t.Helper()
-				ctx := context.Background()
-
-				parityCreatePokemonTable(ctx, t, client)
-				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
-
-				_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-					TableName: aws.String(parityPokemonTable),
-					Key: map[string]dynamodbtypes.AttributeValue{
-						"id": &dynamodbtypes.AttributeValueMemberS{Value: "001"},
-					},
-					AttributeUpdates: map[string]dynamodbtypes.AttributeValueUpdate{
-						"name": {
-							Action: dynamodbtypes.AttributeActionPut,
-							Value:  &dynamodbtypes.AttributeValueMemberS{Value: "Ivysaur"},
-						},
-					},
-				})
-				require.NoError(t, err)
-
-				return parityAttrValueString(parityGetPokemon(ctx, t, client, "001")["name"])
-			},
-		},
-		{
-			name:       "LegacyKeyConditionsOnQuery",
-			knownIssue: "#156",
-			fn: func(t *testing.T, client *dynamodb.Client) any {
-				t.Helper()
-				ctx := context.Background()
-
-				parityCreateOrdersTable(ctx, t, client)
-
-				out, err := client.Query(ctx, &dynamodb.QueryInput{
-					TableName: aws.String(paritySortKeyTable),
-					KeyConditions: map[string]dynamodbtypes.Condition{
-						"customer": {
-							ComparisonOperator: dynamodbtypes.ComparisonOperatorEq,
-							AttributeValueList: []dynamodbtypes.AttributeValue{
-								&dynamodbtypes.AttributeValueMemberS{Value: "bob"},
-							},
-						},
-					},
-				})
-				if err != nil {
-					return normalizeSDKErrorString(err.Error())
-				}
-
-				return paritySortKeys(out.Items)
 			},
 		},
 		{

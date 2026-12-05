@@ -1404,7 +1404,7 @@ func (t *Table) buildGSI(definitions map[string]string, gsiInput *types.GlobalSe
 		return nil, validationError(msgDuplicateGSI, "index", name, "table", t.Name)
 	}
 
-	if err := validateIndexShape(name, gsiInput.Projection, gsiInput.KeySchema, true); err != nil {
+	if err := validateIndexShape(name, gsiInput.Projection, gsiInput.KeySchema, true, t.projectedNames(seen)); err != nil {
 		return nil, err
 	}
 
@@ -1510,7 +1510,7 @@ func (t *Table) buildCreateTableLSI(lsi *types.LocalSecondaryIndex, seen map[str
 		return "", nil, validationError(msgDuplicateLSI, "index", name, "table", t.Name)
 	}
 
-	if err := validateIndexShape(name, lsi.Projection, lsi.KeySchema, false); err != nil {
+	if err := validateIndexShape(name, lsi.Projection, lsi.KeySchema, false, t.projectedNames(seen)); err != nil {
 		return "", nil, err
 	}
 

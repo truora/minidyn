@@ -683,6 +683,8 @@ ADRs for the layers:
     (`AddMatcher`, `AddUpdater`) and for a custom interpreter set with
     `SetInterpreter`: they run under the lock too, so they must not call the
     client either.
+  - The `ClientRequestToken` ledger of `TransactWriteItems` (`core.TransactTokens`,
+    #345) is a field of each `Client`, used under the lock; `Reset` clears it.
 - **Why:** a single lock is simple to reason about. minidyn's goal is
   correctness, not throughput.
 - **Check:** does a new public method take the lock before it touches
@@ -881,7 +883,8 @@ ADRs for the layers:
   exactly one operation is checked with the numbers, item by item in request
   order (`core.ValidateWriteValues`), after the emulated failure, because
   Local reports an invalid number in an earlier item before the shape of a
-  later one. Both come before the table lookup. A `ClientRequestToken` that is
+  later one. Both come before the table lookup and before the
+  `ClientRequestToken` lookup (#345). A `ClientRequestToken` that is
   set and empty or over 36 UTF-16 code units (#319) is rejected right after
   the count, before `ReturnConsumedCapacity`
   (`core.ValidateClientRequestToken`; the empty one is a divergence from
@@ -906,6 +909,15 @@ ADRs for the layers:
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.
   Unprocessed-items emulation is the only partial path.
+- **Idempotency (#345):** a `TransactWriteItems` with a `ClientRequestToken`
+  looks the token up after the emulated failure and the per-item validation that needs no
+  table (`core.ValidateWriteValues`), and before the other item checks:
+  the same parameters replay the call without applying it (consumed capacity is
+  then two reads of each target, D12), other parameters fail with
+  `IdempotentParameterMismatchException`, and only a call that applied its
+  writes is remembered, for 10 minutes. The tests' clock is
+  `SetClientRequestTokenClock`, one per front end.
+  [ADR](adr/2026-12-04-emulate-transact-write-idempotency-with-a-token-ledger-in-core.md).
 - **Indexes:** GSIs are written synchronously and are strongly consistent. The
   only emulated delay is `Table.IndexActivationDelay`:
   - `Description` reports a new index as `CREATING` until the delay has

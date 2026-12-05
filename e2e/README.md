@@ -205,6 +205,48 @@ engine's behavior separately:
   success on Local; the 36 character maximum is a plain parity case
   (`TestE2E_TransactWriteClientRequestToken`). The exact text of real DynamoDB
   is unverified (#224).
+- **`ClientRequestToken` idempotency of `TransactWriteItems` (#345)**
+  (`TestE2E_TransactWriteClientRequestTokenReplay`, `...Mismatch`,
+  `...IgnoresCallLevelOptions`, `...IsKeptOnlyOnSuccess`, `...ReplayBillsReads`
+  are plain parity cases: both engines replay a token with the same parameters,
+  answer `IdempotentParameterMismatchException` with an empty message for other
+  ones, leave a token free after a call that applied nothing, and bill a repeat
+  of one item as two reads of it). Three differences remain, each with a
+  per-engine test (the third is the last sentence below):
+  - *A repeat of several items of one table*
+    (`TestE2E_TransactWriteClientRequestTokenReplayBillsEveryItem`). The
+    [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
+    says a repeat reports read capacity, and the
+    [transactions guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html#transaction-capacity-handling)
+    says DynamoDB performs two reads of every item. minidyn sums them (three
+    small puts: 6); Local bills the table once (2), as it bills the first call
+    of such a transaction (the entry on batch and transactional billing below).
+  - *A token after its 10 minutes*
+    (`TestE2E_TransactWriteClientRequestTokenExpiryOnLocal`). The reference
+    says a token is valid for 10 minutes and the
+    [idempotency note](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
+    treats a later request with it as a new one; minidyn applies it. Local
+    answers success, applies nothing and never rejects it, whatever its
+    parameters (probed at 10:30 and at 23 minutes, with the same and with other
+    parameters; a repeat inside the window does not extend it). The test waits
+    for the window, so it runs only with `MINIDYN_E2E_SLOW_TOKEN_EXPIRY=1` and
+    `-timeout 20m` and asserts Local's side. Only that opt-in test (about 11
+    minutes) checks Local's side, so run it by hand before a release.
+    minidyn's own window is covered by the unit tests of `core`, `server` and
+    `aws-v2/client` with an injected clock.
+  Tokens are kept for the whole Local process, across tables and tests, so the
+  parity cases use a token no other test uses. Real DynamoDB is unverified
+  (#224). Local validates each item that needs no table before it looks the token
+  up, item by item (an item that sets no operation or two, an invalid number,
+  an empty name value, an item over 400 KB), so a repeat with such an item is
+  that ValidationException, not a mismatch, in both engines
+  (`...Mismatch` cases `EmptyItemAppended`, `TwoOperationsInOneItem`,
+  `NumberBeforeALaterEmptyItem`, `EmptyItemBeforeALaterNumber`,
+  `EmptyNameValue`). Two request-level checks of the expressions still come
+  before the token in Local and after it in minidyn: an unused name
+  (`TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`) and a
+  placeholder key without its `#` or `:` (`ExpressionAttributeNames contains
+  invalid key: Syntax error`); minidyn answers the mismatch first.
 - **Transactional `ConditionCheck` billing**
   (`TestE2E_ConsumedCapacityConditionCheck`). DynamoDB Local bills 2 x the
   read units of the checked item (20 KB item: 10). The

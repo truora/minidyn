@@ -508,7 +508,7 @@ func mapDynamoToTypesUpdateItemInput(input *dynamodb.UpdateItemInput) *types.Upd
 		ReturnItemCollectionMetrics:         toString(string(input.ReturnItemCollectionMetrics)),
 		ReturnValues:                        toString(string(input.ReturnValues)),
 		TableName:                           input.TableName,
-		UpdateExpression:                    *input.UpdateExpression,
+		UpdateExpression:                    aws.ToString(input.UpdateExpression),
 		ReturnValuesOnConditionCheckFailure: toString(string(input.ReturnValuesOnConditionCheckFailure)),
 	}
 }
@@ -860,6 +860,17 @@ func toString(str string) *string {
 	}
 
 	return aws.String(str)
+}
+
+// mapConditionCheckError is the error of evaluating a ConditionCheck's condition. One that has a
+// type already (a validation error of core) is mapped as the rest of the front end maps them, so its
+// text has the code once; an interpreter error has none and is a ValidationException.
+func mapConditionCheckError(err error) error {
+	if _, ok := errors.AsType[types.Error](err); ok {
+		return mapKnownError(err)
+	}
+
+	return &smithy.GenericAPIError{Code: "ValidationException", Message: err.Error()}
 }
 
 func mapKnownError(err error) error {

@@ -153,6 +153,10 @@ type CheckedProjection struct {
 // first, then a #name missing from aliases. It needs no item, so a request can reject a bad
 // projection up front and project with the result afterwards.
 func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection, error) {
+	if err := CheckExpressionSize("ProjectionExpression", expr); err != nil {
+		return nil, err
+	}
+
 	pp := parseProjection(expr)
 
 	if len(pp.errs) != 0 {

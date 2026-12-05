@@ -524,13 +524,13 @@ func TestValidateWriteValues(t *testing.T) {
 
 	err := ValidateWriteValues([]WriteValues{
 		{Operations: 1, Item: numKey("1")},
-		{Operations: 1, Expression: map[string]*types.Item{":v": nItem("abc")}, Item: numItem(nItem("1e126"))},
+		{Operations: 1, Expressions: []string{"a = :v"}, Expression: map[string]*types.Item{":v": nItem("abc")}, Item: numItem(nItem("1e126"))},
 	})
 	requireNumberError(t, err, msgEAV+msgInvalidNumber)
 
 	err = ValidateWriteValues([]WriteValues{
 		{Operations: 1, Item: numItem(nItem("1e126")), Expression: map[string]*types.Item{":v": nItem("1")}},
-		{Operations: 1, Expression: map[string]*types.Item{":v": nItem("abc")}},
+		{Operations: 1, Expressions: []string{"a = :v"}, Expression: map[string]*types.Item{":v": nItem("abc")}},
 	})
 	requireNumberError(t, err, msgOverflow)
 

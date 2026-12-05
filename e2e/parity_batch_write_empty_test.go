@@ -1,10 +1,8 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
-	"io"
-	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -77,31 +75,17 @@ func TestE2E_BatchWriteEmptyItemOrKey(t *testing.T) {
 	}
 }
 
-// rewriteBody replaces text in the body of every request. The SDK refuses to send a request
-// without its required Item or Key, so a request that leaves them out is built by cutting them
-// from the body.
-type rewriteBody struct {
-	next http.RoundTripper
-	from []string
-	to   []string
-}
+// replaceInBody is a rewrite that replaces text in the body: from[i] becomes to[i]. The SDK
+// refuses to send a request without its required Item or Key, so a request that leaves them out
+// is built by cutting them from the body.
+func replaceInBody(from, to []string) func([]byte) []byte {
+	return func(body []byte) []byte {
+		for i := range from {
+			body = bytes.ReplaceAll(body, []byte(from[i]), []byte(to[i]))
+		}
 
-func (r rewriteBody) RoundTrip(req *http.Request) (*http.Response, error) {
-	raw, err := io.ReadAll(req.Body)
-	if err != nil {
-		return nil, err
+		return body
 	}
-
-	body := string(raw)
-	for i := range r.from {
-		body = strings.ReplaceAll(body, r.from[i], r.to[i])
-	}
-
-	req.Body = io.NopCloser(strings.NewReader(body))
-	req.ContentLength = int64(len(body))
-	req.Header.Del("Content-Length")
-
-	return r.next.RoundTrip(req)
 }
 
 // TestE2E_BatchWriteMissingItemOrKey pins what happens when a request of a BatchWriteItem leaves
@@ -146,13 +130,10 @@ func TestE2E_BatchWriteMissingItemOrKey(t *testing.T) {
 		{"MissingItemInUnknownTable", map[string][]dynamodbtypes.WriteRequest{"no-such": {put(gone)}}},
 	}
 
-	cut := func(next http.RoundTripper) http.RoundTripper {
-		return rewriteBody{
-			next: next,
-			from: []string{`"PutRequest":{"Item":{}}`, `"DeleteRequest":{"Key":{}}`},
-			to:   []string{`"PutRequest":{}`, `"DeleteRequest":{}`},
-		}
-	}
+	cut := rewriteBodies(replaceInBody(
+		[]string{`"PutRequest":{"Item":{}}`, `"DeleteRequest":{"Key":{}}`},
+		[]string{`"PutRequest":{}`, `"DeleteRequest":{}`},
+	))
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

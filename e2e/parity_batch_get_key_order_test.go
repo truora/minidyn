@@ -1,12 +1,8 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -33,43 +29,11 @@ import (
 // "aaa" (an unknown table) and "ekeys" (one with an empty key), "aaa" is reported, and with
 // "zzz" it is the empty key; "ekeys2" comes before "ekeys1", which comes before "ekeys".
 
-// bgRawBody is a transport that sends body in place of the body of every request.
-type bgRawBody struct {
-	next http.RoundTripper
-	body string
-}
-
-func (d bgRawBody) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body != nil {
-		_, _ = io.ReadAll(req.Body)
-		_ = req.Body.Close()
-	}
-
-	req = req.Clone(req.Context())
-	req.Body = io.NopCloser(bytes.NewReader([]byte(d.body)))
-	req.ContentLength = int64(len(d.body))
-	req.Header.Set("Content-Length", strconv.Itoa(len(d.body)))
-
-	return d.next.RoundTrip(req)
-}
-
-// bgRawClient is client with the body of its requests replaced by body. It keeps the HTTP client
-// of the e2e client, so the trace recording still sees the calls.
+// bgRawClient is client with the body of its requests replaced by body.
 func bgRawClient(t *testing.T, client *dynamodb.Client, body string) *dynamodb.Client {
 	t.Helper()
 
-	opts := client.Options()
-
-	httpClient, ok := opts.HTTPClient.(*http.Client)
-	if !ok {
-		t.Fatalf("the e2e client's HTTP client is %T, not *http.Client", opts.HTTPClient)
-	}
-
-	wrapped := *httpClient
-	wrapped.Transport = bgRawBody{next: httpClient.Transport, body: body}
-	opts.HTTPClient = &wrapped
-
-	return dynamodb.New(opts)
+	return rawBodyClient(t, client, fixedBody(body))
 }
 
 func bgTable(name string, keys ...string) string {

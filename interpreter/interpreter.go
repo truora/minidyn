@@ -288,6 +288,13 @@ func ExpressionValuePlaceholders(exprs ...string) []string {
 // which reports every name before any value (#190, a Query).
 func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*types.Item, exprs ...LabeledExpression) error {
 	for _, e := range exprs {
+		// The text of a native updater is a Go function, not DynamoDB syntax.
+		if !e.SkipSyntax {
+			if err := CheckExpressionSize(e.Label, e.Expression); err != nil {
+				return err
+			}
+		}
+
 		if err := validateExpressionSyntax(e); err != nil {
 			return err
 		}
@@ -321,6 +328,10 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 func ValidateSearchExpression(label, expression string, aliases map[string]string, values map[string]*types.Item) error {
 	if expression == "" {
 		return nil
+	}
+
+	if err := CheckExpressionSize(label, expression); err != nil {
+		return err
 	}
 
 	parsed := parseCondition(expression)

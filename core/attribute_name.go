@@ -91,7 +91,8 @@ func valueHasName(v *types.Item, bad func(string) bool) bool {
 
 // validateUpdatedNameLengths rejects an attribute name of 65536 bytes or more in a path an update
 // stores (#344): the SET and ADD targets. A REMOVE or DELETE target stores no name, so it is not
-// checked. The names of the values it set were checked with the placeholders and the aliases
+// checked. A literal name over 4096 bytes is stopped earlier by the size limit of the expression
+// (#140), so this is a guard. The names of the values it set were checked with the placeholders and the aliases
 // with ExpressionAttributeNames, so only the names spelled in the expression remain; checking the
 // stored paths avoids walking the whole item on every update.
 func validateUpdatedNameLengths(paths [][]language.PathElement) error {

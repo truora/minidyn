@@ -817,7 +817,8 @@ func TestGetItemWithUnusedAttributes(t *testing.T) {
 
 	_, err = client.GetItem(context.Background(), input)
 	c.NotNil(err)
-	c.Contains(err.Error(), unusedExpressionAttributeNamesMsg)
+	// With no ProjectionExpression to use it, DynamoDB words it differently, as the server does.
+	c.Contains(err.Error(), expressionAttributeNamesOnlyWithExpressionsMsg)
 }
 
 func TestGetItemWithInvalidExpressionAttributeNames(t *testing.T) {

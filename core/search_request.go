@@ -2,7 +2,6 @@ package core
 
 import (
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,16 +16,11 @@ const (
 	msgSearchLimit            = "Limit must be greater than or equal to 1"
 	msgNamesWithoutExpression = "ExpressionAttributeNames can only be specified when using expressions"
 	msgValuesWithoutExpr      = "ExpressionAttributeValues can only be specified when using expressions"
-	msgInvalidNameKey         = "ExpressionAttributeNames contains invalid key: Syntax error; key: "
-	msgInvalidValueKey        = "ExpressionAttributeValues contains invalid key: Syntax error; key: "
+	msgInvalidNameKey         = "ExpressionAttributeNames contains invalid key: "
+	msgInvalidValueKey        = "ExpressionAttributeValues contains invalid key: "
 	msgUnusedNames            = "Value provided in ExpressionAttributeNames unused in expressions: keys: "
 	msgUnusedValues           = "Value provided in ExpressionAttributeValues unused in expressions: keys: "
 	msgNoKeyCondition         = "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request."
-)
-
-var (
-	nameKeyPattern  = regexp.MustCompile(`^#[A-Za-z0-9_]+$`)
-	valueKeyPattern = regexp.MustCompile(`^:[A-Za-z0-9_]+$`)
 )
 
 // searchKeyCondition is the KeyConditionExpression a request has: a Scan has none, whatever a
@@ -77,24 +71,39 @@ func validateSearchPlaceholdersPresent(input QueryInput) error {
 // name, then one of ExpressionAttributeValues that is not : and a name. Local reports the lowest
 // key; minidyn goes by the sorted keys (D1 level 3: Local's order is its hash order).
 func validateSearchPlaceholderKeys(input QueryInput) error {
-	if name, ok := lowestBadKey(input.Aliases, nameKeyPattern); ok {
-		return validationError(msgInvalidNameKey+strconv.Quote(name), "key", name)
+	if name, ok := lowestBadKey(input.Aliases, true); ok {
+		return placeholderKeyError(true, name)
 	}
 
-	if name, ok := lowestBadKey(input.ExpressionAttributeValues, valueKeyPattern); ok {
-		return validationError(msgInvalidValueKey+strconv.Quote(name), "key", name)
+	if name, ok := lowestBadKey(input.ExpressionAttributeValues, false); ok {
+		return placeholderKeyError(false, name)
 	}
 
 	return nil
 }
 
-// lowestBadKey is the lowest key of m that pattern does not match. It does not sort the keys: a
-// valid request, the usual one, allocates nothing.
-func lowestBadKey[V any](m map[string]V, pattern *regexp.Regexp) (string, bool) {
+// placeholderKeyError is DynamoDB's error for a key of ExpressionAttributeNames (isName) or
+// ExpressionAttributeValues that interpreter.PlaceholderKeyProblem rejects. The key goes in the
+// detail, which the text of the empty key cannot show (#362), in the shape of every front end
+// (interpreter.PlaceholderKeyDetail).
+func placeholderKeyError(isName bool, key string) error {
+	msg := msgInvalidValueKey
+	if isName {
+		msg = msgInvalidNameKey
+	}
+
+	problem := interpreter.PlaceholderKeyProblem(isName, key)
+
+	return types.NewError("ValidationException", msg+problem+interpreter.PlaceholderKeyDetail(key), nil)
+}
+
+// lowestBadKey is the lowest key of m that interpreter.PlaceholderKeyProblem rejects. It does not
+// sort the keys: a valid request, the usual one, allocates nothing.
+func lowestBadKey[V any](m map[string]V, isName bool) (string, bool) {
 	lowest, found := "", false
 
 	for name := range m {
-		if !pattern.MatchString(name) && (!found || name < lowest) {
+		if interpreter.PlaceholderKeyProblem(isName, name) != "" && (!found || name < lowest) {
 			lowest, found = name, true
 		}
 	}
@@ -221,6 +230,10 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 		return err
 	}
 
+	if err := validateExpressionAttributesSize(input.Aliases, input.ExpressionAttributeValues); err != nil {
+		return err
+	}
+
 	if err := t.validateSearchExpressions(input); err != nil {
 		return err
 	}
@@ -292,6 +305,10 @@ func (t *Table) validateScanRequest(input *QueryInput) error {
 
 	// The values of ExpressionAttributeNames come after the numbers of the values (#344).
 	if err := ValidateExpressionNames(input.Aliases); err != nil {
+		return err
+	}
+
+	if err := validateExpressionAttributesSize(input.Aliases, input.ExpressionAttributeValues); err != nil {
 		return err
 	}
 

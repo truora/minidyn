@@ -1,0 +1,128 @@
+# Reject expressions over 4096 bytes and placeholders over 255 where DynamoDB does, and let substitution variables reach 2 MB
+
+**Status:** Accepted
+
+## Context
+
+The developer guide (Constraints, "Expression parameters") limits an expression
+string to 4 KB, a single expression attribute name or value placeholder to 255
+bytes, and "all substitution variables in an expression" to 2 MB, "the sum of the
+lengths of all `ExpressionAttributeNames` and `ExpressionAttributeValues`". minidyn
+enforced none of them (#140), so code that passed against it failed in production.
+#362 found a related text: for an empty key of either map, DynamoDB Local says
+`The expression attribute map contains an empty key;` and minidyn said
+`Syntax error; key: ""`.
+
+Probed on DynamoDB Local 3.3.2 (`amazon/dynamodb-local:latest`), raw HTTP, fresh
+container; the exact requests are in the pull request:
+
+- **Expression size.** 4096 bytes pass and 4097 fail, in every kind (Condition,
+  Update, Filter, KeyCondition, Projection), counted in bytes with trailing
+  whitespace included. The text is `Invalid <Label>: Expression size has exceeded the
+  maximum allowed size; expression size: N` for a condition, a filter and a key
+  condition, and the same without ` expression size: N` for an update and a
+  projection. It is the first check of that expression: before its syntax, its
+  undeclared names, its undefined values and its operands, and before the unused
+  names and values of the request. A request checks its expressions one at a time,
+  each in full (D3): a write's update before its condition, a Query's filter, then
+  projection, then key condition. A GetItem, BatchGetItem and TransactGetItems check
+  the projection before the key (the batch after the keys); a TransactWriteItems
+  checks it for each item after the numbers of the expression values, the entries of
+  `ExpressionAttributeNames` (#344) and the 2 MiB of the maps, and before the table, the
+  keys, the numbers and the size of the item and the size of an update's operands (#343).
+  An UpdateItem checks its update expression after those and before the operands. The
+  placeholder keys come before all of them, in an UpdateItem and in each item of a
+  transaction, which Local checks item by item: operation count, keys, numbers, sizes. An
+  item with no expression has its names and values skipped there (keys, numbers, sizes) and
+  is rejected for them after every item, ahead of their own numbers and sizes (probed with
+  the Update, Put and Delete of a transaction and with UpdateItem); its Item or Key is still
+  checked.
+- **Placeholder length.** A key of 255 bytes, its `#` or `:` included, passes; 256
+  fails with `ExpressionAttributeNames contains invalid key: The expression attribute
+  map contains a key that is too long; size of key: 256` (the values' text has no
+  size). It comes in the pass over the keys: empty, too long, then syntax.
+- **Empty key.** `ExpressionAttributeNames contains invalid key: The expression
+  attribute map contains an empty key;` and the same for the values, on every
+  operation that takes them (Get, Put, Update, Delete, Query, Scan, BatchGetItem and
+  the members of TransactGetItems and TransactWriteItems), at the place of the key
+  syntax check. A map with no expression to use it gets "can only be specified when
+  using expressions" first. A GetItem has no values.
+- **2 MiB.** Names and values over 2097152 bytes each (a key counted with its value)
+  fail with `ExpressionAttributeNames exceeds max size` and `ExpressionAttributeValues
+  exceeds max size`, after the keys and the numbers of the values and before every
+  expression; the names come first.
+- **1 MiB.** Local also rejects, after an expression parsed and its placeholders
+  were found, a request whose expression text, names and values add up to over 1 MiB
+  (1048576 bytes), with the expression-size text of the expression and no size
+  (probed with strings of 1000000 and 1048576 bytes). No document says it. It makes
+  Local reject a request that the 2 MB of the guide allows.
+
+## Decision
+
+`interpreter.CheckExpressionSize` is the first step of every expression's check
+(`ValidateExpressionsInOrder`, `ValidateSearchExpression`, `CheckProjection`), so each
+entry point reports it first and the front ends only have to let it come: their
+pre-check of unused names and values skips them when an expression is oversized
+(`interpreter.HasOversizedExpression`). `ValidateWriteValues` checks the expressions
+of every item of a `TransactWriteItems` before anything else of the item
+(`WriteValues.Sized`). `interpreter.PlaceholderKeyProblem` is the one check of a key,
+used by `core`'s Query and Scan, by `ValidateWriteValues` and by both front ends, which now
+run it before the unused names and values and, in an UpdateItem, before `ValidateUpdateLimits`,
+as Local does. `core.validateExpressionAttributesSize` rejects
+names, then values, over 2 MiB, in the order above, in every operation. Texts are
+Local's; what they do not say (the empty key, a value placeholder's size) goes after
+` | ` (D4): for names or values sent with no expression the text is Local's bare one and the
+keys go in the detail (`| keys: {:v}`), and a bad key's detail has one shape everywhere
+(`interpreter.PlaceholderKeyDetail`): `key: ""` for the empty key, `size: N; limit: 255`
+for a key over 255 bytes, nothing for a syntax error.
+
+Local's 1 MiB check is not reproduced: the documentation allows 2 MB and does not
+mention it (D1). minidyn accepts a request of up to 2 MiB per map. `TestE2E_ExpressionSubstitutionVariablesOver1MiB`
+asserts each engine's answer and `e2e/README.md` lists it.
+
+The alternatives were considered and rejected:
+
+- **Reproduce the 1 MiB check.** It would reject requests the documentation allows, and
+  its rule (what counts, in which expression, after which check) was probed only in
+  part.
+- **Also reject names and values together over 2 MB.** The guide says "the sum", Local
+  checks each map. Each map over the limit is rejected, and a request whose two maps are
+  each under it but add up to over 2 MB is accepted, as Local rejects it only through the
+  1 MiB check above. The sum is left out for want of a text to give it.
+- **Check the keys in the front ends only.** `core`'s Query and Scan already checked them;
+  one function keeps the three places from drifting.
+
+## Consequences
+
+**Positive.** An oversized expression, an overlong placeholder and an oversized
+`ExpressionAttributeNames` or `ExpressionAttributeValues` fail in minidyn as in
+DynamoDB, with Local's texts and positions. An empty key has Local's text. The front ends
+check the keys of the maps in Local's order, before the unused names and values.
+
+**Negative.** Every expression is measured with `len` (free), and every write, search
+and get sums its names and values (one pass over two small maps). A test that sent a
+condition, an update or a placeholder over the limit now fails, which is the point. A
+request whose maps are over 2 MiB and that also has an unused name or value reports the
+unused one in the front ends, which look first; Local reports the size. A
+TransactWriteItems with an expression error in a later item and a size error in an
+earlier one reports the size first, as Local, but one with a syntax error in an earlier
+item reports the size of a later one first, which Local does not.
+
+**Neutral.** Local answers `500 InternalFailure` for a key of 60000 bytes or more because
+its JSON parser limits a field name to 50000 characters (Jackson
+`StreamReadConstraints`, a stack trace in the container's log on every one of three
+fresh-container runs); that is not DynamoDB's limit and minidyn answers "too long".
+The 65536-byte name check of #344/#377 stays, but a literal name over 4096 bytes in an
+update expression is now stopped by the expression size, as in Local, so
+`validateUpdatedNameLengths` is a guard covered by a direct test.
+
+## References
+
+- `interpreter/expression_limits.go` — the limits, `CheckExpressionSize`,
+  `HasOversizedExpression`, `PlaceholderKeyProblem`
+- `core/expression_attributes_size.go` — the 2 MiB check
+- `core/search_request.go`, `server/expression_attributes.go`,
+  `aws-v2/client/client.go` — the key check
+- `e2e/parity_expression_limits_test.go` — the parity cases and the divergence
+- `docs/architecture.md` — D3
+- #140, #362

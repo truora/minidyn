@@ -2,7 +2,6 @@ package server
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/truora/minidyn/core"
 	"github.com/truora/minidyn/interpreter"
+	"github.com/truora/minidyn/types"
 )
 
 const (
@@ -21,15 +21,53 @@ const (
 	invalidExpressionAttributeValue                 = "ExpressionAttributeValues contains invalid key"
 )
 
-var (
-	expressionAttributeNamesRegex  = regexp.MustCompile("^#[A-Za-z0-9_]+$")
-	expressionAttributeValuesRegex = regexp.MustCompile("^:[A-Za-z0-9_]+$")
-)
+// validateExpressionKeys is the part of validateExpressionAttributes that DynamoDB Local runs
+// before the numbers, the sizes and the expressions of a request: names, then values, sent with
+// no expression to use them, then the keys of the names and of the values. The UpdateItem and
+// the TransactWriteItems of both front ends call it ahead of the limits they check themselves
+// (#140).
+func validateExpressionKeys(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
+	genericExpression := strings.TrimSpace(strings.Join(genericExpressions, " "))
+
+	if genericExpression == "" && len(exprNames) == 0 && len(exprValueKeys) == 0 {
+		return nil
+	}
+
+	flattenNames, flattenValues := keysFromStringMap(exprNames), exprValueKeys
+
+	// With no expression to use them, names are rejected first, then values, ahead of any key.
+	// The text is DynamoDB's; the keys go in the detail.
+	if genericExpression == "" {
+		if len(flattenNames) > 0 {
+			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeNamesOnlyWithExpressionsMsg + types.Detail("keys", "{"+sortedKeyList(flattenNames)+"}")}
+		}
+
+		if len(flattenValues) > 0 {
+			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeValuesOnlyWithExpressionsMsg + types.Detail("keys", "{"+sortedKeyList(flattenValues)+"}")}
+		}
+	}
+
+	// DynamoDB Local checks the keys of the names, then of the values, before it reads any
+	// expression, so before an unused name or value.
+	if err := validatePlaceholderKeys(flattenNames, true, invalidExpressionAttributeName); err != nil {
+		return err
+	}
+
+	return validatePlaceholderKeys(flattenValues, false, invalidExpressionAttributeValue)
+}
 
 // validateExpressionAttributes checks that every ExpressionAttributeNames / ExpressionAttributeValues
 // key appears in the concatenated expression strings, and that placeholder keys match DynamoDB syntax.
 // exprValueKeys are the map keys of ExpressionAttributeValues (e.g. ":x"); pass nil when unused.
 func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
+	// An expression over 4096 bytes is reported by the core, first among the checks of that
+	// expression and so before an unused name or value (#140).
+	oversized := interpreter.HasOversizedExpression(genericExpressions...)
+
+	if err := validateExpressionKeys(exprNames, exprValueKeys, genericExpressions...); err != nil {
+		return err
+	}
+
 	genericExpression := strings.Join(genericExpressions, " ")
 	genericExpression = strings.TrimSpace(genericExpression)
 
@@ -54,37 +92,18 @@ func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []s
 	// An empty or too long name is reported by the core, ahead of an unused one (#344).
 	undeclared = undeclared || core.ValidateExpressionNames(exprNames) != nil
 
-	if len(missingNames) > 0 && !invalidListIndex && !undeclared {
+	if len(missingNames) > 0 && !invalidListIndex && !undeclared && !oversized {
 		sort.Strings(missingNames)
 
-		msg := unusedExpressionAttributeNamesMsg
-		if genericExpression == "" {
-			msg = expressionAttributeNamesOnlyWithExpressionsMsg
-		}
-
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", msg, strings.Join(missingNames, ", "))}
-	}
-
-	err := validateSyntaxExpression(expressionAttributeNamesRegex, flattenNames, invalidExpressionAttributeName)
-	if err != nil {
-		return err
+		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeNamesMsg, strings.Join(missingNames, ", "))}
 	}
 
 	// An undefined placeholder is reported by the core, with its expression label, ahead of
 	// an unused value, as DynamoDB does.
-	if len(missingValues) > 0 && !invalidListIndex && !undeclared {
-		if genericExpression == "" {
-			return &smithy.GenericAPIError{Code: "ValidationException", Message: expressionAttributeValuesOnlyWithExpressionsMsg}
-		}
-
+	if len(missingValues) > 0 && !invalidListIndex && !undeclared && !oversized {
 		sort.Strings(missingValues)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeValuesMsg, strings.Join(missingValues, ", "))}
-	}
-
-	err = validateSyntaxExpression(expressionAttributeValuesRegex, exprValueKeys, invalidExpressionAttributeValue)
-	if err != nil {
-		return err
 	}
 
 	return nil
@@ -112,14 +131,41 @@ func keysFromAttributeValueMap(m map[string]*AttributeValue) []string {
 	return keys
 }
 
-func validateSyntaxExpression(regex *regexp.Regexp, expressions []string, errorMsg string) error {
-	for _, exprName := range expressions {
-		if !regex.MatchString(exprName) {
-			return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: Syntax error; key: %q", errorMsg, exprName)}
+// sortedKeyList lists keys in order, an empty one as "".
+func sortedKeyList(keys []string) string {
+	sorted := slices.Sorted(slices.Values(keys))
+
+	for i, k := range sorted {
+		if k == "" {
+			sorted[i] = `""`
 		}
 	}
 
-	return nil
+	return strings.Join(sorted, ", ")
+}
+
+// validatePlaceholderKeys rejects the lowest key of names (isName) or values that DynamoDB Local
+// rejects, as it words it (interpreter.PlaceholderKeyProblem): empty, too long or not a # (or :)
+// and letters, digits and underscores. What its text does not say, the empty key, goes in the
+// detail (#362).
+func validatePlaceholderKeys(keys []string, isName bool, errorMsg string) error {
+	bad, found := "", false
+
+	for _, key := range keys {
+		if interpreter.PlaceholderKeyProblem(isName, key) != "" && (!found || key < bad) {
+			bad, found = key, true
+		}
+	}
+
+	if !found {
+		return nil
+	}
+
+	message := fmt.Sprintf("%s: %s", errorMsg, interpreter.PlaceholderKeyProblem(isName, bad))
+
+	message += interpreter.PlaceholderKeyDetail(bad)
+
+	return &smithy.GenericAPIError{Code: "ValidationException", Message: message}
 }
 
 func getMissingSubstrs(s string, substrs []string) []string {

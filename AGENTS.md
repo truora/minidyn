@@ -44,4 +44,5 @@ After implementation, invoke the **qa-engineer** sub-agent (see `.agents/agents/
 - `server/requests.go` is generated — run `go run ./tools/generate_requests` when input shapes change
 - Every package must contain a `doc.go` file
 - **Architectural changes require an ADR** in the same pull request: a new or changed decision in `docs/architecture.md`, a new package, layer or front end, a new runtime dependency, a breaking API change, or a deliberate divergence from DynamoDB. Name it `docs/adr/YYYY-MM-DD-short-title.md` using the creation date (no sequence numbers). Sections: Title, Status, Context, Decision, Consequences. See [`docs/adr/README.md`](docs/adr/README.md).
+- The full parity suite takes tens of minutes; `go run ./tools/run-e2e -shards auto -count=1` runs it in parallel shards, each with its own DynamoDB Local (see [`e2e/README.md`](e2e/README.md)). CI runs it as the `e2e` job, one `-shard i/N` per matrix entry
 - Error messages start with DynamoDB's exact text; minidyn-only detail goes after ` | ` via `types.WithDetail` / `types.Detail` (see D4 in [`docs/architecture.md`](docs/architecture.md)). The parity normalizer strips from the last ` | `.

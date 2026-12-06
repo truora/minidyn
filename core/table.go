@@ -99,7 +99,10 @@ type Table struct {
 	attributeOrder []string
 	// declaredAttributes are the attribute definitions of the last UpdateTable that changed an
 	// index: DynamoDB Local lists them in the description even when no key uses them.
-	declaredAttributes    map[string]struct{}
+	declaredAttributes map[string]struct{}
+	// capacityOnDemandIndex is the first global index of a CreateTable request that has a capacity
+	// on an on-demand table, which ValidateCreate rejects once every other check has passed.
+	capacityOnDemandIndex string
 	SortedKeys            []string
 	Data                  map[string]map[string]*types.Item
 	KeySchema             keySchema
@@ -626,6 +629,10 @@ func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinit
 		return t.Description(name), err
 	}
 
+	if err := t.validateCreatedCapacity(in.GlobalSecondaryIndexUpdates, onDemand); err != nil {
+		return t.Description(name), err
+	}
+
 	previous, previousOrder, previousDeclared := t.AttributesDef, t.attributeOrder, t.declaredAttributes
 	if definitions != nil {
 		t.AttributesDef, t.attributeOrder, t.declaredAttributes = definitions, nil, declaredNames(in.AttributeDefinitions)
@@ -649,6 +656,22 @@ func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinit
 	}
 
 	return desc, nil
+}
+
+// validateCreatedCapacity rejects the first index to create that has a capacity on an on-demand
+// table, after every other check of the request.
+func (t *Table) validateCreatedCapacity(changes []*types.GlobalSecondaryIndexUpdate, onDemand bool) error {
+	if !onDemand {
+		return nil
+	}
+
+	for _, change := range changes {
+		if change.Create != nil && change.Create.ProvisionedThroughput != nil {
+			return t.onDemandCapacityError(*change.Create.IndexName)
+		}
+	}
+
+	return nil
 }
 
 // forgetUnlistedAttributes drops the definitions DescribeTable no longer lists, as DynamoDB Local
@@ -1238,7 +1261,13 @@ func (t *Table) ValidateCreate(input *types.CreateTableInput) error {
 
 	if t.isOnDemand() {
 		if input.OnDemandThroughput != nil {
-			return validateLimits(input.OnDemandThroughput)
+			if err := validateLimits(input.OnDemandThroughput); err != nil {
+				return err
+			}
+		}
+
+		if t.capacityOnDemandIndex != "" {
+			return t.onDemandCapacityError(t.capacityOnDemandIndex)
 		}
 
 		return nil
@@ -1384,16 +1413,23 @@ func undefinedKeyError(name string, owner keyOwner, part string) error {
 	return validationError(part + " Key not specified in Attribute Definitions.  Type unknown.")
 }
 
+// onDemandCapacityError is minidyn's rejection of a capacity for a new global secondary index of an
+// on-demand table, which the API reference says is not allowed. DynamoDB Local accepts it, so the
+// error comes after every check Local makes: a request Local rejects gets Local's error.
+func (t *Table) onDemandCapacityError(name string) error {
+	return validationError(fmt.Sprintf(msgIndexOnDemand, name), "index", name, "table", t.Name)
+}
+
 // validateCreatedIndexThroughput checks the capacity a new global secondary index gets against the
 // billing mode of the table: a provisioned table needs a capacity of at least 1 on both sides
-// and an on-demand one takes none.
+// and an on-demand one takes none, which onDemandCapacityError reports last.
 func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIndex, onDemand bool) error {
 	name, pt := types.StringValue(gsiInput.IndexName), gsiInput.ProvisionedThroughput
 
 	switch {
-	case onDemand && pt != nil:
-		return validationError(fmt.Sprintf(msgIndexOnDemand, name), "index", name, "table", t.Name)
 	case onDemand:
+		// DynamoDB Local accepts a capacity here, so the request fails only once every other
+		// check has passed (see onDemandCapacityError)
 		return nil
 	case pt == nil:
 		// https://github.com/aws/aws-sdk-go/issues/3140
@@ -1497,6 +1533,8 @@ func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.Loc
 		return validationError(msgEmptyGSIList, "table", t.Name)
 	}
 
+	capacityIndex := ""
+
 	for _, gsi := range gsis {
 		if gsi == nil {
 			gsi = &types.GlobalSecondaryIndex{}
@@ -1507,10 +1545,19 @@ func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.Loc
 			return err
 		}
 
+		if t.isOnDemand() && gsi.ProvisionedThroughput != nil && capacityIndex == "" {
+			capacityIndex = *gsi.IndexName
+		}
+
 		built[*gsi.IndexName] = i
 	}
 
 	maps.Copy(t.Indexes, built)
+
+	// an earlier call's record stays: only a call that commits its indexes can set it
+	if capacityIndex != "" && t.capacityOnDemandIndex == "" {
+		t.capacityOnDemandIndex = capacityIndex
+	}
 
 	return nil
 }

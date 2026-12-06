@@ -509,10 +509,14 @@ ADRs for the layers:
     number of global indexes (#342): a table that has 20 can't take another
     (`LimitExceededException`, "Number of global secondary indexes exceeds
     per-table limit"; the one-index-per-request check came before). Then each
-    index to create: its capacity, name (3 to 255 letters, digits, `_`, `-`,
-    `.`), projection (as below), key schema shape and key attributes. Last, the
-    settings of the table (capacity, then the on-demand limits). A problem with an index change
-    is reported ahead of one with the table settings, as Local does;
+    index to create: its capacity (on a provisioned table), name (3 to 255
+    letters, digits, `_`, `-`, `.`), projection (as below), key schema shape and
+    key attributes. Then the settings of the table (capacity, then the
+    on-demand limits). A problem with an index change is reported ahead of one
+    with the table settings, as Local does. Last, minidyn's own check (#388):
+    Local accepts a capacity for an index created on an on-demand table, so
+    minidyn rejects it only once every check above has passed
+    (`validateCreatedCapacity`), and a request Local rejects gets Local's error;
   - `CreateTable` (#272, #212; the two caller-breaking checks, definitions in an
     `UpdateTable` that creates an index and no local index on a hash-only table,
     are in
@@ -534,7 +538,8 @@ ADRs for the layers:
     per-table limit" (a `ValidationException`, unlike `UpdateTable`'s), before
     any of them is read. Then an empty list of GSIs, an
     error as Local has it (an empty LSI list is fine), then each GSI: its
-    capacity first, then the same name checks (also against the LSIs),
+    capacity first on a provisioned table (an on-demand table takes none, see the
+    end of this item), then the same name checks (also against the LSIs),
     projection, key schema shape, then that each key attribute is defined.
     The projection of an index (#369, `validateProjection`) is read right after
     its name and before its key schema, in the same order for both kinds of index
@@ -551,7 +556,10 @@ ADRs for the layers:
     before a later index's own problems, and a later index's name before its count.
     Then, in `Table.ValidateCreate`, that every definition is a key of the
     table or of an index, then the capacity and the on-demand limits of the
-    table. Local words an unused definition as a mismatch of counts that names
+    table, and last minidyn's own rejection of a capacity for a global index of
+    an on-demand table (#388): Local accepts it, so the error comes only once
+    every check above has passed (the first such index in the request is
+    named). Local words an unused definition as a mismatch of counts that names
     no attribute; minidyn adds the unused names, sorted, as detail. A GSI takes
     up to four attributes in each part of its key in Local; minidyn rejects
     more than one hash or more than one range attribute with a

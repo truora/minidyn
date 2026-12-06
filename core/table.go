@@ -1658,21 +1658,6 @@ func validateKeyConditionShape(input QueryInput) error {
 	return nil
 }
 
-// validateKeyConditionOperandTypes rejects a key condition with an operand its operator does not
-// take: a set, a List, a Map, a Boolean or a null after a comparison, a BETWEEN or a begins_with,
-// a number or a size() after a begins_with. A Scan has no key condition.
-func validateKeyConditionOperandTypes(input QueryInput) error {
-	if input.Scan || input.KeyConditionExpression == "" {
-		return nil
-	}
-
-	if err := interpreter.KeyConditionOperandTypeError(input.KeyConditionExpression, input.ExpressionAttributeValues); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
-	}
-
-	return nil
-}
-
 // DynamoDB's texts for an ExclusiveStartKey it rejects, probed against DynamoDB Local (#171).
 const (
 	msgStartKeySize      = "Exclusive Start Key must have same size as table's key schema"
@@ -2174,8 +2159,8 @@ func rangeKeyOperandSize(values map[string]*types.Item, phs []string, indexName,
 }
 
 // validateBetweenBounds checks the two bounds of a key condition BETWEEN on attribute attr as
-// DynamoDB does: they must have the same type and be in order, compared by their type (S and
-// B by bytes, N numerically). indexName is "" for the table's primary key. Bounds of any other
+// DynamoDB does: they must be in order, compared by their type (S and B by bytes, N numerically).
+// Their having the same type is the walk of the expression's (language.CheckConditionOperands). indexName is "" for the table's primary key. Bounds of any other
 // type, or a number DynamoDB rejects, are left to the checks that follow.
 func validateBetweenBounds(bounds []*types.Item, indexName, attr string) error {
 	if len(bounds) != 2 || bounds[0] == nil || bounds[1] == nil {
@@ -2189,30 +2174,29 @@ func validateBetweenBounds(bounds []*types.Item, indexName, attr string) error {
 		return nil
 	}
 
-	detail := []string{"attribute", attr}
-	if indexName != PrimaryIndexName {
-		detail = append(detail, "index", indexName)
-	}
-
-	operands := fmt.Sprintf("lower bound operand: AttributeValue: %s, upper bound operand: AttributeValue: %s", //nolint:staticcheck,revive // AWS message
-		boundText(lo), boundText(hi))
-
+	// Bounds of different types were reported by the walk of the expression (#368), where Local
+	// reports them, ahead of everything that follows in the text.
 	if loType != hiType {
-		return errors.New(types.WithDetail(betweenSameTypeText+operands, detail...))
+		return nil
 	}
 
 	order, ok := compareBounds(lo, hi)
 	if ok && order > 0 {
+		detail := []string{"attribute", attr}
+		if indexName != PrimaryIndexName {
+			detail = append(detail, "index", indexName)
+		}
+
+		operands := fmt.Sprintf("lower bound operand: AttributeValue: %s, upper bound operand: AttributeValue: %s", //nolint:staticcheck,revive // AWS message
+			boundText(lo), boundText(hi))
+
 		return errors.New(types.WithDetail(betweenOrderText+operands, detail...))
 	}
 
 	return nil
 }
 
-const (
-	betweenSameTypeText = "Invalid KeyConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; "
-	betweenOrderText    = "Invalid KeyConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; "
-)
+const betweenOrderText = "Invalid KeyConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; "
 
 // isKeyType reports whether typ is a type a key attribute can have.
 func isKeyType(typ string) bool { return typ == "S" || typ == "N" || typ == "B" }

@@ -1,0 +1,397 @@
+package language
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/truora/minidyn/types"
+)
+
+// OperandMessageError is a problem of an operand that DynamoDB reports before it reads an item,
+// worded as DynamoDB words it (without the "Invalid <X>Expression: " prefix, which depends on the
+// expression): an operand of the wrong type, or one that must be a document path and is not.
+type OperandMessageError struct {
+	Message string
+}
+
+func (e *OperandMessageError) Error() string { return e.Message }
+
+// UndeclaredPlaceholderError is a #name or :value the request does not declare, found by the walk of
+// the operands in the place DynamoDB reads it.
+type UndeclaredPlaceholderError struct {
+	Name string
+}
+
+func (e *UndeclaredPlaceholderError) Error() string {
+	return "placeholder not declared: " + e.Name
+}
+
+// OperandChecker is what a request declares, for CheckConditionOperands and CheckUpdateOperands.
+type OperandChecker struct {
+	// Names are the expression attribute names of the request, which the walk checks only when
+	// CheckNames is set: an update has its names read before the first action.
+	Names      map[string]string
+	CheckNames bool
+	// Values are the expression attribute values of the request. A :value that is not one of
+	// them ends the walk, and the type of one that is is known before any item is read.
+	Values map[string]*types.Item
+}
+
+// CheckConditionOperands returns the first problem DynamoDB finds in the operands of a condition
+// (a ConditionExpression, a FilterExpression or a KeyConditionExpression) without reading an item,
+// or nil. Local walks the text once, from left to right, a call after its operands, and stops at
+// the first of:
+//
+//   - a #name or :value the request does not declare (an UndeclaredPlaceholderError);
+//   - a call of a built-in function with the wrong number of operands;
+//   - an operand that must be a document path and is a value or the result of a function;
+//   - an operand of a type the function or operator does not take, when it is known: the value of
+//     a placeholder, or the number size returns.
+//
+// The static walk (StaticError) comes before it, and the syntax before that.
+func CheckConditionOperands(e Expression, chk OperandChecker) error {
+	return operandWalker{chk: chk}.walk(e)
+}
+
+// CheckUpdateOperands is CheckConditionOperands for an update expression. Local checks the
+// actions of an update from the last to the first, each one from left to right: an undefined
+// value, a call with the wrong number of operands, a document path that is not one, and an operand
+// of a type that ADD, DELETE, +, - or list_append do not take, whichever the action is. The
+// #names are the caller's to check first: DynamoDB reads them all before the first action.
+func CheckUpdateOperands(stmt *UpdateStatement, chk OperandChecker) error {
+	if stmt == nil {
+		return nil
+	}
+
+	return operandWalker{chk: chk}.updateActions(stmt.Expression)
+}
+
+type operandWalker struct {
+	chk OperandChecker
+}
+
+// updateActions is the check of the actions of an update from the last to the first, each from
+// left to right, stopping at the first problem. It does not collect the actions: it runs up to four
+// times per UpdateItem and allocates nothing for a valid update.
+func (w operandWalker) updateActions(expr Expression) error {
+	switch n := expr.(type) {
+	case *UpdateExpression:
+		for _, sub := range slices.Backward(n.Expressions) {
+			if err := w.updateActions(sub); err != nil {
+				return err
+			}
+		}
+	case *ActionExpression:
+		return w.action(n)
+	}
+
+	return nil
+}
+
+// walk is the check of e: its operands first, in the order of the text, then e itself.
+func (w operandWalker) walk(e Expression) error {
+	switch node := e.(type) {
+	case *Identifier:
+		return w.placeholder(node.Value)
+	case *IndexExpression:
+		return w.walkAll(node.Left, node.Index)
+	case *PrefixExpression:
+		return w.walk(node.Right)
+	case *InfixExpression:
+		return w.infix(node)
+	case *BetweenExpression:
+		return w.between(node)
+	case *InExpression:
+		if err := w.walk(node.Left); err != nil {
+			return err
+		}
+
+		return w.walkAll(node.Range...)
+	case *CallExpression:
+		return w.call(node)
+	}
+
+	return nil
+}
+
+func (w operandWalker) walkAll(exprs ...Expression) error {
+	for _, e := range exprs {
+		if err := w.walk(e); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// placeholder is the check of a #name or :value against what the request declares.
+func (w operandWalker) placeholder(name string) error {
+	if name == "" {
+		return nil
+	}
+
+	switch name[0] {
+	case '#':
+		if _, ok := w.chk.Names[name]; !ok && w.chk.CheckNames {
+			return &UndeclaredPlaceholderError{Name: name}
+		}
+	case ':':
+		if _, ok := w.chk.Values[name]; !ok {
+			return &UndeclaredPlaceholderError{Name: name}
+		}
+	}
+
+	return nil
+}
+
+// operandType is the type of an operand when it is known without an item: a value of the request,
+// or the number a call of size gives. It is "" for a path and for the other calls.
+func (w operandWalker) operandType(e Expression) ObjectType {
+	switch node := e.(type) {
+	case *Identifier:
+		if strings.HasPrefix(node.Value, ":") {
+			if item, ok := w.chk.Values[node.Value]; ok && item != nil {
+				return ObjectType(item.TypeName())
+			}
+		}
+	case *CallExpression:
+		if id, ok := node.Function.(*Identifier); ok && id.Value == "size" {
+			return ObjectTypeNumber
+		}
+	}
+
+	return ""
+}
+
+// typeError is DynamoDB's error for an operand of a type the operator or function does not take.
+func typeError(operator string, t ObjectType) error {
+	return &OperandMessageError{Message: fmt.Sprintf(
+		"Incorrect operand type for operator or function; operator or function: %s, operand type: %s", operator, t)}
+}
+
+// firstOtherThan returns the type error for the first operand whose type is known and is not one of
+// allowed.
+func (w operandWalker) firstOtherThan(operator string, allowed []ObjectType, operands ...Expression) error {
+	for _, e := range operands {
+		if t := w.operandType(e); t != "" && !slices.Contains(allowed, t) {
+			return typeError(operator, t)
+		}
+	}
+
+	return nil
+}
+
+var (
+	orderable = []ObjectType{ObjectTypeNumber, ObjectTypeString, ObjectTypeBinary}
+	sizable   = []ObjectType{
+		ObjectTypeString, ObjectTypeBinary, ObjectTypeStringSet, ObjectTypeNumberSet, ObjectTypeBinarySet,
+		ObjectTypeList, ObjectTypeMap,
+	}
+	stringOrBinary = []ObjectType{ObjectTypeString, ObjectTypeBinary}
+	onlyNumber     = []ObjectType{ObjectTypeNumber}
+	onlyList       = []ObjectType{ObjectTypeList}
+	onlyString     = []ObjectType{ObjectTypeString}
+	addable        = []ObjectType{ObjectTypeNumber, ObjectTypeStringSet, ObjectTypeNumberSet, ObjectTypeBinarySet}
+	deletable      = []ObjectType{ObjectTypeStringSet, ObjectTypeNumberSet, ObjectTypeBinarySet}
+)
+
+// infix is a comparison, AND or OR (whose operands are conditions) or the sum of an update.
+func (w operandWalker) infix(node *InfixExpression) error {
+	if err := w.walkAll(node.Left, node.Right); err != nil {
+		return err
+	}
+
+	switch node.Operator {
+	case "<", "<=", ">", ">=":
+		return w.firstOtherThan(node.Operator, orderable, node.Left, node.Right)
+	case "+", "-":
+		return w.firstOtherThan(node.Operator, onlyNumber, node.Left, node.Right)
+	}
+
+	return nil
+}
+
+// between takes the types a comparison takes, each of the three operands.
+func (w operandWalker) between(node *BetweenExpression) error {
+	if err := w.walkAll(node.Left, node.Range[0], node.Range[1]); err != nil {
+		return err
+	}
+
+	if err := w.firstOtherThan("BETWEEN", orderable, node.Left, node.Range[0], node.Range[1]); err != nil {
+		return err
+	}
+
+	return w.sameBoundTypes(node.Left, node.Range[0], node.Range[1])
+}
+
+// sameBoundTypes is the error for two bounds that are values of different types, in a key condition
+// as in any other condition (Local reports it in this walk, ahead of what follows in the text). Only
+// values are compared: a path, or the number size returns, is not, and neither is a value that
+// holds no type.
+// The detail names the attribute of the BETWEEN (D4).
+func (w operandWalker) sameBoundTypes(attribute, lower, upper Expression) error {
+	low, high := w.operandValue(lower), w.operandValue(upper)
+	if low == nil || high == nil {
+		return nil
+	}
+
+	lowType, highType := low.TypeName(), high.TypeName()
+	if lowType == "" || highType == "" || lowType == highType {
+		return nil
+	}
+
+	return &OperandMessageError{Message: types.WithDetail(fmt.Sprintf(
+		"The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: %s, upper bound operand: %s",
+		attributeValueText(low), attributeValueText(high)), "attribute", w.operandName(attribute))}
+}
+
+// operandName is how an operand is named in a detail: a #name the request declares is resolved, and
+// any other operand is printed as written.
+func (w operandWalker) operandName(e Expression) string {
+	if id, ok := e.(*Identifier); ok {
+		if name, ok := w.chk.Names[id.Value]; ok {
+			return name
+		}
+	}
+
+	return e.String()
+}
+
+// operandValue is the value of the operand when it is a placeholder the request declares.
+func (w operandWalker) operandValue(e Expression) *types.Item {
+	if id, ok := e.(*Identifier); ok && strings.HasPrefix(id.Value, ":") {
+		return w.chk.Values[id.Value]
+	}
+
+	return nil
+}
+
+// attributeValueText is how DynamoDB Local prints a value of a type a BETWEEN takes: a binary value
+// is printed as the buffer that holds it.
+func attributeValueText(item *types.Item) string {
+	switch {
+	case item.S != nil:
+		return "AttributeValue: {S:" + *item.S + "}"
+	case item.N != nil:
+		return "AttributeValue: {N:" + *item.N + "}"
+	default:
+		return fmt.Sprintf("AttributeValue: {B:java.nio.HeapByteBuffer[pos=0 lim=%d cap=%d]}", len(item.B), len(item.B))
+	}
+}
+
+// attributeTypeNames are the names of the types attribute_type takes, in the order Local lists them.
+const attributeTypeNames = "{N,BS,L,B,NULL,M,S,SS,NS,BOOL}"
+
+// call walks the operands of a call, then judges the call: its operand count, its document paths
+// and the types of its operands. The checks of a function Local does not know are the static
+// walk's.
+func (w operandWalker) call(call *CallExpression) error {
+	if err := w.walkAll(call.Arguments...); err != nil {
+		return err
+	}
+
+	id, ok := call.Function.(*Identifier)
+	if !ok {
+		return nil
+	}
+
+	fn, known := functions[id.Value]
+	if !known {
+		return nil
+	}
+
+	if err := operandCountError(fn, len(call.Arguments)); err != nil {
+		return err
+	}
+
+	args := call.Arguments
+
+	switch fn.Name {
+	case "attribute_exists", "attribute_not_exists", "if_not_exists":
+		if !isDocumentPath(args[0]) {
+			return &OperandMessageError{Message: "Operator or function requires a document path; operator or function: " + fn.Name}
+		}
+	case "size":
+		return w.firstOtherThan(fn.Name, sizable, args[0])
+	case "begins_with":
+		return w.firstOtherThan(fn.Name, stringOrBinary, args[0], args[1])
+	case "attribute_type":
+		return w.attributeType(args[1])
+	case "list_append":
+		return w.firstOtherThan(fn.Name, onlyList, args...)
+	}
+
+	return nil
+}
+
+// attributeType is the check of the second operand of attribute_type: a string, and the name of
+// a type.
+func (w operandWalker) attributeType(name Expression) error {
+	if err := w.firstOtherThan("attribute_type", onlyString, name); err != nil {
+		return err
+	}
+
+	item := w.operandValue(name)
+	if item == nil || item.S == nil {
+		return nil
+	}
+
+	switch *item.S {
+	case "N", "BS", "L", "B", "NULL", "M", "S", "SS", "NS", "BOOL":
+		return nil
+	}
+
+	return &OperandMessageError{Message: fmt.Sprintf(
+		"Invalid attribute type name found; type: %s, valid types: %s", *item.S, attributeTypeNames)}
+}
+
+// isDocumentPath reports whether e is a path: an attribute name, a #placeholder or a path indexed
+// with a step. A value, and the result of a function, are not.
+func isDocumentPath(e Expression) bool {
+	switch node := e.(type) {
+	case *Identifier:
+		return !strings.HasPrefix(node.Value, ":")
+	case *IndexExpression:
+		return isDocumentPath(node.Left)
+	}
+
+	return false
+}
+
+// action is the check of one action of an update: its operand, then the type of the operand ADD
+// and DELETE take.
+func (w operandWalker) action(node *ActionExpression) error {
+	if node.Right == nil {
+		return nil
+	}
+
+	if err := w.walk(node.Right); err != nil {
+		return err
+	}
+
+	var allowed []ObjectType
+
+	switch node.Token.Type {
+	case ADD:
+		allowed = addable
+	case DELETE:
+		allowed = deletable
+	default:
+		return nil
+	}
+
+	t := w.operandType(node.Right)
+	if t == "" || slices.Contains(allowed, t) {
+		return nil
+	}
+
+	operator, typeSet := "ADD", "ALLOWED_FOR_ADD_OPERAND"
+	if node.Token.Type == DELETE {
+		operator, typeSet = "DELETE", "ALLOWED_FOR_DELETE_OPERAND"
+	}
+
+	return &OperandMessageError{Message: fmt.Sprintf(
+		"Incorrect operand type for operator or function; operator: %s, operand type: %s, typeSet: %s",
+		operator, dynamoDBTypeName(t), typeSet)}
+}

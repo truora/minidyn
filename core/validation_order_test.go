@@ -473,3 +473,62 @@ func TestSearchDataConsistentReadOnIndex(t *testing.T) {
 		})
 	}
 }
+
+// DynamoDB reports the bounds of a BETWEEN of different types in the walk of the key condition, as
+// it does in any other condition (#368): ahead of what comes later in the text and of every check
+// that follows the expression, and after what comes earlier in the text (probed on Local).
+func TestSearchData_mixedBetweenBoundsComeFirstInAKeyCondition(t *testing.T) {
+	table := createKeyConditionTable(t)
+	aliases := map[string]string{"#i": "id", "#n": "name", "#t": "type", "#r": "rank"}
+	values := func(extra ...string) map[string]*types.Item {
+		out := map[string]*types.Item{":p": {S: new("p")}, ":a": {S: new("z")}, ":b": {N: new("1")}}
+		for _, name := range extra {
+			out[name] = &types.Item{S: new("u")}
+		}
+
+		return out
+	}
+
+	const bounds = "The BETWEEN operator requires same data type for lower and upper bounds; " +
+		"lower bound operand: AttributeValue: {S:z}, upper bound operand: AttributeValue: {N:1}"
+
+	cases := []struct {
+		name       string
+		index      string
+		consistent bool
+		key        string
+		values     map[string]*types.Item
+		want       string
+	}{
+		{"alone", "", false, "#i = :p AND #n BETWEEN :a AND :b", values(), bounds},
+		{"before a later operand type", "", false, "#i = :p AND #n BETWEEN :a AND :b AND size(size(#n)) = :b", values(), bounds},
+		{"before a later operand count", "", false, "#i = :p AND #n BETWEEN :a AND :b AND size(#n, #n) = :b", values(), bounds},
+		{"before a later document path", "", false, "#i = :p AND #n BETWEEN :a AND :b AND attribute_exists(size(#n))", values(), bounds},
+		{"before an undeclared value", "", false, "#i = :p AND #n BETWEEN :a AND :b AND #n = :zz", values(), bounds},
+		{"before an unused value", "", false, "#i = :p AND #n BETWEEN :a AND :b", values(":unused"), bounds},
+		{"before a nested key path", "", false, "#i.x = :p AND #n BETWEEN :a AND :b", values(), bounds},
+		{"before a nested range path", "", false, "#i = :p AND #n.x BETWEEN :a AND :b", values(), bounds},
+		{"before ConsistentRead on a GSI", "by-type", true, "#t = :p AND #r BETWEEN :a AND :b", values(), bounds},
+		{"before two conditions on a key", "", false, "#i = :p AND #n BETWEEN :a AND :b AND #n = :a", values(), bounds},
+		{"before an OR", "", false, "#i = :p AND #n BETWEEN :a AND :b OR #i = :p", values(), bounds},
+		{"before a missing hash key", "", false, "#n BETWEEN :a AND :b", values(), bounds},
+		{"before a hash key of another type", "", false, "#i = :b AND #n BETWEEN :a AND :b", values(), bounds},
+		{"before a range key condition on an attribute that is not a key", "", false, "#i = :p AND #t BETWEEN :a AND :b", values(), bounds},
+		{
+			"after an earlier operand error", "", false, "size(size(#n)) = :b AND #i = :p AND #n BETWEEN :a AND :b", values(),
+			"Incorrect operand type for operator or function; operator or function: size, operand type: N",
+		},
+		{"after an earlier undeclared value", "", false, "#n = :zz AND #n BETWEEN :a AND :b", values(), "attribute value: :zz"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := table.SearchData(QueryInput{
+				Index: tc.index, ConsistentRead: tc.consistent, KeyConditionExpression: tc.key,
+				Aliases: aliases, ExpressionAttributeValues: tc.values, ScanIndexForward: true,
+			})
+			require.ErrorContains(t, err, "ValidationException")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}

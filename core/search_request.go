@@ -254,14 +254,6 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 		return err
 	}
 
-	// An operand the operator of the key condition does not take, such as a set after >, or a
-	// begins_with with a size(), is rejected while DynamoDB reads the key condition (#188, #367):
-	// ahead of the placeholders nothing uses, of the nested paths and of everything that reads
-	// the shape of the condition or the key schema.
-	if err := validateKeyConditionOperandTypes(*input); err != nil {
-		return err
-	}
-
 	if err := validateSearchUnusedPlaceholders(*input); err != nil {
 		return err
 	}

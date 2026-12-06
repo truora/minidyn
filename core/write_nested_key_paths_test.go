@@ -141,7 +141,7 @@ func TestUpdateRejectsNestedKeyPaths(t *testing.T) { //nolint:gocognit // one ta
 		{name: "RemoveGSIMap", update: "REMOVE g.x", wantErr: nestedKeyErr + "IndexKey: g"},
 		{name: "OperandGSIMap", update: "SET zz = g.x", wantErr: nestedKeyErr + "IndexKey: g"},
 		{name: "IfNotExistsOperand", update: "SET zz = if_not_exists(g.x, :v)", wantErr: nestedKeyErr + "IndexKey: g"},
-		{name: "ArithmeticOperand", update: "SET zz = l[1] + :v", wantErr: nestedKeyErr + "IndexKey: l"},
+		{name: "ArithmeticOperand", update: "SET zz = l[1] + :n", wantErr: nestedKeyErr + "IndexKey: l"},
 		{name: "AliasedTarget", update: "SET #k.x = :v", aliases: map[string]string{"#k": "g"}, wantErr: nestedKeyErr + "IndexKey: g"},
 		{name: "TargetGThenOperandL", update: "SET g.x = :v, zz = l.y", wantErr: nestedKeyErr + "IndexKey: l"},
 		{name: "OperandTableKey", update: "SET zz = if_not_exists(id.x, :v)", wantErr: nestedKeyErr + "Key: id"},
@@ -172,9 +172,12 @@ func TestUpdateRejectsNestedKeyPaths(t *testing.T) { //nolint:gocognit // one ta
 					require.NoError(t, err)
 				}
 
+				values := nkwValues(":v")
+				values[":n"] = &types.Item{N: new("1")}
+
 				in := &types.UpdateItemInput{
 					TableName: &table.Name, Key: nkwItem(), UpdateExpression: tt.update,
-					ExpressionAttributeNames: tt.aliases, ExpressionAttributeValues: nkwValues(":v"),
+					ExpressionAttributeNames: tt.aliases, ExpressionAttributeValues: values,
 				}
 				if tt.cond != "" {
 					in.ConditionExpression = &tt.cond

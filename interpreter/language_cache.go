@@ -88,6 +88,16 @@ func cachedPlaceholders() int {
 // syntaxErrorPrefix starts the message of a syntax error that carries DynamoDB's token and context.
 const syntaxErrorPrefix = "Syntax error; "
 
+// syntaxMessage is the message of the first syntax problem of a text, from the detail CheckSyntax
+// gives: a syntax error that names its token, or a complaint DynamoDB words as its own.
+func syntaxMessage(detail string) string {
+	if detail == language.RedundantParentheses {
+		return detail
+	}
+
+	return syntaxErrorPrefix + detail
+}
+
 // checkSyntax is language.CheckSyntax for a text that is an expression: the empty text is no
 // expression, which the callers treat before they parse it.
 func checkSyntax(kind language.SyntaxKind, expr string) string {
@@ -113,7 +123,7 @@ func parseCondition(expr string) *parsedCondition {
 	if detail := checkSyntax(language.ConditionSyntax, expr); detail != "" {
 		pc.conditional = &language.ConditionalExpression{}
 		pc.syntaxDetail = detail
-		pc.errs = []string{syntaxErrorPrefix + detail}
+		pc.errs = []string{syntaxMessage(detail)}
 	} else {
 		p := language.NewParser(language.NewLexer(expr))
 		pc.conditional = p.ParseConditionalExpression()
@@ -177,7 +187,7 @@ func parseUpdate(expr string) *parsedUpdate {
 	if detail := checkSyntax(language.UpdateSyntax, expr); detail != "" {
 		pu.stmt = &language.UpdateStatement{}
 		pu.syntaxDetail = detail
-		pu.errs = []string{syntaxErrorPrefix + detail}
+		pu.errs = []string{syntaxMessage(detail)}
 	} else {
 		p := language.NewUpdateParser(language.NewLexer(expr))
 		pu.stmt = p.ParseUpdateExpression()
@@ -261,7 +271,7 @@ func parseProjection(expr string) *parsedProjection {
 
 	if detail := checkSyntax(language.ProjectionSyntax, expr); detail != "" {
 		pp.syntaxDetail = detail
-		pp.errs = []string{syntaxErrorPrefix + detail}
+		pp.errs = []string{syntaxMessage(detail)}
 	} else {
 		p := language.NewParser(language.NewLexer(expr))
 		pp.exprs = p.ParseProjectionExpression()

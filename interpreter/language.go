@@ -356,6 +356,10 @@ func (li *Language) Update(input UpdateInput) error {
 		return &expressionMessageError{expressionType: "UpdateExpression", message: pu.staticErr}
 	}
 
+	if err := wrapOperandError(language.CheckUpdateTargets(update, aliases), "UpdateExpression"); err != nil {
+		return err
+	}
+
 	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "UpdateExpression", Expression: input.Expression}); err != nil {
 		return err
 	}

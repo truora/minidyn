@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -2124,24 +2123,12 @@ func (t *Table) validateIndexProjection(input QueryInput) error {
 const errKeyConditionType = "One or more parameter values were invalid: Condition parameter type does not match schema type"
 
 // validateKeyConditionTypes checks the values a (structurally valid) key condition compares
-// key attributes to: their types against the ones declared for the attributes, that BETWEEN
-// bounds are in order, that no range key operand is over 1024 bytes (#274) and that none is an
-// empty S or B value. Missing placeholders are left
-// to the evaluation, which reports them.
+// key attributes to: their types against the ones declared for the attributes, that no range key
+// operand is over 1024 bytes (#274) and that none is an empty S or B value. The bounds of a
+// BETWEEN, their types and their order, are the walk of the expression's (#164, #368). Missing
+// placeholders are left to the evaluation, which reports them.
 func (t *Table) validateKeyConditionTypes(input QueryInput, indexName string, schema keySchema) error {
 	placeholders := interpreter.KeyConditionPlaceholders(input.KeyConditionExpression, input.Aliases)
-
-	// DynamoDB checks the bounds of a BETWEEN before any other value of the condition.
-	if rangeKey := schema.RangeKey; rangeKey != "" {
-		bounds := make([]*types.Item, 0, 2)
-		for _, ph := range placeholders[rangeKey] {
-			bounds = append(bounds, input.ExpressionAttributeValues[ph])
-		}
-
-		if err := validateBetweenBounds(bounds, indexName, rangeKey); err != nil {
-			return err
-		}
-	}
 
 	for _, attr := range []string{schema.HashKey, schema.RangeKey} {
 		phs := placeholders[attr]
@@ -2207,77 +2194,8 @@ func rangeKeyOperandSize(values map[string]*types.Item, phs []string, indexName,
 	return nil
 }
 
-// validateBetweenBounds checks the two bounds of a key condition BETWEEN on attribute attr as
-// DynamoDB does: they must be in order, compared by their type (S and B by bytes, N numerically).
-// Their having the same type is the walk of the expression's (language.CheckConditionOperands). indexName is "" for the table's primary key. Bounds of any other
-// type, or a number DynamoDB rejects, are left to the checks that follow.
-func validateBetweenBounds(bounds []*types.Item, indexName, attr string) error {
-	if len(bounds) != 2 || bounds[0] == nil || bounds[1] == nil {
-		return nil
-	}
-
-	lo, hi := bounds[0], bounds[1]
-
-	loType, hiType := itemTypeName(lo), itemTypeName(hi)
-	if !isKeyType(loType) || !isKeyType(hiType) {
-		return nil
-	}
-
-	// Bounds of different types were reported by the walk of the expression (#368), where Local
-	// reports them, ahead of everything that follows in the text.
-	if loType != hiType {
-		return nil
-	}
-
-	order, ok := compareBounds(lo, hi)
-	if ok && order > 0 {
-		detail := []string{"attribute", attr}
-		if indexName != PrimaryIndexName {
-			detail = append(detail, "index", indexName)
-		}
-
-		operands := fmt.Sprintf("lower bound operand: AttributeValue: %s, upper bound operand: AttributeValue: %s", //nolint:staticcheck,revive // AWS message
-			boundText(lo), boundText(hi))
-
-		return errors.New(types.WithDetail(betweenOrderText+operands, detail...))
-	}
-
-	return nil
-}
-
-const betweenOrderText = "Invalid KeyConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; "
-
 // isKeyType reports whether typ is a type a key attribute can have.
 func isKeyType(typ string) bool { return typ == "S" || typ == "N" || typ == "B" }
-
-// boundText prints a bound the way DynamoDB Local does in its messages: S and N as given, and B
-// as the Java buffer that holds it.
-func boundText(it *types.Item) string {
-	switch {
-	case it.S != nil:
-		return "{S:" + *it.S + "}"
-	case it.N != nil:
-		return "{N:" + *it.N + "}"
-	}
-
-	return fmt.Sprintf("{B:java.nio.HeapByteBuffer[pos=0 lim=%d cap=%d]}", len(it.B), len(it.B))
-}
-
-// compareBounds compares two bounds of the same type: S and B by bytes, N by value through the
-// order-preserving encoding of stored keys. ok is false when a number cannot be encoded.
-func compareBounds(lo, hi *types.Item) (order int, ok bool) {
-	switch {
-	case lo.S != nil:
-		return strings.Compare(*lo.S, *hi.S), true
-	case lo.N != nil:
-		a, errA := appendNumber(nil, "", *lo.N)
-		b, errB := appendNumber(nil, "", *hi.N)
-
-		return bytes.Compare(a, b), errA == nil && errB == nil
-	}
-
-	return bytes.Compare(lo.B, hi.B), true
-}
 
 // parseStartKey encodes the ExclusiveStartKey for schema. validateStartKey has already checked its
 // shape and types, so an error here is not expected.

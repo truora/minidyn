@@ -174,7 +174,7 @@ func TestMatchEvaluationErrorsStayWithTheItem(t *testing.T) {
 	require.False(t, matched)
 
 	// An error only the item gives, found while evaluating, keeps the key condition's label.
-	_, err = (&Language{}).Match(MatchInput{TableName: "t", Expression: "attribute_type(a, a)", ExpressionType: ExpressionTypeKey, Item: item, Attributes: values})
+	_, err = (&Language{}).Match(MatchInput{TableName: "t", Expression: "attribute_type(b, a)", ExpressionType: ExpressionTypeKey, Item: item, Attributes: values})
 	require.ErrorIs(t, err, ErrSyntaxError)
 	require.ErrorContains(t, err, "Invalid KeyConditionExpression")
 	require.ErrorContains(t, err, "invalid type N")

@@ -172,8 +172,7 @@ func TestE2E_FuzzFindings(t *testing.T) {
 			},
 		},
 		{
-			name:       "InvalidExpressionsRejected",
-			knownIssue: "#164",
+			name: "InvalidExpressionsRejected",
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()

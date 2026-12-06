@@ -200,3 +200,25 @@ func requireIndexUnchanged(t *testing.T, table *Table) {
 	require.Equal(t, "r", *res.Items[0]["rank"].S)
 	require.Equal(t, "n", *res.Items[0]["name"].S)
 }
+
+// A string bound that holds the text of the order error is not that error: a BETWEEN of two types
+// on an index keeps no index detail, whatever its bounds say.
+func TestSearchData_betweenTypesErrorWithOrderTextInBound(t *testing.T) {
+	table := createKeyConditionTable(t)
+	a := &types.Item{S: new("a")}
+	text := &types.Item{S: new(betweenOrderText)}
+	num := &types.Item{N: new("1")}
+	expr := "#type = :p AND #rank BETWEEN :a AND :b"
+
+	_, err := table.SearchData(QueryInput{
+		Index:                     "by-type",
+		KeyConditionExpression:    expr,
+		Aliases:                   reservedAliases(expr),
+		ExpressionAttributeValues: map[string]*types.Item{":p": a, ":a": text, ":b": num},
+		ScanIndexForward:          true,
+	})
+
+	require.ErrorContains(t, err, "The BETWEEN operator requires same data type for lower and upper bounds")
+	require.ErrorContains(t, err, "| attribute: rank")
+	require.NotContains(t, err.Error(), "index:")
+}

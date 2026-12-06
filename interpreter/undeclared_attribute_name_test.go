@@ -71,7 +71,7 @@ func TestUndeclaredExpressionAttributeNameErrors(t *testing.T) {
 		assertUndeclaredNameError(t, err, "ProjectionExpression", "#a")
 	})
 
-	t.Run("reports first undeclared name", func(t *testing.T) {
+	t.Run("reports the undeclared name of the last action first", func(t *testing.T) {
 		t.Parallel()
 
 		err := li.Update(UpdateInput{
@@ -79,7 +79,8 @@ func TestUndeclaredExpressionAttributeNameErrors(t *testing.T) {
 			Item:       item,
 			Attributes: map[string]*types.Item{":v": {S: new("y")}},
 		})
-		assertUndeclaredNameError(t, err, "UpdateExpression", "#b")
+		// DynamoDB Local resolves the targets of the actions from the last to the first (#164).
+		assertUndeclaredNameError(t, err, "UpdateExpression", "#c")
 	})
 
 	t.Run("declared names do not error", func(t *testing.T) {

@@ -106,16 +106,16 @@ func TestLanguageUpdate_numberSetsKeepPrecision(t *testing.T) {
 	other := "12345678901234567890123456789012345679"
 	item := map[string]*types.Item{"ns": {NS: []*string{new(precisionDigits38), new("1.0")}}}
 
-	err := (&Language{}).Update(UpdateInput{
-		Expression: "ADD ns :add DELETE ns :del",
-		Item:       item,
-		Attributes: map[string]*types.Item{
-			":add": {NS: []*string{new(other), new("1")}},
-			":del": {NS: []*string{new(precisionDigits38)}},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+	// DynamoDB rejects ADD and DELETE of one path in one expression (#164): two updates.
+	for _, in := range []UpdateInput{
+		{Expression: "ADD ns :add", Attributes: map[string]*types.Item{":add": {NS: []*string{new(other), new("1")}}}},
+		{Expression: "DELETE ns :del", Attributes: map[string]*types.Item{":del": {NS: []*string{new(precisionDigits38)}}}},
+	} {
+		in.Item = item
+
+		if err := (&Language{}).Update(in); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	got := map[string]bool{}

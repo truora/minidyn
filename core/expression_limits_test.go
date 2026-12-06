@@ -123,7 +123,7 @@ func TestSearchData_expressionLimitsAreInclusive(t *testing.T) {
 
 	require.NoError(t, search(QueryInput{FilterExpression: spaces("attribute_exists(a)", 4096-19)}))
 	require.NoError(t, search(QueryInput{ProjectionExpression: spaces("a", 4095)}))
-	require.NoError(t, search(QueryInput{FilterExpression: "a = a", Aliases: map[string]string{"#" + strings.Repeat("a", 254): "a"}, ProjectionExpression: "#" + strings.Repeat("a", 254)}))
+	require.NoError(t, search(QueryInput{FilterExpression: "a = b", Aliases: map[string]string{"#" + strings.Repeat("a", 254): "a"}, ProjectionExpression: "#" + strings.Repeat("a", 254)}))
 	require.NoError(t, search(QueryInput{FilterExpression: "a = :" + strings.Repeat("a", 254), ExpressionAttributeValues: map[string]*types.Item{":" + strings.Repeat("a", 254): s("x")}}))
 	// 2 MiB exactly: the key ":v" and its 2 MiB - 2 bytes.
 	require.NoError(t, search(QueryInput{FilterExpression: "a = :v", ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024-2))}}))

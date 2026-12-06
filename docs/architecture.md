@@ -324,7 +324,13 @@ ADRs for the layers:
     reads Local's grammar before the parser runs, and worded for every operation as
     `Invalid <X>Expression: Syntax error; token: "<token>", near: "<context>"`. It
     comes before the undeclared names and the undefined values, and before the range
-    error, for every kind of expression. See
+    error, for every kind of expression. A parenthesized expression that holds only
+    another one (`((a = :v))`) is `Invalid <X>Expression: The expression has redundant
+    parentheses;`, found by the same pass (#164): after an earlier syntax error and
+    ahead of whatever follows in the text, a function that is not one or a
+    placeholder included. A group around a bare operand is redundant only when a
+    comparison follows it, and one inside a function call is reported when the call
+    closes. See
     [`docs/adr/2026-11-29-check-the-syntax-of-an-expression-before-parsing-it.md`](adr/2026-11-29-check-the-syntax-of-an-expression-before-parsing-it.md);
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
@@ -339,7 +345,10 @@ ADRs for the layers:
     at the ConditionExpression (`interpreter.ValidateExpressionsInOrder`, #296,
     used by `Table.Update`, `Put` and `Delete`, and so by a `TransactWriteItems`
     item): its syntax (the list index rules above, a bare `SET`), its static
-    errors (a list index range among them, below), its undeclared names, then
+    errors (a list index range among them, below), the targets of its actions from
+    the last to the first (an undeclared `#name` in a target, and two paths where
+    one is the other or lies inside it, `Two document paths overlap with each
+    other`: #164, `language.CheckUpdateTargets`), its undeclared names, then
     the operands of its actions from the last to the first (undefined values,
     function operand counts, document paths and operand types: #368,
     `language.CheckUpdateOperands`), then the condition in the same order, its
@@ -372,7 +381,12 @@ ADRs for the layers:
     (`size(size(a))`, `begins_with` with a number, `attribute_type` with anything
     but a type name, an ordering comparison or a `BETWEEN` of a list, a `BETWEEN`
     with bounds of two types, `ADD` of a string, `DELETE` of anything but a set,
-    `+` and `-` of anything but numbers, `list_append` of anything but lists).
+    `+` and `-` of anything but numbers, `list_append` of anything but lists); the
+    bounds of a `BETWEEN` that are values of one type and out of order (numbers by
+    value, strings and binary by their bytes: #164); and a comparison, `BETWEEN`,
+    `IN`, `begins_with`, `contains`, `attribute_type` or `if_not_exists` whose first
+    operand is a document path that another operand repeats, `#names` resolved
+    (`The first operand must be distinct from the remaining operands`: #401).
     Local reads a condition once, from left to right, a call after its operands, so
     a placeholder, a count, a document path and a type are one walk and the first
     in the text wins. It reads an update's `#names` first and then its actions from
@@ -432,11 +446,10 @@ ADRs for the layers:
     condition, the key schema, the types of the key and the placeholders no
     expression uses, and after the values and the placeholders with no value;
     an equality takes any type;
-  - the shape and types of a key condition, with BETWEEN bounds checked
-    first (lower <= upper, comparing by type). BETWEEN bounds of two types are
-    not here: Local reports them in the operand walk of the text (#368), ahead
-    of what follows them in the text and of every check of the key condition,
-    ConsistentRead on a GSI included, and after what precedes them;
+  - the shape and types of a key condition. BETWEEN bounds of two types, or out of
+    order, are not here: Local reports them in the operand walk of the text (#368,
+    #164), ahead of what follows them in the text and of every check of the key
+    condition, ConsistentRead on a GSI included, and after what precedes them;
   - the `ExclusiveStartKey` of a Query or Scan (`Table.validateStartKey`, #171,
     [ADR](adr/2026-11-21-reject-invalid-exclusive-start-keys.md)), right after the
     key condition and before the index checks below and `Select`: a number it

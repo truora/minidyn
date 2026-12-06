@@ -1,6 +1,7 @@
 package language
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -130,7 +131,11 @@ func (w operandWalker) walk(e Expression) error {
 			return err
 		}
 
-		return inOperandsError(len(node.Range))
+		if err := inOperandsError(len(node.Range)); err != nil {
+			return err
+		}
+
+		return w.distinct("IN", node.Left, node.Range...)
 	case *CallExpression:
 		return w.call(node)
 	}
@@ -227,7 +232,13 @@ func (w operandWalker) infix(node *InfixExpression) error {
 
 	switch node.Operator {
 	case "<", "<=", ">", ">=":
-		return w.firstOtherThan(node.Operator, orderable, node.Left, node.Right)
+		if err := w.firstOtherThan(node.Operator, orderable, node.Left, node.Right); err != nil {
+			return err
+		}
+
+		return w.distinct(node.Operator, node.Left, node.Right)
+	case "=", "<>":
+		return w.distinct(node.Operator, node.Left, node.Right)
 	case "+", "-":
 		return w.firstOtherThan(node.Operator, onlyNumber, node.Left, node.Right)
 	}
@@ -245,7 +256,15 @@ func (w operandWalker) between(node *BetweenExpression) error {
 		return err
 	}
 
-	return w.sameBoundTypes(node.Left, node.Range[0], node.Range[1])
+	if err := w.sameBoundTypes(node.Left, node.Range[0], node.Range[1]); err != nil {
+		return err
+	}
+
+	if err := w.boundsOutOfOrder(node.Left, node.Range[0], node.Range[1]); err != nil {
+		return err
+	}
+
+	return w.distinct("BETWEEN", node.Left, node.Range[:]...)
 }
 
 // sameBoundTypes is the error for two bounds that are values of different types, in a key condition
@@ -267,6 +286,59 @@ func (w operandWalker) sameBoundTypes(attribute, lower, upper Expression) error 
 	return &OperandMessageError{Message: types.WithDetail(fmt.Sprintf(
 		"The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: %s, upper bound operand: %s",
 		attributeValueText(low), attributeValueText(high)), "attribute", w.operandName(attribute))}
+}
+
+// boundsOutOfOrder is the error for two bounds that are values of the same orderable type whose
+// lower bound is above the upper one: numbers compare by value, strings and binary values by their
+// bytes. Only values are compared, as for the types: a path, or the number size returns, is not, so
+// a BETWEEN with one of those never fails here. The detail names the attribute of the BETWEEN (D4).
+func (w operandWalker) boundsOutOfOrder(attribute, lower, upper Expression) error {
+	low, high := w.operandValue(lower), w.operandValue(upper)
+	if low == nil || high == nil || !boundAbove(low, high) {
+		return nil
+	}
+
+	return &OperandMessageError{Message: types.WithDetail(fmt.Sprintf(
+		"The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: %s, upper bound operand: %s",
+		attributeValueText(low), attributeValueText(high)), "attribute", w.operandName(attribute))}
+}
+
+// boundAbove reports whether low is above high, when both are numbers, strings or binary values of
+// the same type.
+func boundAbove(low, high *types.Item) bool {
+	switch {
+	case low.N != nil && high.N != nil:
+		lowNum, lowOK := types.ParseDecimal(*low.N)
+		highNum, highOK := types.ParseDecimal(*high.N)
+
+		return lowOK && highOK && lowNum.Cmp(highNum) > 0
+	case low.S != nil && high.S != nil:
+		return *low.S > *high.S
+	case low.B != nil && high.B != nil:
+		return bytes.Compare(low.B, high.B) > 0
+	}
+
+	return false
+}
+
+// distinct is DynamoDB's error for a comparison, BETWEEN, IN, begins_with, contains, attribute_type
+// or if_not_exists whose first operand is a document path that one of the others repeats: the same
+// path once the #names are resolved, whatever the parentheses. A value and the result of a function
+// are not paths, so they are never repeated.
+func (w operandWalker) distinct(operator string, first Expression, others ...Expression) error {
+	if !isDocumentPath(first) {
+		return nil
+	}
+
+	for _, other := range others {
+		if isDocumentPath(other) && samePath(first, other, w.chk.Names) {
+			return &OperandMessageError{Message: fmt.Sprintf(
+				"The first operand must be distinct from the remaining operands for this operator or function; operator: %s, first operand: [%s]",
+				operator, pathText(first, w.chk.Names))}
+		}
+	}
+
+	return nil
 }
 
 // operandName is how an operand is named in a detail: a #name the request declares is resolved, and
@@ -335,12 +407,26 @@ func (w operandWalker) call(call *CallExpression) error {
 		if !isDocumentPath(args[0]) {
 			return &OperandMessageError{Message: "Operator or function requires a document path; operator or function: " + fn.Name}
 		}
+
+		if fn.Name == "if_not_exists" {
+			return w.distinct(fn.Name, args[0], args[1:]...)
+		}
 	case "size":
 		return w.firstOtherThan(fn.Name, sizable, args[0])
 	case "begins_with":
-		return w.firstOtherThan(fn.Name, stringOrBinary, args[0], args[1])
+		if err := w.firstOtherThan(fn.Name, stringOrBinary, args[0], args[1]); err != nil {
+			return err
+		}
+
+		return w.distinct(fn.Name, args[0], args[1:]...)
+	case "contains":
+		return w.distinct(fn.Name, args[0], args[1:]...)
 	case "attribute_type":
-		return w.attributeType(args[1])
+		if err := w.attributeType(args[1]); err != nil {
+			return err
+		}
+
+		return w.distinct(fn.Name, args[0], args[1:]...)
 	case "list_append":
 		return w.firstOtherThan(fn.Name, onlyList, args...)
 	}

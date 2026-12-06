@@ -797,7 +797,7 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 		return nil, nil, mapKnownError(err)
 	}
 
-	err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression))
+	err := validateProjectionAttributes(input.ExpressionAttributeNames, aws.ToString(input.ProjectionExpression))
 	if err != nil {
 		return nil, nil, mapKnownError(err)
 	}
@@ -1323,7 +1323,7 @@ func validateBatchGetKeys(requestItems map[string]types.KeysAndAttributes) (map[
 // projection once. Keys the unprocessed emulation skips are checked too. keys are the mapped
 // reqs.Keys. Callers must hold fd.mu.
 func (fd *Client) batchGetTable(tableName string, reqs types.KeysAndAttributes, keys []map[string]*mtypes.Item) ([]core.ReadItem, error) {
-	if err := validateExpressionAttributes(reqs.ExpressionAttributeNames, nil, aws.ToString(reqs.ProjectionExpression)); err != nil {
+	if err := validateProjectionAttributes(reqs.ExpressionAttributeNames, aws.ToString(reqs.ProjectionExpression)); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -2348,6 +2348,16 @@ func validateExpressionKeys(exprNames map[string]string, exprValues map[string]t
 }
 
 func validateExpressionAttributes(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
+	return checkExpressionAttributes(false, exprNames, exprValues, genericExpressions...)
+}
+
+// validateProjectionAttributes is validateExpressionAttributes for a ProjectionExpression, which
+// has no operators to count.
+func validateProjectionAttributes(exprNames map[string]string, projection string) error {
+	return checkExpressionAttributes(true, exprNames, nil, projection)
+}
+
+func checkExpressionAttributes(projection bool, exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
 	// An expression over 4096 bytes is reported by the core, first among the checks of that
 	// expression and so before an unused name or value (#140).
 	// A text of whitespace is reported the same way: its size or its syntax comes first.
@@ -2382,7 +2392,18 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 	// An empty or too long name is reported by the core, ahead of an unused one (#344).
 	undeclared = undeclared || core.ValidateExpressionNames(exprNames) != nil
 
-	if len(missingNames) > 0 && !invalidListIndex && !undeclared && !oversized {
+	// An expression over the operator limits is reported by the core, ahead of an unused name or
+	// value (#387). Parsing it is only worth it when something is unused, and once.
+	checked, exceeded := false, false
+	overLimit := func() bool {
+		if !checked {
+			checked, exceeded = true, !projection && interpreter.HasOperatorLimitExceeded(genericExpressions...)
+		}
+
+		return exceeded
+	}
+
+	if len(missingNames) > 0 && !invalidListIndex && !undeclared && !oversized && !overLimit() {
 		sort.Strings(missingNames)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeNamesMsg, strings.Join(missingNames, ", "))}
@@ -2390,7 +2411,7 @@ func validateExpressionAttributes(exprNames map[string]string, exprValues map[st
 
 	// An undefined placeholder is reported by the core, with its expression label, ahead of
 	// an unused value, as DynamoDB does.
-	if len(missingValues) > 0 && !invalidListIndex && !undeclared && !oversized {
+	if len(missingValues) > 0 && !invalidListIndex && !undeclared && !oversized && !overLimit() {
 		sort.Strings(missingValues)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeValuesMsg, strings.Join(missingValues, ", "))}

@@ -2097,3 +2097,31 @@ func TestUpdateShapeError(t *testing.T) {
 		}
 	}
 }
+
+// Values of different types are never ordered or equal, so a comparison of them is false (and <> is
+// true), as in DynamoDB Local (#389); so is an ordering of two stored values that cannot be ordered.
+// What is rejected before an item is read (a value that is not N, S or B) stays an error.
+func TestEvalMixedTypeComparisonsAreFalse(t *testing.T) {
+	env := startMismatchedValuesEnv(t)
+
+	if err := env.AddAttributes(map[string]*types.Item{"flag2": {BOOL: &boolTrue}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, operator := range []string{"<", "<=", ">", ">="} {
+		for _, input := range []string{
+			":s " + operator + " :n", ":n " + operator + " :s", ":b " + operator + " :n", ":s " + operator + " :b",
+			"s " + operator + " n", "flag " + operator + " flag2", "flag " + operator + " s", "n " + operator + " :s",
+		} {
+			if got := testEval(t, input, env); got != FALSE {
+				t.Errorf("%q: expected false, got=%s", input, got.Inspect())
+			}
+		}
+	}
+
+	for input, want := range map[string]Object{":s = :n": FALSE, ":s <> :n": TRUE, ":n <> :b": TRUE, "flag = flag2": TRUE} {
+		if got := testEval(t, input, env); got != want {
+			t.Errorf("%q: expected=%s got=%s", input, want.Inspect(), got.Inspect())
+		}
+	}
+}

@@ -163,7 +163,12 @@ ADRs for the layers:
     an undefined `:value`), operand count, document path or operand type
     (`language.CheckConditionOperands`, #368),
     whichever comes first in the text
-    (`interpreter.ValidateSearchExpression`). They are followed by the unused
+    (`interpreter.ValidateSearchExpression`). The same walk enforces the limits
+    of 300 operators per expression and 100 operands per `IN` (#387):
+    comparators, `AND`, `OR`, `NOT`, `BETWEEN`, `IN` and functions count, and in
+    an update every `+` and `-`; an `IN` is judged right after its operands, a
+    condition is counted after the whole walk and an update action by action,
+    last to first. Local words the count as 301 however many there are. They are followed by the unused
     names and then the unused values (a placeholder is a token of an
     expression, not a substring), a missing `KeyConditionExpression`
     (`Either the KeyConditions or KeyConditionExpression parameter must be
@@ -206,9 +211,12 @@ ADRs for the layers:
     names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
     over 2 MiB each, a key counted with its value
     (`core.validateExpressionAttributesSize`), come after the keys and the
-    numbers and before every expression. A number counts by the length of its
-    text, not by DynamoDB's smaller encoded size (an intentional divergence,
-    `TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
+    numbers and before every expression. A string counts by its bytes and a number
+    by DynamoDB's encoded size (`core.numberBytes`: one byte per pair of digits
+    from the first to the last that is not zero, paired from the decimal point,
+    plus one, and one more if negative, up to 21; zero is one byte), as Local does, a
+    number set by the sum of its members
+    (`TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
     (`validateExpressionKeys` in each front end) before `ValidateUpdateLimits`,
     and `ValidateWriteValues` checks those of each transaction item right after
     its operation count and before its numbers. A GetItem checks them and its
@@ -599,7 +607,9 @@ ADRs for the layers:
   Scan have no pre-check any more (#242): `SearchData` orders every check. The
   pre-check of the writes carries the front ends' skips for a list index
   DynamoDB rejects (`interpreter.HasInvalidListIndex`) and for an undefined
-  value (`hasUndefinedValue`), so #243 removes them all together. Until then a
+  value (`hasUndefinedValue`), and for an expression over the 300-operator or
+  100 `IN`-operand limit (`interpreter.HasOperatorLimitExceeded`, #387), so #243
+  removes them all together. Until then a
   write whose expression has a syntax error or a static error (#338) and also
   declares an unused name or value reports the unused one, where Local reports the
   expression's problem; a Query or a Scan reports the problem, as Local does.

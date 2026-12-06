@@ -62,6 +62,16 @@ func validateExpressionKeys(exprNames map[string]string, exprValueKeys []string,
 // key appears in the concatenated expression strings, and that placeholder keys match DynamoDB syntax.
 // exprValueKeys are the map keys of ExpressionAttributeValues (e.g. ":x"); pass nil when unused.
 func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
+	return checkExpressionAttributes(false, exprNames, exprValueKeys, genericExpressions...)
+}
+
+// validateProjectionAttributes is validateExpressionAttributes for a ProjectionExpression, which
+// has no operators to count.
+func validateProjectionAttributes(exprNames map[string]string, projection string) error {
+	return checkExpressionAttributes(true, exprNames, nil, projection)
+}
+
+func checkExpressionAttributes(projection bool, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
 	// An expression over 4096 bytes is reported by the core, first among the checks of that
 	// expression and so before an unused name or value (#140).
 	// A text of whitespace is reported the same way: its size or its syntax comes first.
@@ -95,7 +105,15 @@ func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []s
 	// An empty or too long name is reported by the core, ahead of an unused one (#344).
 	undeclared = undeclared || core.ValidateExpressionNames(exprNames) != nil
 
-	if len(missingNames) > 0 && !invalidListIndex && !undeclared && !oversized {
+	// An expression over the operator limits is reported by the core, ahead of an unused name or
+	// value (#387). Parsing it is only worth it when something is unused, so the cheap checks
+	// come first and it is parsed once.
+	reportsUnused := !invalidListIndex && !undeclared && !oversized
+	if reportsUnused && (len(missingNames) > 0 || len(missingValues) > 0) && !projection && interpreter.HasOperatorLimitExceeded(genericExpressions...) {
+		return nil
+	}
+
+	if len(missingNames) > 0 && reportsUnused {
 		sort.Strings(missingNames)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeNamesMsg, strings.Join(missingNames, ", "))}
@@ -103,7 +121,7 @@ func validateExpressionAttributes(exprNames map[string]string, exprValueKeys []s
 
 	// An undefined placeholder is reported by the core, with its expression label, ahead of
 	// an unused value, as DynamoDB does.
-	if len(missingValues) > 0 && !invalidListIndex && !undeclared && !oversized {
+	if len(missingValues) > 0 && reportsUnused {
 		sort.Strings(missingValues)
 
 		return &smithy.GenericAPIError{Code: "ValidationException", Message: fmt.Sprintf("%s: keys: {%s}", unusedExpressionAttributeValuesMsg, strings.Join(missingValues, ", "))}

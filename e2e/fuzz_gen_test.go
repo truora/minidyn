@@ -182,9 +182,17 @@ func (g *fuzzGen) num() string {
 func (g *fuzzGen) str() string { return pick(g, "", "foo", "foobar", "bar") }
 
 func (g *fuzzGen) list() dynamodbtypes.AttributeValue {
-	l := make([]dynamodbtypes.AttributeValue, g.rng.IntN(3))
+	l := make([]dynamodbtypes.AttributeValue, g.rng.IntN(5))
 	for i := range l {
 		l[i] = fzS(pick(g, "p", "q"))
+		if g.chance(0.2) { // nested lists, for projections like l[1][0]
+			inner := make([]dynamodbtypes.AttributeValue, g.rng.IntN(3))
+			for j := range inner {
+				inner[j] = fzS(pick(g, "p", "q"))
+			}
+
+			l[i] = &dynamodbtypes.AttributeValueMemberL{Value: inner}
+		}
 	}
 
 	return &dynamodbtypes.AttributeValueMemberL{Value: l}
@@ -567,6 +575,30 @@ func (g *fuzzGen) deleteItem() fuzzOp {
 	return fuzzOp{"DeleteItem", func(ctx context.Context, c *dynamodb.Client) { _, _ = c.DeleteItem(ctx, in) }, nil}
 }
 
+// fuzzListIndexes reach before, at and past the end of the fuzz lists (0 to 4 elements), so a
+// projection leaves holes in the list and sometimes selects nothing (#266, #262).
+var fuzzListIndexes = []int{0, 1, 2, 3, 5}
+
+// listProjection returns one to three list element paths with distinct indexes, in random
+// order (l[2], l[0]), some nested (l[1][0]). Distinct indexes keep the paths from overlapping.
+func (g *fuzzGen) listProjection(e *fuzzExpr) []string {
+	idx := slices.Clone(fuzzListIndexes)
+	g.rng.Shuffle(len(idx), func(i, j int) { idx[i], idx[j] = idx[j], idx[i] })
+
+	paths := make([]string, 0, 3)
+
+	for _, i := range idx[:1+g.rng.IntN(3)] {
+		path := e.name("l") + "[" + strconv.Itoa(i) + "]"
+		if g.chance(0.3) {
+			path += "[" + strconv.Itoa(g.rng.IntN(3)) + "]"
+		}
+
+		paths = append(paths, path)
+	}
+
+	return paths
+}
+
 func (g *fuzzGen) projection(e *fuzzExpr) *string {
 	if !g.chance(0.3) {
 		return nil
@@ -581,13 +613,16 @@ func (g *fuzzGen) projection(e *fuzzExpr) *string {
 		func() string { return e.name("n") },
 		func() string { return e.name("m") + "." + e.name("k") },
 		func() string { return e.name("ss") },
-		func() string { return e.name("l") + "[0]" },
 	}
 
 	for _, p := range paths {
 		if g.chance(0.5) {
 			parts = append(parts, p())
 		}
+	}
+
+	if g.chance(0.5) {
+		parts = append(parts, g.listProjection(e)...)
 	}
 
 	return aws.String(strings.Join(parts, ", "))

@@ -586,6 +586,7 @@ func TestE2E_AttributeName_EmptyInBatchGetKeys(t *testing.T) {
 	nested := &dynamodbtypes.AttributeValueMemberM{Value: ekItem{"": ekS("x")}}
 	empty := ekItem{"pk": ekS("a"), "sk": ekS("1"), "": ekS("x")}
 	inValue := ekItem{"pk": ekS("a"), "sk": ekS("1"), "z": nested}
+	badNumber := ekItem{"pk": ekS("a"), "sk": ekS("1"), "n": voN("abc")}
 	plain := func(i int) ekItem { return ekItem{"pk": ekS(fmt.Sprint(i)), "sk": ekS("1")} }
 	many := func(count int) []ekItem {
 		keys := make([]ekItem, count)
@@ -614,7 +615,10 @@ func TestE2E_AttributeName_EmptyInBatchGetKeys(t *testing.T) {
 		{"Twice", batch(emptyKeyTable, empty, empty)},
 		{"NestedTwice", batch(emptyKeyTable, inValue, inValue)},
 		{"UnknownTable", batch("nope", empty)},
-		{"BeforeBadNumber", batch(emptyKeyTable, ekItem{"pk": ekS("a"), "sk": ekS("1"), "": ekS("x"), "n": voN("abc")})},
+		{"BadNumberAlone", batch(emptyKeyTable, badNumber)},
+		{"BadNumberTwice", batch(emptyKeyTable, badNumber, badNumber)},
+		{"EmptyNameThenBadNumberKey", batch(emptyKeyTable, empty, badNumber)},
+		{"BadNumberKeyThenEmptyName", batch(emptyKeyTable, badNumber, empty)},
 		{"101Keys", batch(emptyKeyTable, many(101)...)},
 		{"101KeysFirstEmpty", batch(emptyKeyTable, append([]ekItem{empty}, many(100)...)...)},
 		{"101KeysLastEmpty", batch(emptyKeyTable, append(many(100), empty)...)},

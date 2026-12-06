@@ -151,15 +151,18 @@ ADRs for the layers:
     tells it from none), the index, names and values with no expression to
     use them (names first; the values error lists `FilterExpression and
     KeyConditionExpression are null` for a Query), the key of each name and
-    then of each value (`#` or `:` and letters, digits, `_`), the number values,
+    then of each value (empty, over 255 bytes, then `#` or `:` and letters,
+    digits, `_`), the number values, the 2 MiB of the names and of the values,
     then each expression in full, one at a time: the `FilterExpression`, the
     `ProjectionExpression`, the `KeyConditionExpression`. Each is checked in
-    this order: syntax (a list index that is not a literal comes with it), the
+    this order: its size (over 4096 bytes), syntax (a list index that is not a literal comes with it), the
     static errors (a literal list index above the range, a function that is not one
-    or is used where it is not allowed, a reserved word in a path: below), the
-    operand count of a function, then the first placeholder the request does not
-    declare, an undeclared `#name` or an
-    undefined `:value`, whichever comes first in the text
+    or is used where it is not allowed, a reserved word in a path: below), then
+    the operands in one walk, from left to right and a call after its operands:
+    the first placeholder the request does not declare (an undeclared `#name` or
+    an undefined `:value`), operand count, document path or operand type
+    (`language.CheckConditionOperands`, #368),
+    whichever comes first in the text
     (`interpreter.ValidateSearchExpression`). They are followed by the unused
     names and then the unused values (a placeholder is a token of an
     expression, not a substring), a missing `KeyConditionExpression`
@@ -191,6 +194,31 @@ ADRs for the layers:
     `ExpressionAttributeValues` over 400 KB is rejected
     (`validateExpressionValuesSize`), after the numbers and sets of the values.
     [`docs/adr/2026-12-01-reject-items-over-400-kb.md`](adr/2026-12-01-reject-items-over-400-kb.md);
+  - the limits of the expression parameters (#140, #362): an expression over 4096
+    bytes (`interpreter.CheckExpressionSize`) is the first check of that
+    expression, before its syntax and before the unused names and values, with
+    DynamoDB's text per label (a condition, a filter and a key condition add
+    `expression size: N`, an update and a projection do not). A placeholder
+    key is rejected when empty (`The expression attribute map contains an empty
+    key;`), over 255 bytes or not `#`/`:` and letters, digits and `_`
+    (`interpreter.PlaceholderKeyProblem`), by `core` for a Query or Scan and by
+    the front ends' pre-check for the rest, which runs it before the unused
+    names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
+    over 2 MiB each, a key counted with its value
+    (`core.validateExpressionAttributesSize`), come after the keys and the
+    numbers and before every expression. A number counts by the length of its
+    text, not by DynamoDB's smaller encoded size (an intentional divergence,
+    `TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
+    (`validateExpressionKeys` in each front end) before `ValidateUpdateLimits`,
+    and `ValidateWriteValues` checks those of each transaction item right after
+    its operation count and before its numbers. A GetItem checks them and its
+    projection before its key, a BatchGetItem after its keys, and a
+    TransactWriteItems the expressions of each item (`WriteValues.Sized`) after the
+    numbers of its expression values, its name entries and the 2 MiB, and before its
+    item. An UpdateItem checks its update expression after those and before the
+    operands (#343). Local also rejects an expression, its names and its
+    values over 1 MiB together, which the guide allows: not copied (D1).
+    [`docs/adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md`](adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md);
   - the name of a table (#356, #342, `core.ValidateTableName` and
     `ValidateTableReference`): 3 to 255 letters, digits, `_`, `-` and `.`, the
     rule of an index name. It is the first check of `CreateTable`, of
@@ -284,9 +312,12 @@ ADRs for the layers:
     at the ConditionExpression (`interpreter.ValidateExpressionsInOrder`, #296,
     used by `Table.Update`, `Put` and `Delete`, and so by a `TransactWriteItems`
     item): its syntax (the list index rules above, a bare `SET`), its static
-    errors (a list index range among them, below), its undeclared names, its
-    undefined values, its function operand counts, then the condition in the same order (its operand counts too, so
-    they come before the key paths below, whatever the write). So an undefined value in the update beats a
+    errors (a list index range among them, below), its undeclared names, then
+    the operands of its actions from the last to the first (undefined values,
+    function operand counts, document paths and operand types: #368,
+    `language.CheckUpdateOperands`), then the condition in the same order, its
+    operands in one walk from left to right (`language.CheckConditionOperands`), so
+    they come before the key paths below, whatever the write. So an undefined value in the update beats a
     syntax error, a range error or an undeclared name in the condition, and the
     update's syntax error is reported before the condition is evaluated against
     the item. An undeclared name or an undefined value comes before an unused
@@ -305,7 +336,22 @@ ADRs for the layers:
     operation, on an empty table as on a full one. It reads the parsed tree once
     per text, with the parse (D6). The `ConditionCheck` of a transaction is
     checked too (`Match`);
-  - function operand counts;
+  - the operands of an expression (#368, `language.CheckConditionOperands` and
+    `CheckUpdateOperands`), after the static walk: a function with the wrong number
+    of operands; a function that needs a document path and gets a value or the
+    result of a function (`attribute_exists(size(a))`, a nested `if_not_exists`);
+    an operand of a type the function takes no more, when the type is known without
+    an item: the value of a placeholder, or the number `size` returns
+    (`size(size(a))`, `begins_with` with a number, `attribute_type` with anything
+    but a type name, an ordering comparison or a `BETWEEN` of a list, a `BETWEEN`
+    with bounds of two types, `ADD` of a string, `DELETE` of anything but a set,
+    `+` and `-` of anything but numbers, `list_append` of anything but lists).
+    Local reads a condition once, from left to right, a call after its operands, so
+    a placeholder, a count, a document path and a type are one walk and the first
+    in the text wins. It reads an update's `#names` first and then its actions from
+    the last to the first, whatever the clause, each from left to right. All of it
+    comes before the early size check of the SET and ADD operands (#343), which an
+    update with such an error is not given;
   - a map lookup or list index on a key attribute of the table or of any index in
     a write (#322): the ConditionExpression of a Put, Update or Delete (and the
     Put, Update and Delete members of a `TransactWriteItems`, not its
@@ -316,10 +362,10 @@ ADRs for the layers:
     index key (`SET zz = pk.x` on a table key too). The text and the key named
     are those of #316 (`Table.firstNestedKeyError`); in an update the first key
     in key order wins wherever it sits, and a condition is checked before the
-    update. All of it comes after the placeholders, syntax and operand counts
-    above. DynamoDB checks the types of the operands of ADD, DELETE, `+` and
-    `list_append` before these paths; minidyn checks them while evaluating, so
-    it reports the path first (a divergence for requests with both problems);
+    update. All of it comes after the placeholders, syntax and operands
+    above. The types of the operands of ADD, DELETE, `+`, `-` and `list_append` come
+    before these paths when the operand is a value of the request (above); the
+    type of an operand read from the item is checked while evaluating;
   - the `ProjectionExpression` of a `GetItem` (its syntax, then undeclared
     `#names`), before the key (`Table.GetItem`); a `BatchGetItem` is the
     opposite: every key of a table, then the projection, once per table
@@ -345,8 +391,8 @@ ADRs for the layers:
     request validated and compared by its stored key with the requests
     before it (#235, a put and a delete included). The error names the table
     and the position of the repeated request (`request: 3`);
-  - the operands of a key condition (#367,
-    `interpreter.KeyConditionOperandTypeError`): a comparison, BETWEEN or
+  - the operands of a key condition (#367, checked by the operand walk of
+    #368, `language.CheckConditionOperands`, above): a comparison, BETWEEN or
     begins_with whose operand is of a type it does not take (a set, a list, a
     map, a boolean or a null; a number for begins_with, a `size()` included) is
     `Invalid KeyConditionExpression: Incorrect operand type for operator or
@@ -356,7 +402,10 @@ ADRs for the layers:
     expression uses, and after the values and the placeholders with no value;
     an equality takes any type;
   - the shape and types of a key condition, with BETWEEN bounds checked
-    first (same type, then lower <= upper, comparing by type);
+    first (lower <= upper, comparing by type). BETWEEN bounds of two types are
+    not here: Local reports them in the operand walk of the text (#368), ahead
+    of what follows them in the text and of every check of the key condition,
+    ConsistentRead on a GSI included, and after what precedes them;
   - the `ExclusiveStartKey` of a Query or Scan (`Table.validateStartKey`, #171,
     [ADR](adr/2026-11-21-reject-invalid-exclusive-start-keys.md)), right after the
     key condition and before the index checks below and `Select`: a number it
@@ -522,11 +571,7 @@ ADRs for the layers:
   value (`hasUndefinedValue`), so #243 removes them all together. Until then a
   write whose expression has a syntax error or a static error (#338) and also
   declares an unused name or value reports the unused one, where Local reports the
-  expression's problem; a Query or a Scan reports the problem, as Local does. The
-  order of an operand count against a placeholder is a second gap: Local reads
-  them in the order of the text in a condition and from the last action in an
-  update (`SET b = :x, a = if_not_exists(a)` is the count), minidyn counts after
-  the placeholders of the expression.
+  expression's problem; a Query or a Scan reports the problem, as Local does.
 - **Why:** with per-item checks, the same bad request passes on an empty table
   and fails on a full one, and the error depends on the data.
 - **Check:** is a new validation reachable on an empty table? Does a unit test

@@ -40,16 +40,11 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 		return false, &expressionMessageError{expressionType: matchExpressionLabel(input.ExpressionType), message: emptyExpressionMessage}
 	}
 
-	if err := validateDeclaredNames(matchExpressionLabel(input.ExpressionType), parsed.names, input.Aliases); err != nil {
+	// The placeholders, operand counts, document paths and operand types, in one walk (#368).
+	if err := wrapOperandError(language.CheckConditionOperands(conditional.Expression, language.OperandChecker{
+		Names: input.Aliases, CheckNames: true, Values: input.Attributes,
+	}), matchExpressionLabel(input.ExpressionType)); err != nil {
 		return false, err
-	}
-
-	if err := validateDeclaredValues(matchExpressionLabel(input.ExpressionType), parsed.values, input.Attributes); err != nil {
-		return false, err
-	}
-
-	if parsed.operandErr != nil {
-		return false, &operandCountError{expressionType: matchExpressionLabel(input.ExpressionType), cause: parsed.operandErr}
 	}
 
 	env := language.NewEnvironment()
@@ -153,6 +148,10 @@ type CheckedProjection struct {
 // first, then a #name missing from aliases. It needs no item, so a request can reject a bad
 // projection up front and project with the result afterwards.
 func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection, error) {
+	if err := CheckExpressionSize("ProjectionExpression", expr); err != nil {
+		return nil, err
+	}
+
 	pp := parseProjection(expr)
 
 	if len(pp.errs) != 0 {
@@ -361,8 +360,9 @@ func (li *Language) Update(input UpdateInput) error {
 		return err
 	}
 
-	if pu.operandErr != nil {
-		return &operandCountError{expressionType: "UpdateExpression", cause: pu.operandErr}
+	// The actions' operands: values, operand counts, document paths and operand types (#368).
+	if err := wrapOperandError(language.CheckUpdateOperands(update, language.OperandChecker{Names: aliases, Values: input.Attributes}), "UpdateExpression"); err != nil {
+		return err
 	}
 
 	item := map[string]*types.Item{}

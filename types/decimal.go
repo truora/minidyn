@@ -54,6 +54,26 @@ type Decimal struct {
 // exponent of the number in scientific notation, and for the position of the last digit as
 // written: DynamoDB Local rejects 1.0e-2147483647, whose last digit is at 10^-2147483648.
 func ParseDecimal(s string) (d Decimal, ok bool) {
+	d, ok = parseDecimal(s)
+	if !ok {
+		return Decimal{}, false
+	}
+
+	// String writes an exponent beyond 400 as scientific notation, whose exponent is Exp-1. It
+	// must fit the 32 bits ParseDecimal reads, or the text String writes would not parse back
+	// (10e2147483647). ParseNumber reads those as an underflow and never stores them.
+	if !d.IsZero() && d.Exp-1 > math.MaxInt32 {
+		return Decimal{}, false
+	}
+
+	return d, true
+}
+
+// parseDecimal is ParseDecimal without the limit on the scientific exponent, which ParseNumber
+// reports as an underflow. It still rejects a number whose last digit, trailing zeros removed, is
+// above 10^2147483648: DynamoDB Local's BigDecimal cannot hold its scale and answers a 500, so
+// there is no error to match and "not a number" is the nearest answer.
+func parseDecimal(s string) (d Decimal, ok bool) {
 	if s != "" && (s[0] == '-' || s[0] == '+') {
 		d.Neg = s[0] == '-'
 		s = s[1:]
@@ -86,10 +106,7 @@ func ParseDecimal(s string) (d Decimal, ok bool) {
 		return Decimal{}, true
 	}
 
-	// String writes an exponent beyond 400 as scientific notation, whose exponent is Exp-1. It
-	// must fit the 32 bits ParseDecimal reads, or the text String writes would not parse back
-	// (10e2147483647).
-	if exp-1 > math.MaxInt32 {
+	if exp-int64(len(d.Digits)) > -math.MinInt32 {
 		return Decimal{}, false
 	}
 
@@ -108,12 +125,12 @@ func onlyDigits(s string) bool {
 	return true
 }
 
-// ParseNumber reads an N value the way DynamoDB accepts it for storage: ParseDecimal, then at
+// ParseNumber reads an N value the way DynamoDB accepts it for storage: parseDecimal, then at
 // most MaxNumberDigits significant digits (trailing zeros don't count), then the range. The
 // error is ErrInvalidNumber, ErrNumberPrecision, ErrNumberOverflow or ErrNumberUnderflow, in
 // that order of precedence: 39 digits with an overflowing exponent is a precision error.
 func ParseNumber(s string) (Decimal, error) {
-	d, ok := ParseDecimal(s)
+	d, ok := parseDecimal(s)
 	if !ok {
 		return Decimal{}, ErrInvalidNumber
 	}
@@ -145,6 +162,10 @@ func (d Decimal) CheckRange() error {
 	switch {
 	case d.IsZero():
 		return nil
+	case d.Exp-1 > math.MaxInt32:
+		// DynamoDB Local keeps the scientific exponent in 32 bits: 2147483648 wraps to a large
+		// negative one, which it reports as an underflow (#365).
+		return ErrNumberUnderflow
 	case d.Exp > maxNumberExp:
 		return ErrNumberOverflow
 	case d.Exp < minNumberExp:

@@ -306,10 +306,30 @@ type ReadItem struct {
 	Stored, Projected map[string]*types.Item
 }
 
+// ValidateReadExpressions is what DynamoDB checks of a read's projection and names ahead of its
+// key, once the front end has checked the placeholder keys: the entries of ExpressionAttributeNames,
+// their 2 MiB, and the size of the ProjectionExpression. A TransactGetItems item is checked with it
+// before its key (#140). The syntax of the projection is checked later, by GetItem.
+func ValidateReadExpressions(projectionExpr string, aliases map[string]string) error {
+	if err := ValidateExpressionNames(aliases); err != nil {
+		return err
+	}
+
+	if err := validateExpressionAttributesSize(aliases, nil); err != nil {
+		return err
+	}
+
+	return validationException(interpreter.CheckExpressionSize("ProjectionExpression", projectionExpr))
+}
+
 // GetItem reads the item stored under key. Like DynamoDB's GetItem it rejects a bad
 // ProjectionExpression (its syntax, then an undeclared #name) before it looks at the key.
 func (t *Table) GetItem(key map[string]*types.Item, projectionExpr string, aliases map[string]string) (ReadItem, error) {
 	if err := ValidateExpressionNames(aliases); err != nil {
+		return ReadItem{}, err
+	}
+
+	if err := validateExpressionAttributesSize(aliases, nil); err != nil {
 		return ReadItem{}, err
 	}
 
@@ -342,6 +362,10 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr strin
 
 	// The entries of ExpressionAttributeNames come after the keys (#344).
 	if err := ValidateExpressionNames(aliases); err != nil {
+		return nil, err
+	}
+
+	if err := validateExpressionAttributesSize(aliases, nil); err != nil {
 		return nil, err
 	}
 
@@ -1634,21 +1658,6 @@ func validateKeyConditionShape(input QueryInput) error {
 	return nil
 }
 
-// validateKeyConditionOperandTypes rejects a key condition with an operand its operator does not
-// take: a set, a List, a Map, a Boolean or a null after a comparison, a BETWEEN or a begins_with,
-// a number or a size() after a begins_with. A Scan has no key condition.
-func validateKeyConditionOperandTypes(input QueryInput) error {
-	if input.Scan || input.KeyConditionExpression == "" {
-		return nil
-	}
-
-	if err := interpreter.KeyConditionOperandTypeError(input.KeyConditionExpression, input.ExpressionAttributeValues); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
-	}
-
-	return nil
-}
-
 // DynamoDB's texts for an ExclusiveStartKey it rejects, probed against DynamoDB Local (#171).
 const (
 	msgStartKeySize      = "Exclusive Start Key must have same size as table's key schema"
@@ -2150,8 +2159,8 @@ func rangeKeyOperandSize(values map[string]*types.Item, phs []string, indexName,
 }
 
 // validateBetweenBounds checks the two bounds of a key condition BETWEEN on attribute attr as
-// DynamoDB does: they must have the same type and be in order, compared by their type (S and
-// B by bytes, N numerically). indexName is "" for the table's primary key. Bounds of any other
+// DynamoDB does: they must be in order, compared by their type (S and B by bytes, N numerically).
+// Their having the same type is the walk of the expression's (language.CheckConditionOperands). indexName is "" for the table's primary key. Bounds of any other
 // type, or a number DynamoDB rejects, are left to the checks that follow.
 func validateBetweenBounds(bounds []*types.Item, indexName, attr string) error {
 	if len(bounds) != 2 || bounds[0] == nil || bounds[1] == nil {
@@ -2165,30 +2174,29 @@ func validateBetweenBounds(bounds []*types.Item, indexName, attr string) error {
 		return nil
 	}
 
-	detail := []string{"attribute", attr}
-	if indexName != PrimaryIndexName {
-		detail = append(detail, "index", indexName)
-	}
-
-	operands := fmt.Sprintf("lower bound operand: AttributeValue: %s, upper bound operand: AttributeValue: %s", //nolint:staticcheck,revive // AWS message
-		boundText(lo), boundText(hi))
-
+	// Bounds of different types were reported by the walk of the expression (#368), where Local
+	// reports them, ahead of everything that follows in the text.
 	if loType != hiType {
-		return errors.New(types.WithDetail(betweenSameTypeText+operands, detail...))
+		return nil
 	}
 
 	order, ok := compareBounds(lo, hi)
 	if ok && order > 0 {
+		detail := []string{"attribute", attr}
+		if indexName != PrimaryIndexName {
+			detail = append(detail, "index", indexName)
+		}
+
+		operands := fmt.Sprintf("lower bound operand: AttributeValue: %s, upper bound operand: AttributeValue: %s", //nolint:staticcheck,revive // AWS message
+			boundText(lo), boundText(hi))
+
 		return errors.New(types.WithDetail(betweenOrderText+operands, detail...))
 	}
 
 	return nil
 }
 
-const (
-	betweenSameTypeText = "Invalid KeyConditionExpression: The BETWEEN operator requires same data type for lower and upper bounds; "
-	betweenOrderText    = "Invalid KeyConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; "
-)
+const betweenOrderText = "Invalid KeyConditionExpression: The BETWEEN operator requires upper bound to be greater than or equal to lower bound; "
 
 // isKeyType reports whether typ is a type a key attribute can have.
 func isKeyType(typ string) bool { return typ == "S" || typ == "N" || typ == "B" }
@@ -2710,6 +2718,17 @@ func (t *Table) MatchConditionCheck(expression string, aliases map[string]string
 		return false, err
 	}
 
+	if err := validateExpressionAttributesSize(aliases, values); err != nil {
+		return false, err
+	}
+
+	// The text of a native matcher is not DynamoDB's, and has no 4096-byte limit.
+	if !t.nativeHasMatcher(expression, interpreter.ExpressionTypeConditional) {
+		if err := interpreter.CheckExpressionSize("ConditionExpression", expression); err != nil {
+			return false, validationException(err)
+		}
+	}
+
 	return t.InterpreterMatch(interpreter.MatchInput{
 		TableName:      t.Name,
 		Expression:     expression,
@@ -2994,6 +3013,9 @@ type WriteValues struct {
 	// Expressions are the texts of the operation's expressions, the UpdateExpression of an Update
 	// first. Their placeholders say which invalid value is reported first.
 	Expressions []string
+	// Sized are the operation's expressions with their labels, an UpdateExpression first, whose
+	// size is checked before anything else of the item.
+	Sized []interpreter.LabeledExpression
 	// Item is the Item of a Put and the Key of an Update, a Delete and a ConditionCheck.
 	Item map[string]*types.Item
 	// Put is true when the item is a Put, whose Item is sized (#320). The Key of the other
@@ -3005,6 +3027,23 @@ type WriteValues struct {
 	Update bool
 	// UpdateExpression is the UpdateExpression of an Update.
 	UpdateExpression string
+}
+
+// LabeledWriteExpressions are the expressions of a transactional write for WriteValues.Sized: its
+// UpdateExpression, when update is not nil, then its ConditionExpression, when condition is not
+// nil. An expression a request does not set is left out.
+func LabeledWriteExpressions(update, condition *string) []interpreter.LabeledExpression {
+	var exprs []interpreter.LabeledExpression
+
+	if update != nil {
+		exprs = append(exprs, interpreter.LabeledExpression{Label: "UpdateExpression", Expression: *update})
+	}
+
+	if condition != nil {
+		exprs = append(exprs, interpreter.LabeledExpression{Label: "ConditionExpression", Expression: *condition})
+	}
+
+	return exprs
 }
 
 // ValidateTransactWriteCount rejects a TransactWriteItems request whose item list is null (null
@@ -3088,32 +3127,111 @@ func ValidateWriteValues(ops []WriteValues) error {
 			return validationError(msgTransactWriteTwoOps, "index", strconv.Itoa(i))
 		}
 
-		if err := validateExpressionValues(op.Expression, op.Expressions...); err != nil {
+		// DynamoDB Local checks the placeholder keys of an item right after its operation count and
+		// before its numbers and sizes (#140).
+		if err := validateWriteItemKeys(op); err != nil {
 			return err
 		}
 
-		// The entries of ExpressionAttributeNames of an operation come after its expression values
-		// and before its item or key (#344).
-		if err := ValidateExpressionNames(op.Names); err != nil {
+		if err := validateWriteItemValues(op); err != nil {
 			return err
 		}
+	}
 
-		if err := validateItemValues(op.Item); err != nil {
+	return nil
+}
+
+// validateWriteItemKeys rejects the lowest bad key of the names of an item, then of its values.
+// An item with no expression is skipped: Local rejects its names and values for that, after the
+// numbers and sizes of every item, and the front ends do the same.
+func validateWriteItemKeys(op WriteValues) error {
+	if !op.hasExpression() {
+		return nil
+	}
+
+	if name, ok := lowestBadKey(op.Names, true); ok {
+		return placeholderKeyError(true, name)
+	}
+
+	if name, ok := lowestBadKey(op.Expression, false); ok {
+		return placeholderKeyError(false, name)
+	}
+
+	return nil
+}
+
+// hasExpression reports whether the item has an expression. Only "" is none: DynamoDB reads a text
+// of whitespace as an expression, whose size is checked and whose syntax is wrong (#140).
+func (op WriteValues) hasExpression() bool {
+	for _, e := range op.Sized {
+		if e.Expression != "" {
+			return true
+		}
+	}
+
+	for _, e := range op.Expressions {
+		if e != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// validateWriteItemExpressionValues checks the expression attributes and the expressions of an
+// item that has an expression: the numbers of its values, its name entries and the 2 MiB, then the
+// size of each expression.
+func validateWriteItemExpressionValues(op WriteValues) error {
+	if err := validateExpressionValues(op.Expression, op.Expressions...); err != nil {
+		return err
+	}
+
+	// The entries of ExpressionAttributeNames of an operation come after its expression values
+	// and before its item or key (#344).
+	if err := ValidateExpressionNames(op.Names); err != nil {
+		return err
+	}
+
+	if err := validateExpressionAttributesSize(op.Names, op.Expression); err != nil {
+		return err
+	}
+
+	// Then the size of each expression, ahead of the numbers and the size of the item.
+	for _, e := range op.Sized {
+		if err := interpreter.CheckExpressionSize(e.Label, e.Expression); err != nil {
+			return validationException(err)
+		}
+	}
+
+	return nil
+}
+
+// validateWriteItemValues is the part of ValidateWriteValues that follows the operation count: the
+// expression values, the name entries and the 2 MiB, the size of each expression, then the item.
+func validateWriteItemValues(op WriteValues) error {
+	// An item with no expression has its expression attributes skipped: Local rejects them for
+	// that, later and ahead of their numbers and sizes, and still checks its item or key here.
+	if op.hasExpression() {
+		if err := validateWriteItemExpressionValues(op); err != nil {
 			return err
 		}
+	}
 
-		// An item over 400 KB is an error of the whole request, not a cancellation (#320).
-		if op.Put {
-			if err := validateItemSize(op.Item); err != nil {
-				return err
-			}
+	if err := validateItemValues(op.Item); err != nil {
+		return err
+	}
+
+	// An item over 400 KB is an error of the whole request, not a cancellation (#320).
+	if op.Put {
+		if err := validateItemSize(op.Item); err != nil {
+			return err
 		}
+	}
 
-		// An Update whose SET and ADD operands are over 400 KB fails the whole request (#343).
-		if op.Update {
-			if err := validateUpdateOperandsSize(op.UpdateExpression, op.Names, op.Expression); err != nil {
-				return err
-			}
+	// An Update whose SET and ADD operands are over 400 KB fails the whole request (#343).
+	if op.Update {
+		if err := validateUpdateOperandsSize(op.UpdateExpression, op.Names, op.Expression); err != nil {
+			return err
 		}
 	}
 
@@ -3444,6 +3562,11 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
+	// The 2 MiB of the names and the values come after the entries of the names (#140).
+	if err := validateExpressionAttributesSize(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
+		return nil, err
+	}
+
 	if err := t.validateConditionExpression(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
 		return nil, err
 	}
@@ -3757,6 +3880,10 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 	aliases := deleteAliases(input.ExpressionAttributeNames)
 
 	if err := ValidateExpressionNames(aliases); err != nil {
+		return nil, err
+	}
+
+	if err := validateExpressionAttributesSize(aliases, input.ExpressionAttributeValues); err != nil {
 		return nil, err
 	}
 

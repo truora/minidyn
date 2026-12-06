@@ -16,7 +16,8 @@ import "strings"
 //
 // A call is judged before its operands, and the operands in the order of the text, so the first
 // problem of the text is the one reported. It only reads the tree: the syntax is CheckSyntax's,
-// the placeholders are checked after, and the operand counts after those.
+// and the operands (placeholders, operand counts, document paths and types) are checked after, by
+// CheckConditionOperands and CheckUpdateOperands.
 func StaticError(kind SyntaxKind, exprs ...Expression) string {
 	w := staticWalker{update: kind == UpdateSyntax}
 

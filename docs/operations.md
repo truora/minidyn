@@ -47,7 +47,7 @@ Minidyn aims to accurately mock DynamoDB behavior for local testing. However, it
 
 # Not Supported Operations
 
-Minidyn does not implement every operation of the DynamoDB API. A call to one of these operations is answered with HTTP 400 and a plain-text `unsupported operation` body, not a DynamoDB-shaped `UnknownOperationException`, so SDKs surface it as a response decoding or unknown error. The `aws-v2` client has no method for them.
+Minidyn does not implement every operation of the DynamoDB API. A call to one of these operations is answered as DynamoDB answers an unknown operation: HTTP 400 and an `UnknownOperationException` (`An unknown operation was requested.`), which SDKs surface as an API error with that code. The same answer goes to a request with an unknown or missing `X-Amz-Target`. The `aws-v2` client has no method for them.
 
 The list is generated from the `operation` lines of [`tools/parity-surface/allowlist.txt`](../tools/parity-surface/allowlist.txt), which is the source of truth: `go run ./tools/parity-surface -check` fails when this list drifts from it, and `go run ./tools/parity-surface -write-docs` rebuilds it. The allowlist also records the request and response fields that minidyn ignores (for example `ReturnItemCollectionMetrics`).
 

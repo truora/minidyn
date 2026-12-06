@@ -272,20 +272,18 @@ func isOrderingOperator(operator string) bool {
 }
 
 // staticInfixError returns the error for an ordering comparison DynamoDB rejects before
-// reading any item: a value that is not N, S or B, or two values of different types. A
-// stored value of another type is not an error, the comparison is just false.
+// reading any item: a value that is not N, S or B. Two values of different types are not an
+// error (they are never ordered: false), nor is a stored value of another type (#389).
 func staticInfixError(node *InfixExpression, left, right Object) Object {
 	if !isOrderingOperator(node.Operator) {
 		return nil
 	}
 
 	leftIsValue, rightIsValue := isValueOperand(node.Left), isValueOperand(node.Right)
-	bothDefined := !isUndefined(left) && !isUndefined(right)
 
 	// A value that cannot be ordered is rejected even when the other side is a missing path.
 	invalid := (leftIsValue && !isUndefined(left) && !comparableTypes[left.Type()]) ||
-		(rightIsValue && !isUndefined(right) && !comparableTypes[right.Type()]) ||
-		(bothDefined && leftIsValue && rightIsValue && left.Type() != right.Type())
+		(rightIsValue && !isUndefined(right) && !comparableTypes[right.Type()])
 	if !invalid {
 		return nil
 	}
@@ -504,6 +502,9 @@ func evalBooleanOperator(operator string, leftVal, rightVal bool, left, right Ob
 		return nativeBoolToBooleanObject(left == right)
 	case "<>":
 		return nativeBoolToBooleanObject(left != right)
+	case "<", "<=", ">", ">=":
+		// Two stored booleans are never ordered: false, not an error (#389).
+		return FALSE
 	default:
 		return newError("unknown operator: %s %s %s", left.Type(), operator, right.Type())
 	}

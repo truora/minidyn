@@ -122,6 +122,16 @@ engine's behavior separately:
   and fails as such. Malformed ARNs get Local's answers everywhere else, and a
   `TransactGetItems` does not check the format of a name, an ARN included
   (`TestE2E_TableARNMalformed`).
+- **#348 with #345, a table ARN under a `ClientRequestToken`**
+  (`TestE2E_TransactWriteClientRequestTokenNameThenTableARN` is a parity case:
+  the name and then the ARN of one table under one token answer
+  `IdempotentParameterMismatchException` on both engines, so the token is bound
+  to the reference as written). `TestE2E_TransactWriteClientRequestTokenTableARNDivergence`
+  asserts each engine for the ARN first: Local answers the missing table to the
+  call by ARN and keeps no token, so the name after it applies (`OK`) and the
+  ARN twice is a missing table twice; minidyn takes the ARN and remembers the
+  token, so the name after it is the mismatch and the ARN twice replays, with
+  the capacity under the plain table name.
 - **#348, one table named by its name and by its ARN in a batch**
   (`TestE2E_TableARNAndNameOfOneTableInABatch`). Both engines take the ARN as a
   key of `RequestItems`. When a batch names one table twice, DynamoDB Local
@@ -146,6 +156,20 @@ engine's behavior separately:
   571 words of the list are rejected by both. minidyn follows the documentation:
   `Attribute name is a reserved keyword; reserved keyword: convert`, at any step
   of a path.
+- **#140, an expression with names and values over 1 MiB**
+  (`TestE2E_ExpressionSubstitutionVariablesOver1MiB`). DynamoDB Local rejects an
+  expression whose text, `ExpressionAttributeNames` and `ExpressionAttributeValues`
+  add up to over 1 MiB (1048576 bytes) with `Invalid FilterExpression: Expression
+  size has exceeded the maximum allowed size;` (the label of the expression, no
+  size). The [Constraints page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html#limits-expression-parameters)
+  limits an expression string to 4 KB and "all substitution variables in an
+  expression" to 2 MB, and says nothing of 1 MiB. minidyn follows the
+  documentation: it rejects `ExpressionAttributeNames` or
+  `ExpressionAttributeValues` over 2 MiB (Local's text, `ExpressionAttributeValues
+  exceeds max size`, at the same place and the same limit) and accepts a request
+  below it. A request whose two maps are each below 2 MiB but together over it is
+  accepted too: Local rejects it only through the 1 MiB rule. The test asserts the
+  success on minidyn and the error on Local.
 - **#153, `LastEvaluatedKey` at the end of the sort key range**
   (`TestE2E_FuzzFindings/QueryLimitEndsAtRangeEnd`). When a `Query` page fills
   at `Limit`, DynamoDB Local leaves out `LastEvaluatedKey` if the last item
@@ -532,6 +556,17 @@ engine's behavior separately:
   fixed order with a body-rewriting transport: with the hash key first both
   engines agree, with the sort key first Local reports the sort key's problem
   and minidyn still the hash key's. It asserts each engine's answer.
+- **Order of an empty attribute name and a bad number in one key**
+  (`TestE2E_AttributeName_EmptyAndBadNumberKeyWireOrder`, #341). The same wire
+  order decides a `BatchGetItem` key that has both an empty attribute name and
+  a bad number: Local answers "Empty attribute name" when the name comes first
+  on the wire and "A value provided cannot be converted into a number" when the
+  number does. The plain case flaked for that reason. minidyn checks the names
+  of the whole key before its values, so it always answers "Empty attribute
+  name". The test sends the key in four fixed orders and asserts each engine's
+  answer; the cases of the key's problems alone, and in different keys of one
+  batch (where the order of the list decides), stay plain parity cases in
+  `TestE2E_AttributeName_EmptyInBatchGetKeys`.
 - **Order of several nested key paths on indexes of one kind**
   (`TestE2E_ValidationOrder_NestedKeyIndexOrderDivergence`). A map lookup or
   list index on a key attribute of the table or of any index is rejected naming
@@ -547,6 +582,17 @@ engine's behavior separately:
   several of them reports first; either way it is rejected with the same text.
   The test asserts each engine's order for tables that have several indexes of
   one kind. Verifying the behavior against real DynamoDB is tracked in #224.
+- **Size of a number set in `ExpressionAttributeValues`**
+  (`TestE2E_ExpressionValuesNumberSetSize`). The values of a request are at most
+  2 MiB. minidyn counts a number (`N`, and each member of an `NS`) by the length
+  of its text, as it counts a string. DynamoDB Local counts it by a shorter
+  encoded size: a set of 38-digit numbers with about 3 MB of text passes its
+  2 MiB check and one with 4 MB fails. minidyn rejects a set whose text is over
+  2 MiB with `ExpressionAttributeValues exceeds max size`; Local accepts a set
+  of 2.2 MB of text past that check and answers the 1 MiB expression size error
+  (`Invalid ConditionExpression: Expression size has exceeded the maximum
+  allowed size;`) in the test. Counting `N` by DynamoDB's documented number size
+  is a follow-up. The test asserts each engine's answer.
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

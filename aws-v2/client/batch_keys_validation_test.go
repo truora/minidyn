@@ -281,7 +281,7 @@ func TestBatchGetItemReportsTheProblemOfATable(t *testing.T) {
 			"unused expression attribute name",
 			map[string]dynamodbtypes.KeysAndAttributes{"pokemons": {
 				Keys: keys, ProjectionExpression: aws.String("id"),
-				ExpressionAttributeNames: map[string]string{"#invalid-name": "id"},
+				ExpressionAttributeNames: map[string]string{"#unused": "id"},
 			}},
 			"unused in expressions",
 		},

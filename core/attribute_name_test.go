@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
 
@@ -320,9 +321,9 @@ func TestValidatePrimaryKeyMapAttributeNames(t *testing.T) {
 	}
 }
 
-// A literal attribute name in an update expression is stored as it is written, so the result is
-// checked for the 65535 byte limit as a put is (#344). Local rejects a name that long in an
-// expression by the size limit of the expression (#140), so there is no parity case.
+// A literal attribute name over 4096 bytes in an update expression is stopped by the size limit of
+// the expression (#140), as in Local, before the 65535 byte limit of a stored name (#344) can apply;
+// TestValidateUpdatedNameLengths covers that check directly.
 func TestUpdateLiteralAttributeNameLength(t *testing.T) {
 	values := map[string]*types.Item{":v": {S: new("x")}}
 	key := map[string]*types.Item{"id": {S: new("a")}, "name": {S: new("n")}}
@@ -332,14 +333,14 @@ func TestUpdateLiteralAttributeNameLength(t *testing.T) {
 		expr string
 		want string
 	}{
-		{"at the limit", "SET " + strings.Repeat("a", 65535) + " = :v", ""},
-		{"over the limit", "SET " + strings.Repeat("a", 65536) + " = :v", nameTooLargeMsg},
+		{"at the limit", "SET " + strings.Repeat("a", 65535) + " = :v", expressionSizeMsg},
+		{"over the limit", "SET " + strings.Repeat("a", 65536) + " = :v", expressionSizeMsg},
 		{"nested name from an alias", "SET m.#x = :v", ""},
-		{"in a map path", "SET m." + strings.Repeat("a", 65536) + " = :v", nameTooLargeMsg},
-		{"in a list element path", "SET lst[0]." + strings.Repeat("a", 65536) + " = :v", nameTooLargeMsg},
-		{"added", "ADD " + strings.Repeat("a", 65536) + " :n", nameTooLargeMsg},
-		{"removed, absent", "REMOVE " + strings.Repeat("a", 65536), ""},
-		{"deleted from a set", "DELETE " + strings.Repeat("a", 65536) + " :s", ""},
+		{"in a map path", "SET m." + strings.Repeat("a", 65536) + " = :v", expressionSizeMsg},
+		{"in a list element path", "SET lst[0]." + strings.Repeat("a", 65536) + " = :v", expressionSizeMsg},
+		{"added", "ADD " + strings.Repeat("a", 65536) + " :n", expressionSizeMsg},
+		{"removed, absent", "REMOVE " + strings.Repeat("a", 65536), expressionSizeMsg},
+		{"deleted from a set", "DELETE " + strings.Repeat("a", 65536) + " :s", expressionSizeMsg},
 	}
 
 	for _, tt := range tests {
@@ -369,4 +370,25 @@ func TestUpdateLiteralAttributeNameLength(t *testing.T) {
 			require.Equal(t, before, table.Data[mustKey(t, table)], "the stored item is left as it was")
 		})
 	}
+}
+
+const expressionSizeMsg = "Invalid UpdateExpression: Expression size has exceeded the maximum allowed size"
+
+// validateUpdatedNameLengths is a guard no request reaches through a literal name now (#140 stops
+// it first), so it is called with the stored targets of an expression directly: the SET and ADD
+// targets are checked, a REMOVE or DELETE target is not.
+func TestValidateUpdatedNameLengths(t *testing.T) {
+	paths := func(expr string) error {
+		return validateUpdatedNameLengths(interpreter.UpdateStoredTargetPaths(expr, nil))
+	}
+	long := func(n int) string { return strings.Repeat("a", n) }
+
+	require.NoError(t, paths("SET "+long(65535)+" = :v"))
+	require.NoError(t, paths("SET m."+long(65535)+" = :v"))
+	requireValidationException(t, paths("SET "+long(65536)+" = :v"), nameTooLargeMsg)
+	requireValidationException(t, paths("SET m."+long(65536)+" = :v"), nameTooLargeMsg)
+	requireValidationException(t, paths("SET lst[0]."+long(65536)+" = :v"), nameTooLargeMsg)
+	requireValidationException(t, paths("ADD "+long(65536)+" :n"), nameTooLargeMsg)
+	require.NoError(t, paths("REMOVE "+long(65536)))
+	require.NoError(t, paths("DELETE "+long(65536)+" :s"))
 }

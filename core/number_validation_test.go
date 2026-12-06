@@ -35,6 +35,11 @@ var invalidNumbers = []struct{ in, msg string }{
 	{"1e2147483648", msgInvalidNumber},
 	{"1e126", msgOverflow},
 	{"1e2147483647", msgOverflow},
+	{"10e2147483647", msgUnderflow},
+	{"100e2147483646", msgUnderflow},
+	{"100e2147483645", msgOverflow},
+	{"-10e2147483647", msgUnderflow},
+	{"100e2147483647", msgInvalidNumber},
 	{"1e-131", msgUnderflow},
 	{"1e-2147483647", msgUnderflow},
 	{digits39, msgPrecision},
@@ -519,13 +524,13 @@ func TestValidateWriteValues(t *testing.T) {
 
 	err := ValidateWriteValues([]WriteValues{
 		{Operations: 1, Item: numKey("1")},
-		{Operations: 1, Expression: map[string]*types.Item{":v": nItem("abc")}, Item: numItem(nItem("1e126"))},
+		{Operations: 1, Expressions: []string{"a = :v"}, Expression: map[string]*types.Item{":v": nItem("abc")}, Item: numItem(nItem("1e126"))},
 	})
 	requireNumberError(t, err, msgEAV+msgInvalidNumber)
 
 	err = ValidateWriteValues([]WriteValues{
 		{Operations: 1, Item: numItem(nItem("1e126")), Expression: map[string]*types.Item{":v": nItem("1")}},
-		{Operations: 1, Expression: map[string]*types.Item{":v": nItem("abc")}},
+		{Operations: 1, Expressions: []string{"a = :v"}, Expression: map[string]*types.Item{":v": nItem("abc")}},
 	})
 	requireNumberError(t, err, msgOverflow)
 

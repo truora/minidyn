@@ -798,6 +798,12 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 			return nil, mapKnownError(err)
 		}
 
+		// DynamoDB Local checks the placeholder keys before the numbers, the sizes and the update
+		// expression (#140).
+		if err := validateExpressionKeys(input.ExpressionAttributeNames, keysFromAttributeValueMap(input.ExpressionAttributeValues), aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression)); err != nil {
+			return nil, err
+		}
+
 		if err := table.ValidateUpdateLimits(updateInput); err != nil {
 			return nil, mapKnownError(err)
 		}
@@ -1555,6 +1561,9 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// The ClientRequestToken is bound to the references as written, as in DynamoDB Local: the
+	// name and the ARN of one table are other parameters (#345). Everything else goes by the name.
+	written := input
 	input = withTransactWriteTableARNs(input)
 
 	// The order is the batches' (D13): the item count, the ClientRequestToken length
@@ -1586,7 +1595,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		return nil, mapKnownError(err)
 	}
 
-	fingerprint, replay, tokenErr := c.checkClientRequestToken(input, mode)
+	fingerprint, replay, tokenErr := c.checkClientRequestToken(written, input, mode)
 	if tokenErr != nil || replay != nil {
 		return replay, tokenErr
 	}
@@ -1662,13 +1671,15 @@ func (c *Client) transactWriteConsumed(mode capacity.Mode, targets []capacity.Wr
 // used by an earlier call that applied its writes replays that call (the output returned) or, with
 // other parameters, is rejected, before any item is looked at, as in DynamoDB Local. It also
 // returns the fingerprint the call must remember once it succeeds. A call that fails is not
-// remembered, so the retry of an emulated failure applies.
-func (c *Client) checkClientRequestToken(input *TransactWriteItemsInput, mode capacity.Mode) (core.Fingerprint, *TransactWriteItemsOutput, error) {
+// remembered, so the retry of an emulated failure applies. The token is bound to written, the
+// request with the table references it names; input is the same with the tables named by their
+// names, which the capacity of a replay is reported by.
+func (c *Client) checkClientRequestToken(written, input *TransactWriteItemsInput, mode capacity.Mode) (core.Fingerprint, *TransactWriteItemsOutput, error) {
 	if input.ClientRequestToken == nil {
 		return core.Fingerprint{}, nil, nil
 	}
 
-	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(input.TransactItems))
+	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(written.TransactItems))
 
 	replay, err := c.tokens.Check(input.ClientRequestToken, fingerprint)
 	if err != nil {
@@ -1779,17 +1790,19 @@ func transactWriteValues(items []TransactWriteItem) []core.WriteValues {
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Put.Item)
-			op.Put, op.Names = true, item.Put.ExpressionAttributeNames
+			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Put.ConditionExpression)
+			op.Put = true
 		case item.Update != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Update.Key)
+			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressions(item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
-			op.Update, op.UpdateExpression, op.Names = true, aws.ToString(item.Update.UpdateExpression), item.Update.ExpressionAttributeNames
+			op.Update, op.UpdateExpression = true, aws.ToString(item.Update.UpdateExpression)
 		case item.Delete != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Delete.Key)
-			op.Names = item.Delete.ExpressionAttributeNames
+			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Delete.ConditionExpression)
 		case item.ConditionCheck != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.ConditionCheck.Key)
-			op.Names = item.ConditionCheck.ExpressionAttributeNames
+			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.ConditionCheck.ConditionExpression)
 		}
 
 		ops = append(ops, op)
@@ -1904,8 +1917,15 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (entryErr
 			return nil, mapKnownError(err)
 		}
 
-		// The entries of ExpressionAttributeNames come before the key (#344).
-		if err = core.ValidateExpressionNames(get.ExpressionAttributeNames); err != nil {
+		// Each item is checked like a GetItem, ahead of its key: the placeholder keys, the entries
+		// of ExpressionAttributeNames (#344), their 2 MiB and the size of the projection (#140).
+		projection := aws.ToString(get.ProjectionExpression)
+
+		if err = validateExpressionKeys(get.ExpressionAttributeNames, nil, projection); err != nil {
+			return nil, mapKnownError(err)
+		}
+
+		if err = core.ValidateReadExpressions(projection, get.ExpressionAttributeNames); err != nil {
 			return nil, mapKnownError(err)
 		}
 
@@ -2116,7 +2136,7 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 		stored,
 	)
 	if mErr != nil {
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: mErr.Error()}
+		return mapConditionCheckError(mErr)
 	}
 
 	if !matched {
@@ -2128,6 +2148,17 @@ func (c *Client) runTransactConditionCheck(i, n int, check *ConditionCheck) erro
 	}
 
 	return nil
+}
+
+// mapConditionCheckError is the error of evaluating a ConditionCheck's condition. One that has a
+// type already (a validation error of core) is mapped as the rest of the front end maps them, so its
+// text has the code once; an interpreter error has none and is a ValidationException.
+func mapConditionCheckError(err error) error {
+	if _, ok := errors.AsType[types.Error](err); ok {
+		return mapKnownError(err)
+	}
+
+	return &smithy.GenericAPIError{Code: "ValidationException", Message: err.Error()}
 }
 
 func newServerTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr error) error {

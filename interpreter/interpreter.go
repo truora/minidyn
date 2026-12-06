@@ -282,27 +282,26 @@ func ExpressionValuePlaceholders(exprs ...string) []string {
 // each in full before the next, as DynamoDB Local does for the UpdateExpression and the
 // ConditionExpression of an update (#296): the syntax (a list index that is not a literal, a
 // generic syntax error of an update), the static errors (a literal index above the range, a
-// function that is not one or is used where it is not allowed, a reserved word: #338), an
-// undeclared #name, an undefined :value, then a function called with the wrong number of
-// operands. Across expressions it is not the order of ValidateExpressionPlaceholders,
+// function that is not one or is used where it is not allowed, a reserved word: #338), then the
+// operands (#368): in a condition one walk from left to right (an undeclared #name, an undefined
+// :value, a function called with the wrong number of operands, one that needs a document path,
+// an operand of a type it does not take), in an update the #names, then the actions from the last
+// to the first. Across expressions it is not the order of ValidateExpressionPlaceholders,
 // which reports every name before any value (#190, a Query).
 func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*types.Item, exprs ...LabeledExpression) error {
 	for _, e := range exprs {
+		// The text of a native updater is a Go function, not DynamoDB syntax.
+		if !e.SkipSyntax {
+			if err := CheckExpressionSize(e.Label, e.Expression); err != nil {
+				return err
+			}
+		}
+
 		if err := validateExpressionSyntax(e); err != nil {
 			return err
 		}
 
-		names, valueNames := exprPlaceholders(e.Expression)
-
-		if err := validateDeclaredNames(e.Label, names, aliases); err != nil {
-			return err
-		}
-
-		if err := validateDeclaredValues(e.Label, valueNames, values); err != nil {
-			return err
-		}
-
-		if err := validateOperandCounts(e); err != nil {
+		if err := validateOperands(e, aliases, values); err != nil {
 			return err
 		}
 	}
@@ -313,14 +312,18 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 // ValidateSearchExpression checks a FilterExpression or KeyConditionExpression of a Query or Scan
 // in full, before any item is read, in the order DynamoDB Local does (#242): the syntax (a list
 // index that is not a literal comes with it), the static errors (a literal list index above the
-// range, a function that is not one or is used where it is not allowed, a reserved word: #338), a
-// function called with the wrong number of operands, and then the first placeholder the request does not
-// declare, an undeclared #name or an undefined :value, whichever comes first in the text. Local
-// checks the expressions of a search one at a time, each in full, so a caller passes them in
-// request order.
+// range, a function that is not one or is used where it is not allowed, a reserved word: #338), and
+// then the operands in one walk (#368): the first placeholder the request does not declare (an
+// undeclared #name or an undefined :value), operand count, document path or operand type, whichever
+// comes first in the text. Local checks the expressions of a search one at a time, each in full, so
+// a caller passes them in request order.
 func ValidateSearchExpression(label, expression string, aliases map[string]string, values map[string]*types.Item) error {
 	if expression == "" {
 		return nil
+	}
+
+	if err := CheckExpressionSize(label, expression); err != nil {
+		return err
 	}
 
 	parsed := parseCondition(expression)
@@ -338,11 +341,9 @@ func ValidateSearchExpression(label, expression string, aliases map[string]strin
 		return &expressionMessageError{expressionType: label, message: parsed.staticErr}
 	}
 
-	if parsed.operandErr != nil {
-		return &operandCountError{expressionType: label, cause: parsed.operandErr}
-	}
-
-	return ValidateSearchPlaceholders(label, expression, aliases, values)
+	return wrapOperandError(language.CheckConditionOperands(parsed.conditional.Expression, language.OperandChecker{
+		Names: aliases, CheckNames: true, Values: values,
+	}), label)
 }
 
 // ValidateSearchPlaceholders is the last part of ValidateSearchExpression: the first placeholder
@@ -366,27 +367,73 @@ func ValidateSearchPlaceholders(label, expression string, aliases map[string]str
 	return nil
 }
 
-// validateOperandCounts reports a built-in function of an update or condition expression called
-// with the wrong number of operands. DynamoDB Local looks for it after the undeclared names and
-// undefined values of that expression, and before the next expression and before the key paths
-// the write checks (#322).
-func validateOperandCounts(e LabeledExpression) error {
-	if e.SkipSyntax || strings.TrimSpace(e.Expression) == "" {
+// validateOperands is the part of ValidateExpressionsInOrder that comes after the syntax and the
+// static walk: the placeholders the request does not declare, the operand counts, the document
+// paths and the operand types (language.CheckConditionOperands, language.CheckUpdateOperands),
+// which Local reads in one walk. A condition goes from left to right; an update reads every #name
+// first, then its actions from the last to the first (#368). An expression that is a native
+// matcher's text, or does not parse, has only its placeholders checked, the names, then the values.
+func validateOperands(e LabeledExpression, aliases map[string]string, values map[string]*types.Item) error {
+	// An absent expression: nothing to walk, and no lock of the parse caches on every
+	// unconditional write. A blank one is not absent, its syntax error was found before.
+	if e.Expression == "" {
 		return nil
 	}
 
-	switch e.Label {
-	case "UpdateExpression":
-		if pu := parseUpdate(e.Expression); pu.operandErr != nil {
-			return &operandCountError{expressionType: e.Label, cause: pu.operandErr}
-		}
-	case "ConditionExpression":
-		if pc := parseCondition(e.Expression); pc.operandErr != nil {
-			return &operandCountError{expressionType: e.Label, cause: pc.operandErr}
+	if !e.SkipSyntax {
+		if e.Label == "UpdateExpression" {
+			if pu := parseUpdate(e.Expression); len(pu.errs) == 0 && pu.stmt != nil {
+				names, _ := exprPlaceholders(e.Expression)
+				if err := validateDeclaredNames(e.Label, names, aliases); err != nil {
+					return err
+				}
+
+				return wrapOperandError(language.CheckUpdateOperands(pu.stmt, language.OperandChecker{Names: aliases, Values: values}), e.Label)
+			}
+		} else if pc := parseCondition(e.Expression); len(pc.errs) == 0 && pc.conditional != nil && pc.conditional.Expression != nil {
+			return wrapOperandError(language.CheckConditionOperands(pc.conditional.Expression, language.OperandChecker{
+				Names: aliases, CheckNames: true, Values: values,
+			}), e.Label)
 		}
 	}
 
-	return nil
+	names, valueNames := exprPlaceholders(e.Expression)
+
+	if err := validateDeclaredNames(e.Label, names, aliases); err != nil {
+		return err
+	}
+
+	return validateDeclaredValues(e.Label, valueNames, values)
+}
+
+// wrapOperandError words an error of the operand walk as the error of an expression with the given
+// label: an operand count, a document path or an operand type are DynamoDB's text with the label of
+// the expression, and so is an undeclared placeholder.
+func wrapOperandError(err error, label string) error {
+	if err == nil {
+		return nil
+	}
+
+	var count *language.OperandCountError
+	if errors.As(err, &count) {
+		return &operandCountError{expressionType: label, cause: count}
+	}
+
+	var msg *language.OperandMessageError
+	if errors.As(err, &msg) {
+		return &expressionMessageError{expressionType: label, message: msg.Message}
+	}
+
+	var undeclared *language.UndeclaredPlaceholderError
+	if errors.As(err, &undeclared) {
+		if undeclared.Name[0] == '#' {
+			return &undeclaredAttributeNameError{expressionType: label, name: undeclared.Name}
+		}
+
+		return &undeclaredAttributeValueError{expressionType: label, value: undeclared.Name}
+	}
+
+	return err
 }
 
 // validateExpressionSyntax is the part of ValidateExpressionsInOrder that needs no placeholders.

@@ -392,3 +392,27 @@ func TestPlaceholderKeysWithoutExpression(t *testing.T) {
 	requireLimitError(t, ops["Put"](api, limParts{values: map[string]ddbtypes.AttributeValue{"": limStr("x")}}),
 		"ExpressionAttributeValues can only be specified when using expressions")
 }
+
+// A number counts by DynamoDB's encoded size, about a byte per two digits, not by its text: a set
+// of 58000 numbers of 38 digits, 2.2 MB of text and 1.16 MB encoded, passes the 2 MiB check and
+// one of 105000, 2.1 MB encoded, does not (#394).
+func TestNumberSetCountsByEncodedSize(t *testing.T) {
+	api := newLimitsClient(t)
+	ops := limOps()
+
+	set := func(n int) map[string]ddbtypes.AttributeValue {
+		numbers := make([]string, n)
+		for i := range numbers {
+			numbers[i] = fmt.Sprintf("1%037d", i)
+		}
+
+		return map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberNS{Value: numbers}}
+	}
+
+	requireLimitError(t, ops["Scan"](api, limParts{cond: aws.String("a = :v"), values: set(105000)}), limValuesBig)
+
+	err := ops["Scan"](api, limParts{cond: aws.String("a = :v"), values: set(58000)})
+	if err != nil {
+		require.NotContains(t, err.Error(), limValuesBig)
+	}
+}

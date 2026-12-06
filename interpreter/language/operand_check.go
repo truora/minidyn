@@ -49,12 +49,23 @@ type OperandChecker struct {
 //   - an operand of a type the function or operator does not take, when it is known: the value of
 //     a placeholder, or the number size returns.
 //
+// After the walk it counts the operators: more than MaxOperators (300) is an error, and an IN with
+// more than MaxInOperands (100) operands is one as soon as the walk has passed its operands, so an
+// operand problem before it wins and one after it does not. Local reports the operator count as 301
+// however many there are. interpreter.HasOperatorLimitExceeded tells the front ends of an expression
+// over either limit, so that error wins over their pre-check of unused names and values.
+//
 // The static walk (StaticError) comes before it, and the syntax before that.
 func CheckConditionOperands(e Expression, chk OperandChecker) error {
-	return operandWalker{chk: chk}.walk(e)
+	if err := (operandWalker{chk: chk}).walk(e); err != nil {
+		return err
+	}
+
+	return operatorCountError(countOperators(e, 0))
 }
 
-// CheckUpdateOperands is CheckConditionOperands for an update expression. Local checks the
+// CheckUpdateOperands is CheckConditionOperands for an update expression, with its + and - and
+// functions counted action by action, last to first, against the same 300. Local checks the
 // actions of an update from the last to the first, each one from left to right: an undefined
 // value, a call with the wrong number of operands, a document path that is not one, and an operand
 // of a type that ADD, DELETE, +, - or list_append do not take, whichever the action is. The
@@ -64,7 +75,9 @@ func CheckUpdateOperands(stmt *UpdateStatement, chk OperandChecker) error {
 		return nil
 	}
 
-	return operandWalker{chk: chk}.updateActions(stmt.Expression)
+	operators := 0
+
+	return operandWalker{chk: chk}.updateActions(stmt.Expression, &operators)
 }
 
 type operandWalker struct {
@@ -74,16 +87,22 @@ type operandWalker struct {
 // updateActions is the check of the actions of an update from the last to the first, each from
 // left to right, stopping at the first problem. It does not collect the actions: it runs up to four
 // times per UpdateItem and allocates nothing for a valid update.
-func (w operandWalker) updateActions(expr Expression) error {
+func (w operandWalker) updateActions(expr Expression, operators *int) error {
 	switch n := expr.(type) {
 	case *UpdateExpression:
 		for _, sub := range slices.Backward(n.Expressions) {
-			if err := w.updateActions(sub); err != nil {
+			if err := w.updateActions(sub, operators); err != nil {
 				return err
 			}
 		}
 	case *ActionExpression:
-		return w.action(n)
+		if err := w.action(n); err != nil {
+			return err
+		}
+
+		*operators = countOperators(n.Right, *operators)
+
+		return operatorCountError(*operators)
 	}
 
 	return nil
@@ -107,7 +126,11 @@ func (w operandWalker) walk(e Expression) error {
 			return err
 		}
 
-		return w.walkAll(node.Range...)
+		if err := w.walkAll(node.Range...); err != nil {
+			return err
+		}
+
+		return inOperandsError(len(node.Range))
 	case *CallExpression:
 		return w.call(node)
 	}

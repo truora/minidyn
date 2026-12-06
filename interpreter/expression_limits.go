@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/truora/minidyn/interpreter/language"
 	"github.com/truora/minidyn/types"
 )
 
@@ -135,4 +136,45 @@ func PlaceholderKeyDetail(key string) string {
 	}
 
 	return ""
+}
+
+// HasOperatorLimitExceeded reports whether any of the expression texts parses and has more than
+// language.MaxOperators operators, or an IN with more than language.MaxInOperands operands.
+// Front ends use it to let that error win over their pre-check of unused placeholders, as it does
+// in DynamoDB. An update is told from a condition by its first keyword. It parses, through the
+// caches the core uses next, so front ends call it only when they are about to reject a request.
+func HasOperatorLimitExceeded(expressions ...string) bool {
+	for _, e := range expressions {
+		if e == "" {
+			continue
+		}
+
+		if isUpdateText(e) {
+			if pu := parseUpdate(e); len(pu.errs) == 0 && pu.stmt != nil && language.OperatorLimitExceeded(pu.stmt.Expression) {
+				return true
+			}
+
+			continue
+		}
+
+		if pc := parseCondition(e); len(pc.errs) == 0 && pc.conditional != nil && language.OperatorLimitExceeded(pc.conditional.Expression) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isUpdateText reports whether the text starts with an update clause keyword, which no other
+// expression can.
+func isUpdateText(e string) bool {
+	e = strings.TrimLeft(e, " \t\r\n")
+
+	for _, kw := range [...]string{"SET", "REMOVE", "ADD", "DELETE"} {
+		if len(e) > len(kw) && strings.EqualFold(e[:len(kw)], kw) && (e[len(kw)] == ' ' || e[len(kw)] == '\t' || e[len(kw)] == '\n' || e[len(kw)] == '\r') {
+			return true
+		}
+	}
+
+	return false
 }

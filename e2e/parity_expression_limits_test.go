@@ -368,8 +368,7 @@ func TestE2E_BlankExpressionOverLimit(t *testing.T) {
 
 // Binary values and the members of binary and string sets count by their bytes, not by their wire
 // form, and an attribute map over 2 MiB is rejected for them (#140). A list or a map is stopped by
-// the 400 KB of an item first. A number set is not here: Local counts its numbers in a shorter form
-// than their text, which minidyn does not reproduce.
+// the 400 KB of an item first. A number set is in TestE2E_ExpressionValuesNumberSetSize.
 func TestE2E_ExpressionValuesSizeByType(t *testing.T) {
 	half := 1024*1024 + 1
 	values := func(v dynamodbtypes.AttributeValue) map[string]dynamodbtypes.AttributeValue {
@@ -384,49 +383,97 @@ func TestE2E_ExpressionValuesSizeByType(t *testing.T) {
 	})
 }
 
-// minidyn counts a number set in ExpressionAttributeValues by the length of its numbers' text,
-// as the limit above does for the other types. Local counts a number in a shorter, encoded form,
-// so a set of 38-digit numbers with a bit over 2 MiB of text passes its 2 MiB check (a set of about
-// 3 MB of text passes and one of 4 MB fails). An intentional divergence of D1 (#140), tracked for
-// a closer count in a follow-up issue. See "Intentional divergences" in e2e/README.md. Each engine's
-// answer is asserted.
+// A number counts toward the 2 MiB of ExpressionAttributeValues by its encoded size, not by its
+// text (#394): one byte per two digits from the first to the last that is not zero, paired from the
+// decimal point, plus one, and one more if negative. Sets of 38-digit numbers with more than 2 MiB
+// of text pass the check, and the sets at the boundary are sized with a string of padding, so that
+// the values weigh exactly 2 MiB and 2 MiB and a byte.
+//
+// The cases over the limit compare the engines. A request that passes the check cannot be compared:
+// its values weigh over 1 MiB, which DynamoDB Local rejects with the expression size error and
+// minidyn does not (an intentional divergence of #140, see "Intentional divergences" in
+// e2e/README.md), so for those each engine is asserted not to answer the 2 MiB error, and to answer
+// its own next step.
 func TestE2E_ExpressionValuesNumberSetSize(t *testing.T) {
-	const (
-		minidyn = "minidyn"
-		local   = "dynamodb-local"
-	)
+	const limit = 2 * 1024 * 1024
 
-	// 58000 numbers of 38 digits: 2204000 bytes of text, over 2 MiB (2097152).
-	numbers := make([]string, 58000)
-	for i := range numbers {
-		numbers[i] = fmt.Sprintf("1%037d", i)
+	set := func(count int, format string) []string {
+		numbers := make([]string, count)
+		for i := range numbers {
+			numbers[i] = fmt.Sprintf(format, i)
+		}
+
+		return numbers
+	}
+	values := func(numbers []string, pad int) map[string]dynamodbtypes.AttributeValue {
+		v := map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberNS{Value: numbers}}
+		if pad >= 0 {
+			v[":p"] = limStr(strings.Repeat("x", pad))
+		}
+
+		return v
+	}
+	single := func(pad int) map[string]dynamodbtypes.AttributeValue {
+		return map[string]dynamodbtypes.AttributeValue{
+			":v": &dynamodbtypes.AttributeValueMemberN{Value: "-12345678901234567890123456789012345678"},
+			":p": limStr(strings.Repeat("x", pad)),
+		}
 	}
 
-	ops := limOps()
-	parts := limParts{
-		cond:   "a = :v",
-		values: map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberNS{Value: numbers}},
+	const cond = "a = :v AND a <> :p"
+
+	// 1000 numbers of 38 digits ending in 7 (20 bytes), 1000 negative ones of 37 digits (21 bytes), 1000 with
+	// decimals and an exponent, 1.abc5 (1|ab|c5, 4 bytes), and 1000 negative ones (5 bytes): 50000
+	mixed := slices.Concat(set(1000, "1%036d7"), set(1000, "-1%035d7"), set(1000, "1%03d5e-4"), set(1000, "-1%03d5e-4"))
+	atLimit := limit - len(":p") - len(":v") - 50000
+	// -1234...78 has 38 digits: 19 pairs, plus one, plus one for the sign
+	singleAtLimit := limit - len(":p") - len(":v") - 21
+
+	passes := []struct {
+		name   string
+		values map[string]dynamodbtypes.AttributeValue
+		cond   string
+	}{
+		// 58000 numbers of 38 digits: 2.2 MB of text, 1.16 MB encoded
+		{"SetOfTextOverLimit", values(set(58000, "1%036d7"), -1), "a = :v"},
+		{"SetEncodedAtLimit", values(mixed, atLimit), cond},
+		{"SetEncodedUnderLimitByOne", values(mixed, atLimit-1), cond},
+		{"SingleNumberAtLimit", single(singleAtLimit), cond},
 	}
 
-	for engine, endpoint := range map[string]func(*testing.T) string{
-		minidyn: setupMinidynEndpoint,
-		local:   setupDynamoDBLocalEndpoint,
-	} {
-		t.Run(engine, func(t *testing.T) {
-			client := newSDKClient(t, endpoint(t))
-			ctx := context.Background()
+	for _, tc := range passes {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := limOps()
 
-			parityCreatePokemonTable(ctx, t, client)
-			parityCreatePokemon(ctx, t, client, parityPokemon{ID: "p1", Type: "fire", Name: "Charmander"})
+			for engine, endpoint := range map[string]func(*testing.T) string{
+				"minidyn":        setupMinidynEndpoint,
+				"dynamodb-local": setupDynamoDBLocalEndpoint,
+			} {
+				t.Run(engine, func(t *testing.T) {
+					client := newSDKClient(t, endpoint(t))
+					ctx := context.Background()
 
-			err := ops["Put"](ctx, client, parts)
+					parityCreatePokemonTable(ctx, t, client)
+					parityCreatePokemon(ctx, t, client, parityPokemon{ID: "p1", Type: "fire", Name: "Charmander"})
 
-			if engine == local {
-				// past the 2 MiB check, it stops at its 1 MiB limit for the expression, names and values
-				require.ErrorContains(t, err, "Invalid ConditionExpression: Expression size has exceeded the maximum allowed size;")
-			} else {
-				require.ErrorContains(t, err, "ExpressionAttributeValues exceeds max size")
+					msg := errString(ops["Put"](ctx, client, limParts{cond: tc.cond, values: tc.values}))
+
+					require.NotContains(t, msg, "ExpressionAttributeValues exceeds max size")
+
+					if engine == "dynamodb-local" {
+						require.Contains(t, msg, "Invalid ConditionExpression: Expression size has exceeded the maximum allowed size;")
+					} else {
+						require.Contains(t, msg, "ConditionalCheckFailedException")
+					}
+				})
 			}
 		})
 	}
+
+	runLimitCases(t, []limCase{
+		// 105000 numbers of 38 digits: 2.1 MB encoded
+		{"SetEncodedOverLimit", "Put", limParts{cond: "a = :v", values: values(set(105000, "1%036d7"), -1)}},
+		{"SetEncodedOverLimitByOne", "Put", limParts{cond: cond, values: values(mixed, atLimit+1)}},
+		{"SingleNumberOverLimit", "Put", limParts{cond: cond, values: single(singleAtLimit + 1)}},
+	})
 }

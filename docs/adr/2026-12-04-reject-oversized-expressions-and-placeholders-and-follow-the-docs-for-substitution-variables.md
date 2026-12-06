@@ -65,6 +65,11 @@ container; the exact requests are in the pull request:
   (`TestE2E_ExpressionValuesNumberSetSize`). The check comes after the entries of
   `ExpressionAttributeNames`, so a name over 65535 bytes reports that first, and after the
   primary key of a PutItem.
+
+  **Update 2026-12-05 (#402):** a number is now counted by DynamoDB's encoded size, so the
+  divergence above is gone. Local counts one byte per pair of digits, paired from the decimal
+  point and trimmed of the zeros at both ends, plus one, and one more if negative; zero is one byte
+  (probed on 86 numbers and at the 2 MiB boundary).
 - **1 MiB.** Local also rejects, after an expression parsed and its placeholders
   were found, a request whose expression text, names and values add up to over 1 MiB
   (1048576 bytes), with the expression-size text of the expression and no size
@@ -133,6 +138,11 @@ The 65536-byte name check of #344/#377 stays, but a literal name over 4096 bytes
 update expression is now stopped by the expression size, as in Local, so
 `validateUpdatedNameLengths` is a guard covered by a direct test.
 
+**Update 2026-12-05 (#402):** the number set divergence in Context no longer exists:
+`core.numberBytes` counts a number as Local does, so a set of 38-digit numbers with 2.2 MB of text
+passes the 2 MiB check and is counted at its encoded 1.16 MB. The cost is one scan of each number's
+text, with no allocation.
+
 ## References
 
 - `interpreter/expression_limits.go` — the limits, `CheckExpressionSize`,
@@ -143,3 +153,5 @@ update expression is now stopped by the expression size, as in Local, so
 - `e2e/parity_expression_limits_test.go` — the parity cases and the divergence
 - `docs/architecture.md` — D3
 - #140, #362
+- #394 (Update 2026-12-05): `core/expression_attributes_size.go` `numberBytes`, and
+  `TestE2E_ExpressionValuesNumberSetSize`, now a parity test

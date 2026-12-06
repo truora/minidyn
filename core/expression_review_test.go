@@ -93,8 +93,8 @@ func TestValidateWriteValues_blankExpressionIsChecked(t *testing.T) {
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: small, Expression: map[string]*types.Item{"": {S: new("x")}}}}), emptyKey)
 }
 
-// attributeBytes counts the content of a value: the text of a string, number or set member, the
-// bytes of a binary, one for a boolean or a null, and a list's elements and a map's names and
+// attributeBytes counts the content of a value: the text of a string or string set member, the
+// encoded size of a number or number set member (numberBytes), the bytes of a binary, one for a boolean or a null, and a list's elements and a map's names and
 // values, with no overhead for the container. It is an int64 so that values sharing memory cannot
 // wrap it on a 32-bit target.
 func TestAttributeBytes(t *testing.T) {
@@ -108,14 +108,15 @@ func TestAttributeBytes(t *testing.T) {
 		{"nil", nil, 0},
 		{"empty", &types.Item{}, 0},
 		{"S", &types.Item{S: new("abc")}, 3},
-		{"N", &types.Item{N: new("-12.5")}, 5},
+		{"N", &types.Item{N: new("-12.5")}, 4},
+		{"N38", &types.Item{N: new("12345678901234567890123456789012345678")}, 20},
 		{"B", &types.Item{B: []byte{1, 2, 3, 4}}, 4},
 		{"BOOL", &types.Item{BOOL: new(false)}, 1},
 		{"NULL", &types.Item{NULL: new(true)}, 1},
 		{"SS", &types.Item{SS: []*string{new("ab"), new("c"), nil}}, 3},
 		{"NS", &types.Item{NS: []*string{new("10"), new("2.5"), nil}}, 5},
 		{"BS", &types.Item{BS: [][]byte{{1, 2}, {3}}}, 3},
-		{"L", &types.Item{L: []*types.Item{{S: new("ab")}, {N: new("7")}, {BOOL: new(true)}, nil}}, 4},
+		{"L", &types.Item{L: []*types.Item{{S: new("ab")}, {N: new("7")}, {BOOL: new(true)}, nil}}, 5},
 		{"M", &types.Item{M: map[string]*types.Item{"ab": {S: new("c")}, "d": {NULL: new(true)}}}, 5},
 		{"nested", &types.Item{L: []*types.Item{{M: map[string]*types.Item{"k": {L: []*types.Item{{S: new("vv")}}}}}}}, 3},
 	}

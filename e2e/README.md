@@ -153,6 +153,16 @@ engine's behavior separately:
   and fails as such. Malformed ARNs get Local's answers everywhere else, and a
   `TransactGetItems` does not check the format of a name, an ARN included
   (`TestE2E_TableARNMalformed`).
+- **#348 with #345, a table ARN under a `ClientRequestToken`**
+  (`TestE2E_TransactWriteClientRequestTokenNameThenTableARN` is a parity case:
+  the name and then the ARN of one table under one token answer
+  `IdempotentParameterMismatchException` on both engines, so the token is bound
+  to the reference as written). `TestE2E_TransactWriteClientRequestTokenTableARNDivergence`
+  asserts each engine for the ARN first: Local answers the missing table to the
+  call by ARN and keeps no token, so the name after it applies (`OK`) and the
+  ARN twice is a missing table twice; minidyn takes the ARN and remembers the
+  token, so the name after it is the mismatch and the ARN twice replays, with
+  the capacity under the plain table name.
 - **#348, one table named by its name and by its ARN in a batch**
   (`TestE2E_TableARNAndNameOfOneTableInABatch`). Both engines take the ARN as a
   key of `RequestItems`. When a batch names one table twice, DynamoDB Local
@@ -558,7 +568,14 @@ engine's behavior separately:
   should not be specified for index: ... when BillingMode is PAY_PER_REQUEST",
   the text minidyn gives on both calls, leaving no table or index behind. A
   provisioned table needs at least 1 on each side of an index's capacity, as
-  Local says, on `CreateTable` and on `UpdateTable`.
+  Local says, on `CreateTable` and on `UpdateTable`. Since Local has no such
+  check, minidyn's error comes after every check Local makes (#388): on
+  `CreateTable` after all the indexes, the unused attribute definitions and the
+  limits of the table, on `UpdateTable` after the new index's checks and the
+  table settings. A request Local rejects gets Local's error from both engines
+  (`TestE2E_CreateTableOnDemandIndexCapacityOrder`,
+  `TestE2E_UpdateTableOnDemandIndexCapacityOrder`), and only one Local accepts
+  gets this one (`TestE2E_OnDemandIndexCapacityRejectedLast`).
 - **Order of the checks of one key's attributes**
   (`TestE2E_EmptySetBatchGetKeyWireOrder`). DynamoDB Local checks the
   attributes of a key in the order they come on the wire, so a `BatchGetItem`

@@ -685,12 +685,18 @@ func TestCreatedIndexThroughput(t *testing.T) {
 			}
 
 			requireValidation(t, err, "ValidationException", tt.want)
-			require.Empty(t, table.Indexes["by-gk"])
 		}
 
 		t.Run("CreateTable"+tt.name, func(t *testing.T) {
 			table := newDescribedTable(t, tt.mode, tt.table)
-			check(t, table, table.AddGlobalIndexes(gsi(tt.pt)))
+			err := table.AddGlobalIndexes(gsi(tt.pt))
+
+			// minidyn rejects a capacity on an on-demand table once the rest of the request passed
+			if err == nil {
+				err = table.ValidateCreate(&types.CreateTableInput{ProvisionedThroughput: tt.table})
+			}
+
+			check(t, table, err)
 		})
 
 		t.Run("UpdateTable"+tt.name, func(t *testing.T) {
@@ -699,6 +705,10 @@ func TestCreatedIndexThroughput(t *testing.T) {
 				[]*types.AttributeDefinition{{AttributeName: new("gk"), AttributeType: new("N")}},
 				[]*types.GlobalSecondaryIndexUpdate{create(tt.pt)})
 			check(t, table, err)
+
+			if tt.want != "" {
+				require.Empty(t, table.Indexes["by-gk"])
+			}
 		})
 	}
 }

@@ -187,6 +187,8 @@ func validateSearchKeyConditionPresent(input QueryInput) error {
 // depends on the key schema or the start key, in Local's order (#242):
 //
 //   - a Query's Limit, then the index; a Scan's index, then ConsistentRead on a GSI;
+//   - the legacy parameters (#156), right after those and ahead of everything below, a Scan's
+//     Limit included;
 //   - names and values with no expression to use them, then, for a Scan, Limit;
 //   - the keys of the names and of the values, then the number values;
 //   - the filter, the projection and a Query's key condition, each in full before the next;
@@ -204,6 +206,14 @@ func (t *Table) validateSearchRequest(input *QueryInput) error {
 	return t.validateQueryRequest(input)
 }
 
+// validateSearchLegacy is ValidateLegacyParameters for a Query or Scan, whose ConditionalOperator is
+// replaced by FilterExpression.
+func validateSearchLegacy(legacy types.LegacyParameters) error {
+	legacy.Search = true
+
+	return ValidateLegacyParameters(legacy)
+}
+
 // validateQueryRequest is validateSearchRequest for a Query.
 func (t *Table) validateQueryRequest(input *QueryInput) error {
 	if err := validateSearchLimit(*input); err != nil {
@@ -211,6 +221,11 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 	}
 
 	if err := t.ValidateSearchIndex(input.Index); err != nil {
+		return err
+	}
+
+	// DynamoDB reports the legacy parameters of a Query right after the index (#156).
+	if err := validateSearchLegacy(input.Legacy); err != nil {
 		return err
 	}
 
@@ -276,6 +291,12 @@ func (t *Table) validateScanRequest(input *QueryInput) error {
 	}
 
 	if err := t.ValidateConsistentRead(input.Index, input.ConsistentRead); err != nil {
+		return err
+	}
+
+	// DynamoDB reports the legacy parameters of a Scan after ConsistentRead on a GSI and before
+	// everything else, Limit included (#156).
+	if err := validateSearchLegacy(input.Legacy); err != nil {
 		return err
 	}
 

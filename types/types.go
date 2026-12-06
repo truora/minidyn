@@ -316,6 +316,23 @@ func (s *ConditionalCheckFailedException) RequestID() string {
 	return s.RespMetadata.RequestID
 }
 
+// LegacyParameters says which of the legacy, non-expression parameters a request carries. minidyn
+// does not support them and rejects the request (core.ValidateLegacyParameters, #156). A front
+// end sets a field when its parameter is present and not empty: DynamoDB reads an empty map or
+// list as none.
+type LegacyParameters struct {
+	Expected            bool
+	ConditionalOperator bool
+	AttributeUpdates    bool
+	KeyConditions       bool
+	QueryFilter         bool
+	ScanFilter          bool
+	AttributesToGet     bool
+	// Search says the request is a Query or a Scan, which have no ConditionExpression: the error
+	// for a ConditionalOperator names FilterExpression there. The core sets it.
+	Search bool
+}
+
 // PutItemInput represents the input of a PutItem operation.
 type PutItemInput struct {
 	_                                   struct{}          `type:"structure"`
@@ -329,6 +346,8 @@ type PutItemInput struct {
 	ReturnValues                        *string           `type:"string" enum:"ReturnValue"`
 	TableName                           *string           `min:"3" type:"string" required:"true"`
 	ReturnValuesOnConditionCheckFailure *string           `type:"string" enum:"ReturnValuesOnConditionCheckFailure"`
+	// Legacy is the legacy parameters of the request, which the table rejects (#156).
+	Legacy LegacyParameters
 }
 
 // UpdateItemInput represents the input of an UpdateItem operation.
@@ -347,6 +366,8 @@ type UpdateItemInput struct {
 	TableName                           *string                            `min:"3" type:"string" required:"true"`
 	UpdateExpression                    string                             `type:"string"`
 	ReturnValuesOnConditionCheckFailure *string                            `type:"string"`
+	// Legacy is the legacy parameters of the request, which the table rejects (#156).
+	Legacy LegacyParameters
 }
 
 // DeleteItemInput represents the input of a DeleteItem operation.
@@ -363,6 +384,8 @@ type DeleteItemInput struct {
 	ReturnValues                        *string                            `type:"string" enum:"ReturnValue"`
 	TableName                           *string                            `min:"3" type:"string" required:"true"`
 	ReturnValuesOnConditionCheckFailure *string                            `type:"string" enum:"ReturnValuesOnConditionCheckFailure"`
+	// Legacy is the legacy parameters of the request, which the table rejects (#156).
+	Legacy LegacyParameters
 }
 
 // ExpectedAttributeValue represents a condition to be compared with an attribute value

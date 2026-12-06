@@ -494,6 +494,26 @@ func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opt
 	return fd.putItemLocked(ctx, input)
 }
 
+// checkLegacyWrite reports the legacy parameters of a PutItem or DeleteItem where DynamoDB Local
+// reports the mixed-parameter error: after the format of the table name, the table lookup and
+// ReturnValues, and ahead of the placeholders (#156). The other checks stay where they were.
+func (fd *Client) checkLegacyWrite(tableName *string, legacy mtypes.LegacyParameters, returnValues string) error {
+	legacyErr := core.ValidateLegacyParameters(legacy)
+	if legacyErr == nil {
+		return nil
+	}
+
+	if _, err := fd.getTable(aws.ToString(tableName)); err != nil {
+		return mapKnownError(err)
+	}
+
+	if err := core.ValidateNoneOrAllOldReturnValues(&returnValues); err != nil {
+		return mapKnownError(err)
+	}
+
+	return mapKnownError(legacyErr)
+}
+
 // putItemLocked is PutItem for callers that hold fd.mu.
 func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
@@ -506,6 +526,10 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 	}
 
 	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
+	}
+
+	if err := fd.checkLegacyWrite(input.TableName, mtypes.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""}, string(input.ReturnValues)); err != nil {
 		return nil, err
 	}
 
@@ -564,6 +588,10 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 		return nil, err
 	}
 
+	if err := fd.checkLegacyWrite(input.TableName, mtypes.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""}, string(input.ReturnValues)); err != nil {
+		return nil, err
+	}
+
 	if err := core.ValidateReturnValuesOnConditionCheckFailure(aws.String(string(input.ReturnValuesOnConditionCheckFailure))); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -606,18 +634,24 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 }
 
 // validateUpdateItemLimits runs the checks of an UpdateItem that DynamoDB makes after the table
-// is known: ReturnValues, the Key, the placeholder keys (#140), then the limits of the values, the
+// is known: ReturnValues, the legacy parameters (#156), the Key, the placeholder keys (#140), then the limits of the values, the
 // names and the SET and ADD operands (#343, #344). It returns the request as the core takes it.
 func validateUpdateItemLimits(table *core.Table, input *dynamodb.UpdateItemInput) (*mtypes.UpdateItemInput, error) {
 	if err := core.ValidateUpdateItemReturnValues(aws.String(string(input.ReturnValues))); err != nil {
 		return nil, mapKnownError(err)
 	}
 
-	if err := table.ValidatePrimaryKeyMap(mapDynamoToTypesMapItem(input.Key)); err != nil {
+	updateInput := mapDynamoToTypesUpdateItemInput(input)
+
+	// The legacy parameters come right after ReturnValues, ahead of the Key and of every
+	// expression check (#156).
+	if err := core.ValidateLegacyParameters(updateInput.Legacy); err != nil {
 		return nil, mapKnownError(err)
 	}
 
-	updateInput := mapDynamoToTypesUpdateItemInput(input)
+	if err := table.ValidatePrimaryKeyMap(updateInput.Key); err != nil {
+		return nil, mapKnownError(err)
+	}
 
 	// DynamoDB Local checks the placeholder keys before the numbers, the sizes and the update
 	// expression (#140).
@@ -663,6 +697,10 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		if updateInput, err = validateUpdateItemLimits(table, input); err != nil {
 			return nil, err
 		}
+	} else if core.ValidateLegacyParameters(updateItemLegacy(input)) != nil {
+		// With a legacy parameter, DynamoDB looks the table up before the placeholders and RVOCCF
+		// (#156), as checkLegacyWrite does for PutItem and DeleteItem.
+		return nil, mapKnownError(tableErr)
 	}
 
 	if err := core.ValidateReturnValuesOnConditionCheckFailure(aws.String(string(input.ReturnValuesOnConditionCheckFailure))); err != nil {
@@ -711,6 +749,15 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 	return output, nil
 }
 
+// updateItemLegacy is the legacy parameters of an UpdateItem.
+func updateItemLegacy(input *dynamodb.UpdateItemInput) mtypes.LegacyParameters {
+	return mtypes.LegacyParameters{
+		Expected:            len(input.Expected) > 0,
+		ConditionalOperator: input.ConditionalOperator != "",
+		AttributeUpdates:    len(input.AttributeUpdates) > 0,
+	}
+}
+
 // GetItem mock response for dynamodb
 func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
 	input = withTableARN(orEmpty(input), func(in *dynamodb.GetItemInput) **string { return &in.TableName })
@@ -742,6 +789,12 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 
 	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
 		return nil, nil, err
+	}
+
+	// DynamoDB reports the legacy parameters after the format of the table name and before the
+	// table is looked up (#156).
+	if err := core.ValidateLegacyParameters(mtypes.LegacyParameters{AttributesToGet: len(input.AttributesToGet) > 0}); err != nil {
+		return nil, nil, mapKnownError(err)
 	}
 
 	err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression))
@@ -890,10 +943,15 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		Select:                    string(input.Select),
 		ConsistentRead:            aws.ToBool(input.ConsistentRead),
 		ScanIndexForward:          true,
-		Scan:                      true,
-		Segment:                   input.Segment,
-		TotalSegments:             input.TotalSegments,
-		TrackRead:                 mode != capacity.ModeNone,
+		Legacy: mtypes.LegacyParameters{
+			ConditionalOperator: input.ConditionalOperator != "",
+			ScanFilter:          len(input.ScanFilter) > 0,
+			AttributesToGet:     len(input.AttributesToGet) > 0,
+		},
+		Scan:          true,
+		Segment:       input.Segment,
+		TotalSegments: input.TotalSegments,
+		TrackRead:     mode != capacity.ModeNone,
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -1098,15 +1156,24 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
-
 	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
 	// own. One table named twice is read entry by entry and answered once, by its name (#348).
 	refs := tableNames(input.RequestItems)
 	names := batchTableNames(input.RequestItems)
+
+	// DynamoDB reports the legacy parameters of an entry before anything else about the batch,
+	// ReturnConsumedCapacity included, and an emulated failure comes after the validation of the
+	// input (D13, #156).
+	for _, ref := range refs {
+		if err := core.ValidateLegacyParameters(mtypes.LegacyParameters{AttributesToGet: len(input.RequestItems[ref].AttributesToGet) > 0}); err != nil {
+			return nil, mapKnownError(err)
+		}
+	}
+
+	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+	if modeErr != nil {
+		return nil, mapKnownError(modeErr)
+	}
 
 	emulation := fd.batchEmulationLocked(names...)
 	if emulation.failErr != nil {

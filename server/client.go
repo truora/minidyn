@@ -940,7 +940,7 @@ func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*G
 		return nil, nil, mapKnownError(err)
 	}
 
-	if err := validateExpressionAttributes(input.ExpressionAttributeNames, nil, aws.ToString(input.ProjectionExpression)); err != nil {
+	if err := validateProjectionAttributes(input.ExpressionAttributeNames, aws.ToString(input.ProjectionExpression)); err != nil {
 		return nil, nil, err
 	}
 
@@ -1509,7 +1509,7 @@ func (c *Client) batchGetItemForTable(ctx context.Context, tableName string, req
 // projection once. Keys the unprocessed emulation skips are checked too. keys are the mapped
 // reqs.Keys. Callers must hold c.mu.
 func (c *Client) batchGetTable(tableName string, reqs KeysAndAttributes, keys []map[string]*types.Item) ([]core.ReadItem, error) {
-	if err := validateExpressionAttributes(reqs.ExpressionAttributeNames, nil, aws.ToString(reqs.ProjectionExpression)); err != nil {
+	if err := validateProjectionAttributes(reqs.ExpressionAttributeNames, aws.ToString(reqs.ProjectionExpression)); err != nil {
 		return nil, err
 	}
 

@@ -51,7 +51,11 @@ type OperandChecker struct {
 //
 // The static walk (StaticError) comes before it, and the syntax before that.
 func CheckConditionOperands(e Expression, chk OperandChecker) error {
-	return operandWalker{chk: chk}.walk(e)
+	if err := (operandWalker{chk: chk}).walk(e); err != nil {
+		return err
+	}
+
+	return operatorCountError(countOperators(e, 0))
 }
 
 // CheckUpdateOperands is CheckConditionOperands for an update expression. Local checks the
@@ -64,7 +68,9 @@ func CheckUpdateOperands(stmt *UpdateStatement, chk OperandChecker) error {
 		return nil
 	}
 
-	return operandWalker{chk: chk}.updateActions(stmt.Expression)
+	operators := 0
+
+	return operandWalker{chk: chk}.updateActions(stmt.Expression, &operators)
 }
 
 type operandWalker struct {
@@ -74,16 +80,22 @@ type operandWalker struct {
 // updateActions is the check of the actions of an update from the last to the first, each from
 // left to right, stopping at the first problem. It does not collect the actions: it runs up to four
 // times per UpdateItem and allocates nothing for a valid update.
-func (w operandWalker) updateActions(expr Expression) error {
+func (w operandWalker) updateActions(expr Expression, operators *int) error {
 	switch n := expr.(type) {
 	case *UpdateExpression:
 		for _, sub := range slices.Backward(n.Expressions) {
-			if err := w.updateActions(sub); err != nil {
+			if err := w.updateActions(sub, operators); err != nil {
 				return err
 			}
 		}
 	case *ActionExpression:
-		return w.action(n)
+		if err := w.action(n); err != nil {
+			return err
+		}
+
+		*operators = countOperators(n.Right, *operators)
+
+		return operatorCountError(*operators)
 	}
 
 	return nil
@@ -107,7 +119,11 @@ func (w operandWalker) walk(e Expression) error {
 			return err
 		}
 
-		return w.walkAll(node.Range...)
+		if err := w.walkAll(node.Range...); err != nil {
+			return err
+		}
+
+		return inOperandsError(len(node.Range))
 	case *CallExpression:
 		return w.call(node)
 	}

@@ -462,3 +462,54 @@ func TestTransactWriteItemsClientRequestTokenAnswersItemValidationFirst(t *testi
 		}
 	}
 }
+
+const pokemonsTableARN = "arn:aws:dynamodb:us-east-1:123456789012:table/" + tableName
+
+// A token is bound to the table references of the request as they were written, as DynamoDB Local
+// does: the name and the ARN of one table are other parameters (#345, #348). A replay by ARN reports
+// its capacity under the plain name of the table.
+func TestTransactWriteItemsClientRequestTokenReplayByTableARN(t *testing.T) {
+	ctx := context.Background()
+
+	for _, mode := range []dynamodbtypes.ReturnConsumedCapacity{
+		dynamodbtypes.ReturnConsumedCapacityTotal, dynamodbtypes.ReturnConsumedCapacityIndexes,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			client, _ := newTokenClient(t)
+
+			_, err := client.TransactWriteItems(ctx, tokenInput("tok", putTransactItem(pokemonsTableARN, "001")))
+			require.NoError(t, err)
+
+			repeat := tokenInput("tok", putTransactItem(pokemonsTableARN, "001"))
+			repeat.ReturnConsumedCapacity = mode
+
+			out, err := client.TransactWriteItems(ctx, repeat)
+			require.NoError(t, err)
+			require.Len(t, out.ConsumedCapacity, 1)
+			require.Equal(t, tableName, aws.ToString(out.ConsumedCapacity[0].TableName))
+			require.Equal(t, 2.0, aws.ToFloat64(out.ConsumedCapacity[0].CapacityUnits))
+		})
+	}
+}
+
+func TestTransactWriteItemsClientRequestTokenTakesTheNameAndTheARNAsOtherParameters(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct{ name, first, second string }{
+		{"NameThenARN", tableName, pokemonsTableARN},
+		{"ARNThenName", pokemonsTableARN, tableName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := newTokenClient(t)
+
+			_, err := client.TransactWriteItems(ctx, tokenInput("tok", putTransactItem(tc.first, "001")))
+			require.NoError(t, err)
+
+			repeat := tokenInput("tok", putTransactItem(tc.second, "001"))
+			repeat.ReturnConsumedCapacity = dynamodbtypes.ReturnConsumedCapacityTotal
+
+			_, err = client.TransactWriteItems(ctx, repeat)
+			requireIdempotentMismatch(t, err)
+		})
+	}
+}

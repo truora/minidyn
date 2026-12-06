@@ -1442,6 +1442,9 @@ func (fd *Client) prepareTransact(items []types.TransactWriteItem) (map[string]c
 // TransactWriteItems mock response for dynamodb
 func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	input = orEmpty(input)
+	// The ClientRequestToken is bound to the references as written, as in DynamoDB Local: the
+	// name and the ARN of one table are other parameters (#345). Everything else goes by the name.
+	written := input
 	input = withTransactWriteTableARNs(input)
 
 	fd.mu.Lock()
@@ -1476,7 +1479,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 		return nil, mapKnownError(err)
 	}
 
-	fingerprint, replay, tokenErr := fd.checkClientRequestToken(input, mode)
+	fingerprint, replay, tokenErr := fd.checkClientRequestToken(written, input, mode)
 	if tokenErr != nil || replay != nil {
 		return replay, tokenErr
 	}
@@ -1552,13 +1555,15 @@ func (fd *Client) transactWriteConsumed(mode capacity.Mode, targets []capacity.W
 // used by an earlier call that applied its writes replays that call (the output returned) or, with
 // other parameters, is rejected, before any item is looked at, as in DynamoDB Local. It also
 // returns the fingerprint the call must remember once it succeeds. A call that fails is not
-// remembered, so the retry of an emulated failure applies.
-func (fd *Client) checkClientRequestToken(input *dynamodb.TransactWriteItemsInput, mode capacity.Mode) (core.Fingerprint, *dynamodb.TransactWriteItemsOutput, error) {
+// remembered, so the retry of an emulated failure applies. The token is bound to written, the
+// request with the table references it names; input is the same with the tables named by their
+// names, which the capacity of a replay is reported by.
+func (fd *Client) checkClientRequestToken(written, input *dynamodb.TransactWriteItemsInput, mode capacity.Mode) (core.Fingerprint, *dynamodb.TransactWriteItemsOutput, error) {
 	if input.ClientRequestToken == nil {
 		return core.Fingerprint{}, nil, nil
 	}
 
-	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(input.TransactItems))
+	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(written.TransactItems))
 
 	replay, err := fd.tokens.Check(input.ClientRequestToken, fingerprint)
 	if err != nil {

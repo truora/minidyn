@@ -122,6 +122,16 @@ engine's behavior separately:
   and fails as such. Malformed ARNs get Local's answers everywhere else, and a
   `TransactGetItems` does not check the format of a name, an ARN included
   (`TestE2E_TableARNMalformed`).
+- **#348 with #345, a table ARN under a `ClientRequestToken`**
+  (`TestE2E_TransactWriteClientRequestTokenNameThenTableARN` is a parity case:
+  the name and then the ARN of one table under one token answer
+  `IdempotentParameterMismatchException` on both engines, so the token is bound
+  to the reference as written). `TestE2E_TransactWriteClientRequestTokenTableARNDivergence`
+  asserts each engine for the ARN first: Local answers the missing table to the
+  call by ARN and keeps no token, so the name after it applies (`OK`) and the
+  ARN twice is a missing table twice; minidyn takes the ARN and remembers the
+  token, so the name after it is the mismatch and the ARN twice replays, with
+  the capacity under the plain table name.
 - **#348, one table named by its name and by its ARN in a batch**
   (`TestE2E_TableARNAndNameOfOneTableInABatch`). Both engines take the ARN as a
   key of `RequestItems`. When a batch names one table twice, DynamoDB Local

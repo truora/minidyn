@@ -22,9 +22,10 @@ import (
 // a table that holds an item.
 //
 // Not compared here, each a finding of #368: overlapping paths (#164), the order of an invalid
-// document path against a missing operand (#215), attribute_type(a, b) with a path for the name of
-// the type (Local lists a Java hash set of type names whose order changes from run to run: #341), and
-// a comparison of two values of different types (:w < :v), which Local answers false.
+// document path against a missing operand (#215), and attribute_type(a, b) with a path for the name of
+// the type (Local lists a Java hash set of type names whose order changes from run to run: #341).
+// A comparison of two values of different types (:w < :v), which Local answers false, was one of
+// them; #389 fixed it, and TestE2E_MixedTypeComparisons covers it.
 
 // operandValueCatalog are the values a text may use. :zz, :x, #m are never declared: they are the
 // undefined ones.

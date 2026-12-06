@@ -168,13 +168,16 @@ func TestMatchEvaluationErrorsStayWithTheItem(t *testing.T) {
 	values := map[string]*types.Item{":v": {S: new("x")}, ":w": {N: new("1")}}
 	item := map[string]*types.Item{"a": {N: new("1")}}
 
-	_, err := (&Language{}).Match(MatchInput{TableName: "t", Expression: ":w < :v", ExpressionType: ExpressionTypeConditional, Item: item, Attributes: values})
-	require.ErrorIs(t, err, ErrSyntaxError)
-	require.ErrorContains(t, err, "type mismatch")
+	// Values of different types are never ordered: the comparison is false, not an error (#389).
+	matched, err := (&Language{}).Match(MatchInput{TableName: "t", Expression: ":w < :v", ExpressionType: ExpressionTypeConditional, Item: item, Attributes: values})
+	require.NoError(t, err)
+	require.False(t, matched)
 
-	_, err = (&Language{}).Match(MatchInput{TableName: "t", Expression: ":w < :v", ExpressionType: ExpressionTypeKey, Item: item, Attributes: values})
+	// An error only the item gives, found while evaluating, keeps the key condition's label.
+	_, err = (&Language{}).Match(MatchInput{TableName: "t", Expression: "attribute_type(a, a)", ExpressionType: ExpressionTypeKey, Item: item, Attributes: values})
 	require.ErrorIs(t, err, ErrSyntaxError)
 	require.ErrorContains(t, err, "Invalid KeyConditionExpression")
+	require.ErrorContains(t, err, "invalid type N")
 
 	_, err = (&Language{}).Match(MatchInput{TableName: "t", Expression: "a = :v", ExpressionType: ExpressionTypeConditional, Item: map[string]*types.Item{"a": {N: new("x")}}, Attributes: values})
 	require.ErrorIs(t, err, ErrUnsupportedFeature)

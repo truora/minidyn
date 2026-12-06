@@ -211,9 +211,12 @@ ADRs for the layers:
     names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
     over 2 MiB each, a key counted with its value
     (`core.validateExpressionAttributesSize`), come after the keys and the
-    numbers and before every expression. A number counts by the length of its
-    text, not by DynamoDB's smaller encoded size (an intentional divergence,
-    `TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
+    numbers and before every expression. A string counts by its bytes and a number
+    by DynamoDB's encoded size (`core.numberBytes`: one byte per pair of digits
+    from the first to the last that is not zero, paired from the decimal point,
+    plus one, and one more if negative, up to 21; zero is one byte), as Local does, a
+    number set by the sum of its members
+    (`TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
     (`validateExpressionKeys` in each front end) before `ValidateUpdateLimits`,
     and `ValidateWriteValues` checks those of each transaction item right after
     its operation count and before its numbers. A GetItem checks them and its

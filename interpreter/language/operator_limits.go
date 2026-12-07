@@ -109,14 +109,15 @@ func updateOperators(e Expression, total int) int {
 }
 
 func hasLongIn(e Expression) bool {
-	switch node := e.(type) {
-	case *InfixExpression:
-		return hasLongIn(node.Left) || hasLongIn(node.Right)
-	case *PrefixExpression:
-		return hasLongIn(node.Right)
-	case *InExpression:
-		return len(node.Range) > MaxInOperands
-	}
+	long := false
 
-	return false
+	walkPreOrder(e, func(n Expression) bool {
+		if in, ok := n.(*InExpression); ok {
+			long = len(in.Range) > MaxInOperands
+		}
+
+		return !long
+	})
+
+	return long
 }

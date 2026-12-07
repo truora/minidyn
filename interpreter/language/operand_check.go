@@ -110,28 +110,22 @@ func (w operandWalker) updateActions(expr Expression, operators *int) error {
 	return nil
 }
 
-// walk is the check of e: its operands first, in the order of the text, then e itself.
-func (w operandWalker) walk(e Expression) error {
+// walk is the check of e: its operands first, in the order of the text, then e itself. It does not
+// recurse (see walkPostOrder), so the depth of the expression does not grow the call stack.
+func (w operandWalker) walk(root Expression) error {
+	return walkPostOrder(root, w.finish)
+}
+
+// finish is the check of a node whose operands have been read.
+func (w operandWalker) finish(e Expression) error {
 	switch node := e.(type) {
 	case *Identifier:
 		return w.placeholder(node.Value)
-	case *IndexExpression:
-		return w.walkAll(node.Left, node.Index)
-	case *PrefixExpression:
-		return w.walk(node.Right)
 	case *InfixExpression:
 		return w.infix(node)
 	case *BetweenExpression:
 		return w.between(node)
 	case *InExpression:
-		if err := w.walk(node.Left); err != nil {
-			return err
-		}
-
-		if err := w.walkAll(node.Range...); err != nil {
-			return err
-		}
-
 		if err := inOperandsError(len(node.Range)); err != nil {
 			return err
 		}
@@ -139,16 +133,6 @@ func (w operandWalker) walk(e Expression) error {
 		return w.distinct("IN", node.Left, node.Range...)
 	case *CallExpression:
 		return w.call(node)
-	}
-
-	return nil
-}
-
-func (w operandWalker) walkAll(exprs ...Expression) error {
-	for _, e := range exprs {
-		if err := w.walk(e); err != nil {
-			return err
-		}
 	}
 
 	return nil
@@ -227,10 +211,6 @@ var (
 
 // infix is a comparison, AND or OR (whose operands are conditions) or the sum of an update.
 func (w operandWalker) infix(node *InfixExpression) error {
-	if err := w.walkAll(node.Left, node.Right); err != nil {
-		return err
-	}
-
 	switch node.Operator {
 	case "<", "<=", ">", ">=":
 		if err := w.firstOtherThan(node.Operator, orderable, node.Left, node.Right); err != nil {
@@ -249,10 +229,6 @@ func (w operandWalker) infix(node *InfixExpression) error {
 
 // between takes the types a comparison takes, each of the three operands.
 func (w operandWalker) between(node *BetweenExpression) error {
-	if err := w.walkAll(node.Left, node.Range[0], node.Range[1]); err != nil {
-		return err
-	}
-
 	if err := w.firstOtherThan("BETWEEN", orderable, node.Left, node.Range[0], node.Range[1]); err != nil {
 		return err
 	}
@@ -383,10 +359,6 @@ const attributeTypeNames = "{N,BS,L,B,NULL,M,S,SS,NS,BOOL}"
 // and the types of its operands. The checks of a function Local does not know are the static
 // walk's.
 func (w operandWalker) call(call *CallExpression) error {
-	if err := w.walkAll(call.Arguments...); err != nil {
-		return err
-	}
-
 	id, ok := call.Function.(*Identifier)
 	if !ok {
 		return nil

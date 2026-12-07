@@ -58,80 +58,128 @@ type staticWalker struct {
 	update bool
 }
 
-// walk returns the first problem of e, which stands in ctx.
-func (w staticWalker) walk(e Expression, ctx useContext) string {
+// staticEntry is a node being walked, the place it stands in, and how many of its operands have
+// been walked.
+type staticEntry struct {
+	e    Expression
+	ctx  useContext
+	done int
+}
+
+// walk returns the first problem of e, which stands in ctx. It does not recurse (see
+// walkPostOrder): a call is judged when the walk reaches it, before its operands, and the step of a
+// path after the path before it.
+func (w staticWalker) walk(root Expression, ctx useContext) string {
+	var buf [walkStackSize]staticEntry
+
+	stack := append(buf[:0], staticEntry{e: root, ctx: ctx})
+
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+
+		if top.done == 0 {
+			if msg := w.enter(top.e, top.ctx); msg != "" {
+				return msg
+			}
+		}
+
+		if child, childCtx, ok := w.operand(top.e, top.done); ok {
+			top.done++
+
+			stack = append(stack, staticEntry{e: child, ctx: childCtx})
+
+			continue
+		}
+
+		if index, ok := top.e.(*IndexExpression); ok {
+			if msg := w.leaveIndex(index); msg != "" {
+				return msg
+			}
+		}
+
+		stack = stack[:len(stack)-1]
+	}
+
+	return ""
+}
+
+// enter is the problem of a node itself, found before its operands: a reserved word, or a call
+// judged by its name and the place it stands in.
+func (w staticWalker) enter(e Expression, ctx useContext) string {
 	switch node := e.(type) {
 	case *Identifier:
 		return reservedWordError(node.Value)
-	case *IndexExpression:
-		return w.walkIndex(node)
 	case *CallExpression:
-		return w.walkCall(node, ctx)
-	case *PrefixExpression:
-		return w.walk(node.Right, useCondition)
-	case *InfixExpression:
-		return w.walkInfix(node)
-	case *BetweenExpression:
-		return w.walkAll(useOperand, node.Left, node.Range[0], node.Range[1])
-	case *InExpression:
-		return w.walkAll(useOperand, append([]Expression{node.Left}, node.Range...)...)
-	case *UpdateExpression:
-		return w.walkAll(useSetValue, node.Expressions...)
-	case *ActionExpression:
-		return w.walkAction(node)
+		return w.enterCall(node, ctx)
 	}
 
 	return ""
 }
 
-func (w staticWalker) walkAll(ctx useContext, exprs ...Expression) string {
-	for _, e := range exprs {
-		if msg := w.walk(e, ctx); msg != "" {
-			return msg
+// operand is the i-th operand of e that the walk reads, and the place it stands in.
+func (w staticWalker) operand(e Expression, i int) (Expression, useContext, bool) {
+	switch node := e.(type) {
+	case *IndexExpression:
+		return node.Left, useOperand, i == 0
+	case *PrefixExpression:
+		return node.Right, useCondition, i == 0
+	case *InfixExpression:
+		child, ok := operand(node, i)
+
+		return child, w.infixContext(node), ok
+	case *BetweenExpression:
+		child, ok := operand(node, i)
+
+		return child, useOperand, ok
+	case *InExpression:
+		child, ok := operand(node, i)
+
+		return child, useOperand, ok
+	case *UpdateExpression:
+		if i < len(node.Expressions) {
+			return node.Expressions[i], useSetValue, true
+		}
+	case *ActionExpression:
+		return w.actionOperand(node, i)
+	case *CallExpression:
+		if i < len(node.Arguments) {
+			return node.Arguments[i], w.argumentContext(node), true
 		}
 	}
 
-	return ""
+	return nil, useOperand, false
 }
 
-// walkInfix is AND and OR of conditions, a comparison or a sum of operands.
-func (w staticWalker) walkInfix(node *InfixExpression) string {
-	ctx := useOperand
-
+// infixContext is the place the operands of an infix stand in: AND and OR of conditions, a
+// comparison or a sum of operands.
+func (w staticWalker) infixContext(node *InfixExpression) useContext {
 	switch {
 	case node.Operator == AND || node.Operator == OR:
-		ctx = useCondition
+		return useCondition
 	case w.update:
-		ctx = useSumOperand
+		return useSumOperand
 	}
 
-	return w.walkAll(ctx, node.Left, node.Right)
+	return useOperand
 }
 
-// walkAction is a target, then the value of a SET.
-func (w staticWalker) walkAction(node *ActionExpression) string {
-	if msg := w.walk(node.Left, useOperand); msg != "" {
-		return msg
+// actionOperand is a target, then the value of a SET.
+func (w staticWalker) actionOperand(node *ActionExpression, i int) (Expression, useContext, bool) {
+	switch {
+	case i == 0:
+		return node.Left, useOperand, true
+	case i == 1 && node.Right != nil && node.Token.Type == SET:
+		return node.Right, useSetValue, true
+	case i == 1 && node.Right != nil:
+		return node.Right, useSumOperand, true
 	}
 
-	if node.Right == nil {
-		return ""
-	}
-
-	if node.Token.Type == SET {
-		return w.walk(node.Right, useSetValue)
-	}
-
-	return w.walk(node.Right, useSumOperand)
+	return nil, useOperand, false
 }
 
-// walkIndex is a step of a path: the path before it, then the step. A name after a dot is checked
+// leaveIndex is a step of a path, checked after the path before it. A name after a dot is checked
 // as a reserved word, an index in brackets against the range.
-func (w staticWalker) walkIndex(node *IndexExpression) string {
-	if msg := w.walk(node.Left, useOperand); msg != "" {
-		return msg
-	}
-
+func (w staticWalker) leaveIndex(node *IndexExpression) string {
 	step, ok := node.Index.(*Identifier)
 	if !ok {
 		return ""
@@ -148,11 +196,11 @@ func (w staticWalker) walkIndex(node *IndexExpression) string {
 	return ""
 }
 
-// walkCall judges a call by its name and the place it stands in, then reads its operands.
-func (w staticWalker) walkCall(call *CallExpression, ctx useContext) string {
+// enterCall judges a call by its name and the place it stands in, before its operands.
+func (w staticWalker) enterCall(call *CallExpression, ctx useContext) string {
 	id, ok := call.Function.(*Identifier)
 	if !ok {
-		return w.walkAll(useOperand, call.Arguments...)
+		return ""
 	}
 
 	fn, known := functions[id.Value]
@@ -160,16 +208,17 @@ func (w staticWalker) walkCall(call *CallExpression, ctx useContext) string {
 		return "Invalid function name; function: " + id.Value
 	}
 
-	if msg := w.useError(fn, ctx); msg != "" {
-		return msg
+	return w.useError(fn, ctx)
+}
+
+// argumentContext is the place the operands of a call stand in. The operands of a call whose
+// callee is not a name are read as values, in an update too.
+func (w staticWalker) argumentContext(call *CallExpression) useContext {
+	if _, ok := call.Function.(*Identifier); ok && w.update {
+		return useSumOperand
 	}
 
-	argCtx := useOperand
-	if w.update {
-		argCtx = useSumOperand
-	}
-
-	return w.walkAll(argCtx, call.Arguments...)
+	return useOperand
 }
 
 // useError is DynamoDB's complaint about fn standing in ctx, or "".

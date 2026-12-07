@@ -108,6 +108,14 @@ a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
 
+- **#181, an update of a key attribute in a TransactWriteItems**
+  (`TestE2E_TransactCancellationReasons_UpdateOfKeyDivergence`). Local answers
+  a TransactionCanceledException with a single `ValidationError` reason,
+  whatever the position of the item and whatever the other items do, so the
+  reasons do not line up with the items. minidyn answers one reason per item,
+  as it does for every other reason: this one at the item's place, the others
+  as they judge. A single-item transaction is the same on both.
+
 - **#156, the legacy parameters** (`TestE2E_LegacyParametersAreRejectedOnlyInMinidyn`,
   `TestE2E_LegacyParametersWithExpressions`, `TestE2E_LegacyParametersPosition`).
   DynamoDB and DynamoDB Local accept `Expected`, `ConditionalOperator`,

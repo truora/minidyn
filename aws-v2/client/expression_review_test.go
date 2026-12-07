@@ -50,7 +50,6 @@ func TestTransactGetChecksExpressionsBeforeKey(t *testing.T) {
 		{"BigProjectionAndBadKey", ddbtypes.Get{ProjectionExpression: limPad("a", 5000), Key: badKey}, nil, limSizeProj},
 		{"BigNamesAndBadKey", ddbtypes.Get{ProjectionExpression: aws.String(strings.Join(refs, ",")), Key: badKey}, manyNames, limNamesBig},
 		{"BigNameAndBadKey", ddbtypes.Get{ProjectionExpression: aws.String("#long"), Key: badKey}, bigName, reviewNameTooLarge},
-		{"BadKeyAlone", ddbtypes.Get{Key: badKey}, nil, reviewMissingKey},
 	}
 
 	for _, tt := range tests {
@@ -67,6 +66,19 @@ func TestTransactGetChecksExpressionsBeforeKey(t *testing.T) {
 			requireLimitError(t, err, tt.want)
 		})
 	}
+
+	// the key alone cancels the transaction, with its text and no reasons (#181)
+	t.Run("BadKeyAlone", func(t *testing.T) {
+		_, err := api.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{TransactItems: []ddbtypes.TransactGetItem{
+			{Get: &ddbtypes.Get{TableName: aws.String(limTable), Key: badKey}},
+		}})
+
+		var canceled *ddbtypes.TransactionCanceledException
+
+		require.ErrorAs(t, err, &canceled)
+		require.Contains(t, aws.ToString(canceled.Message), reviewMissingKey)
+		require.Nil(t, canceled.CancellationReasons)
+	})
 }
 
 // A PutItem checks the entries of ExpressionAttributeNames before their 2 MiB, and the primary key

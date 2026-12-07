@@ -833,9 +833,17 @@ ADRs for the layers:
 - **On `main`, transactions:**
   - `prepareTransact` (in both front ends) snapshots every table a
     `TransactWriteItems` touches with `Table.Snapshot`.
-  - The items are applied in order.
-  - The first failure restores every snapshot and becomes the
-    `TransactionCanceledException` reason at that position.
+  - The items are applied in order by `core.ApplyTransactWrite` (#181), which
+    both front ends drive through `core.TransactWrite`. It judges every item,
+    as Local does: each failed condition and each validation error that
+    carries a cancellation code (`core.TransactItemReason`) is the reason at
+    its position, `None` for the others. An error of the whole request, and a
+    second operation on one item, win over the reasons wherever they are. An
+    item is judged before its target is looked up and a failed item does not
+    take its target, so a failed condition on an item an earlier one took is
+    its reason, not a duplicate; such an item is judged against the tables
+    rewound to the state before the transaction.
+  - A transaction that does not apply restores every snapshot.
   - This is table-level, not item-level, isolation (see `docs/operations.md`).
   - A snapshot costs time in proportion to the table size (see
     `benchmarks/README.md`), so do not add more callers.
@@ -1023,9 +1031,13 @@ ADRs for the layers:
   is one of those: Local cancels the transaction with that text as the message
   of the exception and no cancellation reasons
   (`core.TransactGetKeyCancellation`; the server leaves the field out of the
-  response), where the rest of the key problems are a ValidationException
-  (#181). It is an item error because the table is looked up to know it, so it
-  answers after the mode and the emulated failure. DynamoDB Local ignores an
+  response). So is a key with more or fewer attributes than the table's, or
+  without a key attribute (#181); the rest of the key problems (a set, an empty
+  value, a number that does not parse) are a ValidationException. The syntax of
+  an item's ProjectionExpression is checked before its key, once: the reads use
+  the projections the walk parsed (`core.Table.ReadChecked`). It is an item
+  error because the table is looked up to know it, so it answers after the mode
+  and the emulated failure. DynamoDB Local ignores an
   invalid `ReturnConsumedCapacity` on transactions (see `e2e/README.md`), so
   the order of the mode against the items is pinned by unit tests only.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes

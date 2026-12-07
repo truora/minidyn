@@ -52,27 +52,155 @@ func TransactionCanceledMessage(codes []string) string {
 		strings.Join(codes, ", ") + "]"
 }
 
-// ConditionalCheckFailedCancellationCodes returns the cancellation code of each
-// of the n items of a transaction in which only item i failed its condition.
-// When i is outside [0, n) no item is blamed and every code is None.
-func ConditionalCheckFailedCancellationCodes(i, n int) []string {
-	return ItemCancellationCodes(i, n, CancellationReasonCodeConditionalCheckFailed)
+// CancellationReason is the reason one item of a TransactWriteItems gives for the cancellation of
+// the transaction. An item that did not cause it has the code None and nothing else.
+type CancellationReason struct {
+	Code    string
+	Message string
+	// Item is the stored item of a failed condition, when the request asked for it.
+	Item map[string]*types.Item
 }
 
-// ItemCancellationCodes returns the cancellation code of each of the n items of a transaction
-// in which only item i failed, with code. When i is outside [0, n) no item is blamed and every
-// code is None.
-func ItemCancellationCodes(i, n int, code string) []string {
-	codes := make([]string, n)
-	for j := range codes {
-		codes[j] = CancellationReasonCodeNone
+// TransactItemReason is the cancellation reason of the write item of the given kind that failed
+// with err, or false when DynamoDB answers err as an error of the whole request instead: a failed
+// condition, and the validation errors that carry a cancellation code (see CancellationCodeOf), are
+// reasons.
+func TransactItemReason(kind TransactItemKind, err error) (CancellationReason, bool) {
+	if code := CancellationCodeOf(err); code != "" {
+		return CancellationReason{Code: code, Message: CancellationReasonMessage(err)}, true
 	}
 
-	if i >= 0 && i < n {
-		codes[i] = code
+	if ccf, ok := errors.AsType[*types.ConditionalCheckFailedException](err); ok {
+		return CancellationReason{
+			Code:    CancellationReasonCodeConditionalCheckFailed,
+			Message: ConditionalCheckFailedReasonMessage(kind),
+			Item:    ccf.Item,
+		}, true
 	}
 
-	return codes
+	return CancellationReason{}, false
+}
+
+// TransactCancellation collects the reasons of the items of a TransactWriteItems of n items that
+// failed. It allocates nothing until an item fails.
+type TransactCancellation struct {
+	n       int
+	reasons []CancellationReason
+}
+
+// NewTransactCancellation returns the reasons of a transaction of n items, none of which failed.
+func NewTransactCancellation(n int) TransactCancellation { return TransactCancellation{n: n} }
+
+// Set records the reason item i failed.
+func (c *TransactCancellation) Set(i int, reason CancellationReason) {
+	if c.reasons == nil {
+		c.reasons = make([]CancellationReason, c.n)
+	}
+
+	c.reasons[i] = reason
+}
+
+// Failed reports whether an item failed.
+func (c *TransactCancellation) Failed() bool { return c.reasons != nil }
+
+// Reasons returns one reason per item, in request order; an item that did not fail has the code
+// None.
+func (c *TransactCancellation) Reasons() []CancellationReason {
+	reasons := make([]CancellationReason, c.n)
+
+	for i := range reasons {
+		reasons[i] = CancellationReason{Code: CancellationReasonCodeNone}
+
+		if len(c.reasons) > i && c.reasons[i].Code != "" {
+			reasons[i] = c.reasons[i]
+		}
+	}
+
+	return reasons
+}
+
+// Message is the message of the TransactionCanceledException: the code of each item.
+func (c *TransactCancellation) Message() string {
+	reasons := c.Reasons()
+	codes := make([]string, len(reasons))
+
+	for i, r := range reasons {
+		codes[i] = r.Code
+	}
+
+	return TransactionCanceledMessage(codes)
+}
+
+// TransactTarget identifies the item a TransactWriteItems member with the given key, or item for a
+// Put, operates on, by table and primary key, for TransactWrite.Target. It reports false when the
+// key cannot be read: such a member is never a second operation on another one.
+func (t *Table) TransactTarget(key map[string]*types.Item) (string, bool) {
+	encoded, err := t.KeySchema.GetKey(t.AttributesDef, key)
+	if err != nil {
+		return "", false
+	}
+
+	return t.Name + "|" + encoded, true
+}
+
+// TransactWrite is the work of a TransactWriteItems that a front end does for ApplyTransactWrite.
+type TransactWrite interface {
+	// Target identifies the item that item i operates on, as table and primary key. It reports
+	// false for an item whose key cannot be read, which no other item can repeat.
+	Target(i int) (id string, ok bool)
+	// Rewind puts every table back to the state before the transaction.
+	Rewind()
+	// Apply runs item i. It reports the reason the item failed, or an error of the whole request.
+	Apply(i int) (reason CancellationReason, failed bool, err error)
+	// Duplicate is the error of a transaction with two operations on one item.
+	Duplicate() error
+}
+
+// ApplyTransactWrite applies the n items of a transaction in request order, as DynamoDB Local
+// does: it judges every item, so a transaction reports the reason of each item that fails, not of
+// the first one. An error of the whole request, wherever it is, wins over the reasons, and so does
+// a second operation on an item (#181).
+//
+// An item that failed does not take its target, and an item is judged before its target is looked
+// up: a failed condition on an item an earlier one already took is its reason, not a second
+// operation. The judging is against the state before the transaction, which is why the first
+// time a target repeats the tables are rewound; the transaction cannot succeed then, so the
+// caller rolls back whatever the answer is.
+func ApplyTransactWrite(n int, w TransactWrite) (TransactCancellation, error) {
+	cancel := NewTransactCancellation(n)
+	taken := make(map[string]struct{}, n)
+
+	for i := range n {
+		id, hasTarget := w.Target(i)
+
+		_, repeated := taken[id]
+		repeated = repeated && hasTarget
+
+		if repeated {
+			w.Rewind()
+		}
+
+		reason, failed, err := w.Apply(i)
+		if err != nil {
+			return cancel, err
+		}
+
+		if failed {
+			cancel.Set(i, reason)
+
+			continue
+		}
+
+		if repeated {
+			return cancel, w.Duplicate()
+		}
+
+		if hasTarget {
+			taken[id] = struct{}{}
+		}
+	}
+
+	return cancel, nil
 }
 
 // CancellationReasonMessage is the per-item message of a transaction item that failed with err:
@@ -126,10 +254,12 @@ func CancellationCodeOf(err error) string {
 // TransactGetKeyCancellation reports whether err, the error of the key of a TransactGetItems Get, is
 // one DynamoDB answers with a TransactionCanceledException that has no cancellation reasons instead
 // of a ValidationException, and returns its message. DynamoDB Local does so for a key attribute
-// that holds a String, a Number or a Binary of another type than the one declared (#367). The other
-// problems of a key, among them a set where a scalar goes, stay a ValidationException.
+// that holds a String, a Number or a Binary of another type than the one declared (#367), and for a
+// key with more or fewer attributes than the table's or without one of them (#181). The other
+// problems of a key, among them a set where a scalar goes, an empty value and a number that does
+// not parse, stay a ValidationException.
 func TransactGetKeyCancellation(err error) (message string, ok bool) {
-	if !errors.Is(err, ErrKeyTypeMismatch) {
+	if !errors.Is(err, ErrKeyTypeMismatch) && !errors.Is(err, errInvalidKeyConditionCount) && !errors.Is(err, errMissingField) {
 		return "", false
 	}
 
@@ -149,6 +279,13 @@ func validationFailure(err error) error {
 
 	if errors.Is(err, ErrIndexKeyTypeMismatch) || errors.Is(err, ErrKeyTypeMismatch) || errors.Is(err, ErrPrimaryKeySize) || errors.Is(err, ErrUpdateItemSize) {
 		return cancellingError{inner: verr, code: CancellationReasonCodeValidationError, cause: err}
+	}
+
+	// The shape of a key is an error of the whole request in a TransactWriteItems, but a
+	// TransactGetItems cancels with it (TransactGetKeyCancellation), so the cause stays known. With
+	// no cancellation code, the error is not the reason of an item.
+	if errors.Is(err, errInvalidKeyConditionCount) || errors.Is(err, errMissingField) {
+		return cancellingError{inner: verr, cause: err}
 	}
 
 	return verr

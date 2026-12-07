@@ -10,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/smithy-go"
 )
 
 // Server implements http.Handler for DynamoDB JSON API subset.
@@ -133,7 +134,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp, err = s.client.TransactGetItems(context.Background(), &input)
 		}
 	default:
-		http.Error(w, "unsupported operation", http.StatusBadRequest)
+		// DynamoDB answers an operation it does not know, and so a request with no usable target,
+		// with this error (#400).
+		writeError(w, &smithy.GenericAPIError{Code: "UnknownOperationException", Message: "An unknown operation was requested."})
 		return
 	}
 

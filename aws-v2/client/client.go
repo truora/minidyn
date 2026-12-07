@@ -1449,14 +1449,14 @@ func transactWriteTableNames(items []types.TransactWriteItem) []string {
 	return names
 }
 
-// prepareTransact validates the items of a transaction and snapshots the tables it touches.
-// Callers must hold fd.mu.
+// prepareTransact checks the tables of the items of a transaction and snapshots them. The second
+// operation on one item is found while the items are applied (core.ApplyTransactWrite). Callers
+// must hold fd.mu.
 func (fd *Client) prepareTransact(items []types.TransactWriteItem) (map[string]core.TableSnapshot, error) {
 	snapshots := map[string]core.TableSnapshot{}
-	seenKeys := make(map[string]struct{}, len(items))
 
 	for _, item := range items {
-		tableName, rawKeyMap, _, ok := transactWriteItemTarget(item)
+		tableName, _, _, ok := transactWriteItemTarget(item)
 
 		// an item with no operation was rejected before; a name that is empty is not a valid one
 		if !ok {
@@ -1475,22 +1475,6 @@ func (fd *Client) prepareTransact(items []types.TransactWriteItem) (map[string]c
 			}
 
 			snapshots[tableName] = table.Snapshot()
-		}
-
-		table := fd.tables[tableName]
-		internalKeyMap := mapDynamoToTypesMapItem(rawKeyMap)
-
-		if key, err := table.KeySchema.GetKey(table.AttributesDef, internalKeyMap); err == nil {
-			id := tableName + "|" + key
-
-			if _, exists := seenKeys[id]; exists {
-				return nil, &smithy.GenericAPIError{
-					Code:    "ValidationException",
-					Message: "Transaction request cannot include multiple operations on one item",
-				}
-			}
-
-			seenKeys[id] = struct{}{}
 		}
 	}
 
@@ -1555,23 +1539,18 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	// the larger of the item before and after.
 	targets := fd.snapshotWriteTargets(mode, input.TransactItems)
 
-	var execErr error
+	run := &transactRun{fd: fd, items: input.TransactItems, snapshots: snapshots}
 
-	defer func() {
-		if execErr != nil {
-			for name, snap := range snapshots {
-				fd.tables[name].Restore(snap)
-			}
-		}
-	}()
+	// A transaction that does not apply is rolled back, whatever stopped it.
+	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run)
+	if execErr == nil && cancel.Failed() {
+		execErr = newTransactionCanceledError(&cancel)
+	}
 
-	n := len(input.TransactItems)
+	if execErr != nil {
+		run.Rewind()
 
-	for i, item := range input.TransactItems {
-		execErr = fd.runTransactItem(i, n, item)
-		if execErr != nil {
-			return nil, execErr
-		}
+		return nil, execErr
 	}
 
 	fd.tokens.Remember(input.ClientRequestToken, fingerprint)
@@ -1760,21 +1739,23 @@ func transactGetTableNames(input *dynamodb.TransactGetItemsInput) []string {
 // problem (a missing table, an empty table name included, an invalid key, a key of the wrong
 // type, which cancels the transaction (#367), a duplicate), which answers after them (D13). The
 // walk stops at the first error of either kind, so an item that comes after an itemErr is never
-// examined. The caller must hold fd.mu.
-func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput) (entryErr, itemErr error) {
+// examined. It also returns the checked projection of each item, for the reads. The caller must
+// hold fd.mu.
+func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput) (projections []*core.CheckedProjection, entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
+	projections = make([]*core.CheckedProjection, 0, len(input.TransactItems))
 
 	for i, item := range input.TransactItems {
 		get := item.Get
 		if get == nil {
-			return mapKnownError(core.TransactGetNoGetError(i)), nil
+			return nil, mapKnownError(core.TransactGetNoGetError(i)), nil
 		}
 
 		tableName := aws.ToString(get.TableName)
 
 		table, err := fd.getTable(tableName)
 		if err != nil {
-			return nil, mapKnownError(err)
+			return nil, nil, mapKnownError(err)
 		}
 
 		// Each item is checked like a GetItem, ahead of its key: the placeholder keys, the entries
@@ -1782,11 +1763,18 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 		projection := aws.ToString(get.ProjectionExpression)
 
 		if err = validateExpressionKeys(get.ExpressionAttributeNames, nil, projection); err != nil {
-			return nil, mapKnownError(err)
+			return nil, nil, mapKnownError(err)
 		}
 
-		if err = core.ValidateReadExpressions(projection, get.ExpressionAttributeNames); err != nil {
-			return nil, mapKnownError(err)
+		checked, err := core.ValidateReadExpressions(projection, get.ExpressionAttributeNames)
+		if err != nil {
+			return nil, nil, mapKnownError(err)
+		}
+
+		// A name no expression uses comes after the syntax of the projection and an undeclared
+		// name, and before the key of the item, as in DynamoDB Local (#181).
+		if uErr := validateProjectionAttributes(get.ExpressionAttributeNames, projection); uErr != nil {
+			return nil, nil, uErr
 		}
 
 		key, err := table.CheckedKeyOf(mapDynamoToTypesMapItem(get.Key))
@@ -1794,25 +1782,27 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 			// A key of the wrong type cancels the transaction. The table is looked up to know it,
 			// so it answers after ReturnConsumedCapacity and the emulated failure (#367, D13).
 			if message, ok := core.TransactGetKeyCancellation(err); ok {
-				return nil, &types.TransactionCanceledException{Message: aws.String(message)}
+				return nil, nil, &types.TransactionCanceledException{Message: aws.String(message)}
 			}
 
-			return nil, mapKnownError(err)
+			return nil, nil, mapKnownError(err)
 		}
 
 		id := tableName + "|" + key
 
 		if _, exists := seenKeys[id]; exists {
-			return nil, &smithy.GenericAPIError{
+			return nil, nil, &smithy.GenericAPIError{
 				Code:    "ValidationException",
 				Message: "Transaction request cannot include multiple operations on one item",
 			}
 		}
 
 		seenKeys[id] = struct{}{}
+
+		projections = append(projections, checked)
 	}
 
-	return nil, nil
+	return projections, nil, nil
 }
 
 // TransactGetItems mock response for dynamodb.
@@ -1830,7 +1820,7 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 		return nil, err
 	}
 
-	entryErr, itemErr := validateTransactGetItems(fd, input)
+	projections, entryErr, itemErr := validateTransactGetItems(fd, input)
 	if entryErr != nil {
 		return nil, entryErr
 	}
@@ -1851,20 +1841,23 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 	responses := make([]types.ItemResponse, 0, len(input.TransactItems))
 	unitsByTable := map[string]float64{}
 
-	for _, item := range input.TransactItems {
+	// The items were checked, projections included, by validateTransactGetItems: they are read
+	// with what it parsed.
+	for i, item := range input.TransactItems {
 		get := item.Get
+		keyMap := mapDynamoToTypesMapItem(get.Key)
 
-		out, stored, err := fd.getItemStoredLocked(ctx, &dynamodb.GetItemInput{
-			TableName:                get.TableName,
-			Key:                      get.Key,
-			ExpressionAttributeNames: get.ExpressionAttributeNames,
-			ProjectionExpression:     get.ProjectionExpression,
-		})
+		read, err := fd.tables[aws.ToString(get.TableName)].ReadChecked(keyMap, projections[i])
 		if err != nil {
-			return nil, err
+			return nil, mapKnownError(err)
 		}
 
-		responses = append(responses, types.ItemResponse{Item: out.Item})
+		stored := read.Stored
+		if len(stored) == 0 {
+			stored = keyMap
+		}
+
+		responses = append(responses, types.ItemResponse{Item: copyItem(mapTypesToDynamoMapItem(read.Projected))})
 
 		// A read is billed by the stored item, whatever the projection (#282).
 		if mode != capacity.ModeNone {
@@ -1880,53 +1873,85 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 
 // runTransactItem and the runTransact* helpers below apply one transaction item. Callers must
 // hold fd.mu.
-func (fd *Client) runTransactItem(i, n int, item types.TransactWriteItem) error {
+func (fd *Client) runTransactItem(item types.TransactWriteItem) (core.CancellationReason, bool, error) {
 	switch {
 	case item.Put != nil:
-		return fd.runTransactPut(i, n, item.Put)
+		return fd.runTransactPut(item.Put)
 	case item.Update != nil:
-		return fd.runTransactUpdate(i, n, item.Update)
+		return fd.runTransactUpdate(item.Update)
 	case item.Delete != nil:
-		return fd.runTransactDelete(i, n, item.Delete)
+		return fd.runTransactDelete(item.Delete)
 	// ValidateWriteValues guarantees exactly one operation, so this is the ConditionCheck.
 	default:
-		return fd.runTransactConditionCheck(i, n, item.ConditionCheck)
+		return fd.runTransactConditionCheck(item.ConditionCheck)
 	}
 }
 
-func (fd *Client) runTransactPut(i, n int, put *types.Put) error {
+// transactRun is the TransactWrite of one TransactWriteItems call, whose items are valid in shape
+// and whose tables exist. The caller holds fd.mu.
+type transactRun struct {
+	fd        *Client
+	items     []types.TransactWriteItem
+	snapshots map[string]core.TableSnapshot
+}
+
+func (r *transactRun) Target(i int) (string, bool) {
+	// The items are valid in shape: each sets one operation.
+	name, key, _, _ := transactWriteItemTarget(r.items[i])
+
+	return r.fd.tables[name].TransactTarget(mapDynamoToTypesMapItem(key))
+}
+
+func (r *transactRun) Rewind() {
+	for name, snap := range r.snapshots {
+		r.fd.tables[name].Restore(snap)
+	}
+}
+
+func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
+	return r.fd.runTransactItem(r.items[i])
+}
+
+func (r *transactRun) Duplicate() error {
+	return &smithy.GenericAPIError{
+		Code:    "ValidationException",
+		Message: "Transaction request cannot include multiple operations on one item",
+	}
+}
+
+func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool, error) {
 	if vErr := validateExpressionAttributes(put.ExpressionAttributeNames, put.ExpressionAttributeValues, aws.ToString(put.ConditionExpression)); vErr != nil {
-		return vErr
+		return core.CancellationReason{}, false, vErr
 	}
 
 	table, tErr := fd.getTable(aws.ToString(put.TableName))
 	if tErr != nil {
-		return mapKnownError(tErr)
+		return core.CancellationReason{}, false, mapKnownError(tErr)
 	}
 
 	if _, opErr := table.PutInTransaction(mapDynamoToTypesTransactPut(put)); opErr != nil {
-		return newTransactionCancelledError(i, n, core.TransactItemPut, opErr)
+		return transactFailure(core.TransactItemPut, opErr)
 	}
 
-	return nil
+	return core.CancellationReason{}, false, nil
 }
 
-func (fd *Client) runTransactUpdate(i, n int, update *types.Update) error {
+func (fd *Client) runTransactUpdate(update *types.Update) (core.CancellationReason, bool, error) {
 	if vErr := validateExpressionAttributes(update.ExpressionAttributeNames, update.ExpressionAttributeValues, aws.ToString(update.UpdateExpression), aws.ToString(update.ConditionExpression)); vErr != nil {
-		return vErr
+		return core.CancellationReason{}, false, vErr
 	}
 
 	table, tErr := fd.getTable(aws.ToString(update.TableName))
 	if tErr != nil {
-		return mapKnownError(tErr)
+		return core.CancellationReason{}, false, mapKnownError(tErr)
 	}
 
 	_, opErr := table.Update(mapDynamoToTypesTransactUpdate(update))
 	if opErr != nil {
-		return newTransactionCancelledError(i, n, core.TransactItemUpdate, opErr)
+		return transactFailure(core.TransactItemUpdate, opErr)
 	}
 
-	return nil
+	return core.CancellationReason{}, false, nil
 }
 
 // transactWriteValues lists the attribute values of every operation of a transaction, in order.
@@ -2011,36 +2036,36 @@ func validateTransactReturnValuesOnConditionCheckFailure(items []types.TransactW
 	return nil
 }
 
-func (fd *Client) runTransactDelete(i, n int, del *types.Delete) error {
+func (fd *Client) runTransactDelete(del *types.Delete) (core.CancellationReason, bool, error) {
 	if vErr := validateExpressionAttributes(del.ExpressionAttributeNames, del.ExpressionAttributeValues, aws.ToString(del.ConditionExpression)); vErr != nil {
-		return vErr
+		return core.CancellationReason{}, false, vErr
 	}
 
 	table, tErr := fd.getTable(aws.ToString(del.TableName))
 	if tErr != nil {
-		return mapKnownError(tErr)
+		return core.CancellationReason{}, false, mapKnownError(tErr)
 	}
 
 	if _, opErr := table.Delete(mapDynamoToTypesTransactDelete(del)); opErr != nil {
-		return newTransactionCancelledError(i, n, core.TransactItemDelete, opErr)
+		return transactFailure(core.TransactItemDelete, opErr)
 	}
 
-	return nil
+	return core.CancellationReason{}, false, nil
 }
 
-func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionCheck) error {
+func (fd *Client) runTransactConditionCheck(check *types.ConditionCheck) (core.CancellationReason, bool, error) {
 	if vErr := validateExpressionAttributes(check.ExpressionAttributeNames, check.ExpressionAttributeValues, aws.ToString(check.ConditionExpression)); vErr != nil {
-		return vErr
+		return core.CancellationReason{}, false, vErr
 	}
 
 	table, tErr := fd.getTable(aws.ToString(check.TableName))
 	if tErr != nil {
-		return mapKnownError(tErr)
+		return core.CancellationReason{}, false, mapKnownError(tErr)
 	}
 
 	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), "", nil)
 	if kErr != nil {
-		return newTransactionCancelledError(i, n, core.TransactItemConditionCheck, kErr)
+		return transactFailure(core.TransactItemConditionCheck, kErr)
 	}
 
 	stored := read.Stored
@@ -2052,7 +2077,7 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 		stored,
 	)
 	if mErr != nil {
-		return mapConditionCheckError(mErr)
+		return core.CancellationReason{}, false, mapConditionCheckError(mErr)
 	}
 
 	if !matched {
@@ -2060,51 +2085,42 @@ func (fd *Client) runTransactConditionCheck(i, n int, check *types.ConditionChec
 
 		checkErr := core.ConditionalCheckFailed(&mode, stored)
 
-		return newTransactionCancelledError(i, n, core.TransactItemConditionCheck, checkErr)
+		return transactFailure(core.TransactItemConditionCheck, checkErr)
 	}
 
-	return nil
+	return core.CancellationReason{}, false, nil
 }
 
-func newTransactionCancelledError(i, n int, kind core.TransactItemKind, opErr error) error {
-	// Some validation errors are the cancellation reason of the item, not an error of the request.
-	if code := core.CancellationCodeOf(opErr); code != "" {
-		codes := core.ItemCancellationCodes(i, n, code)
+// transactFailure is the answer to a write item that failed with opErr: its cancellation reason, or
+// the error of the whole request.
+func transactFailure(kind core.TransactItemKind, opErr error) (core.CancellationReason, bool, error) {
+	if reason, ok := core.TransactItemReason(kind, opErr); ok {
+		return reason, true, nil
+	}
 
-		reasons := make([]types.CancellationReason, n)
-		for j, c := range codes {
-			reasons[j] = types.CancellationReason{Code: aws.String(c)}
+	return core.CancellationReason{}, false, mapKnownError(opErr)
+}
+
+// newTransactionCanceledError is the TransactionCanceledException for the items that failed.
+func newTransactionCanceledError(cancel *core.TransactCancellation) error {
+	reasons := cancel.Reasons()
+	out := make([]types.CancellationReason, len(reasons))
+
+	for i, r := range reasons {
+		out[i] = types.CancellationReason{Code: aws.String(r.Code)}
+
+		if r.Message != "" {
+			out[i].Message = aws.String(r.Message)
 		}
 
-		reasons[i].Message = aws.String(core.CancellationReasonMessage(opErr))
-
-		return &types.TransactionCanceledException{
-			Message:             aws.String(core.TransactionCanceledMessage(codes)),
-			CancellationReasons: reasons,
+		if r.Item != nil {
+			out[i].Item = mapTypesToDynamoMapItem(r.Item)
 		}
-	}
-
-	var ccf *mtypes.ConditionalCheckFailedException
-	if !errors.As(opErr, &ccf) {
-		return mapKnownError(opErr)
-	}
-
-	codes := core.ConditionalCheckFailedCancellationCodes(i, n)
-
-	reasons := make([]types.CancellationReason, n)
-	for j, code := range codes {
-		reasons[j] = types.CancellationReason{Code: aws.String(code)}
-	}
-
-	reasons[i].Message = aws.String(core.ConditionalCheckFailedReasonMessage(kind))
-
-	if ccf.Item != nil {
-		reasons[i].Item = mapTypesToDynamoMapItem(ccf.Item)
 	}
 
 	return &types.TransactionCanceledException{
-		Message:             aws.String(core.TransactionCanceledMessage(codes)),
-		CancellationReasons: reasons,
+		Message:             aws.String(cancel.Message()),
+		CancellationReasons: out,
 	}
 }
 

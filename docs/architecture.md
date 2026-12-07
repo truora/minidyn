@@ -50,7 +50,7 @@ types     (internal item form types.Item, errors, types.WithDetail)
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The pre-check of placeholder syntax and unused names/values (`validateExpressionAttributes`)</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the shared pre-check (`core.ValidateExpressionAttributes`)</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, snapshots | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -113,9 +113,9 @@ ADRs for the layers:
 ### D2. Behavior lives in `core`; front ends stay thin and symmetric
 
 - **Decision:** anything both front ends need goes in `core` (or `capacity`).
-  - A front-end-only change is allowed only for SDK or JSON mapping. It covers
-    the existing `validateExpressionAttributes` pre-check, which runs before
-    `core` in both.
+  - A front-end-only change is allowed only for SDK or JSON mapping. The
+    placeholder pre-check that runs before the rest of `core` is
+    `core.ValidateExpressionAttributes`, shared by both (#399).
   - A change in one front end needs the same change, and the same test, in the
     other.
   - A new request-level check belongs in `core`, unless it is about the shape
@@ -217,7 +217,7 @@ ADRs for the layers:
     plus one, and one more if negative, up to 21; zero is one byte), as Local does, a
     number set by the sum of its members
     (`TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
-    (`validateExpressionKeys` in each front end) before `ValidateUpdateLimits`,
+    (`core.ValidateExpressionKeys`, called by each front end) before `ValidateUpdateLimits`,
     and `ValidateWriteValues` checks those of each transaction item right after
     its operation count and before its numbers. A GetItem checks them and its
     projection before its key, a BatchGetItem after its keys, and a
@@ -329,7 +329,7 @@ ADRs for the layers:
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the
-    undeclared names, the undefined values and the front ends' pre-check of
+    undeclared names, the undefined values and the shared pre-check of
     unused names and values (`interpreter.HasInvalidListIndex`). A syntax error
     elsewhere in the same text comes before the range error. See
     [`docs/adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md`](adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md);
@@ -349,7 +349,7 @@ ADRs for the layers:
     update's syntax error is reported before the condition is evaluated against
     the item. An undeclared name or an undefined value comes before an unused
     name or value, which the front ends report last
-    (`validateExpressionAttributes`);
+    (`core.ValidateExpressionAttributes`);
   - the static errors of an expression (#338, `language.StaticError`): a function
     that is not one of DynamoDB's (`Invalid function name`), a function used where
     it is not allowed (`size` as a condition, a condition function as an operand,
@@ -514,8 +514,8 @@ ADRs for the layers:
   `core/search_request.go` (`validateSearchRequest` and its steps),
   `validateKeyCondition*` and `ValidateNoneOrAllOldReturnValues`, and in
   `core/select.go` and `core/segment.go`. A write's expressions are checked through
-  `interpreter.ValidateExpressionsInOrder` (#296), and the front ends' pre-check of
-  unused names and values lets an undeclared name win through
+  `interpreter.ValidateExpressionsInOrder` (#296), and the pre-check of
+  unused names and values, shared in `core` (`core.ValidateExpressionAttributes`), lets an undeclared name win through
   `interpreter.HasUndeclaredExpressionAttributeNames`. A Query or Scan checks its
   expressions through `interpreter.ValidateSearchExpression` (#242).
 
@@ -605,10 +605,10 @@ ADRs for the layers:
   missing table and the checks of `core` first. #243 moves that pre-check into
   `core`. Query and
   Scan have no pre-check any more (#242): `SearchData` orders every check. The
-  pre-check of the writes carries the front ends' skips for a list index
+  pre-check of the writes (`core.ValidateExpressionAttributes`, shared by both front ends) carries the skips for a list index
   DynamoDB rejects (`interpreter.HasInvalidListIndex`) and for an undefined
   value (`hasUndefinedValue`), and for an expression over the 300-operator or
-  100 `IN`-operand limit (`interpreter.HasOperatorLimitExceeded`, #387), so #243
+  100 `IN`-operand limit (`interpreter.HasOperatorLimitExceeded`, #387, computed there only for update and condition texts, never for a projection), so #243
   removes them all together. Until then a
   write whose expression has a syntax error or a static error (#338) and also
   declares an unused name or value reports the unused one, where Local reports the

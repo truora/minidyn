@@ -3198,11 +3198,11 @@ func validateWriteItemKeys(op WriteValues) error {
 		return nil
 	}
 
-	if name, ok := lowestBadKey(op.Names, true); ok {
+	if name, ok := lowestBadKey(maps.Keys(op.Names), true); ok {
 		return placeholderKeyError(true, name)
 	}
 
-	if name, ok := lowestBadKey(op.Expression, false); ok {
+	if name, ok := lowestBadKey(maps.Keys(op.Expression), false); ok {
 		return placeholderKeyError(false, name)
 	}
 

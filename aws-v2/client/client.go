@@ -520,6 +520,11 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 		return nil, err
 	}
 
+	if err := validateExpressionsPresent(input.ExpressionAttributeNames, input.ExpressionAttributeValues,
+		core.PresentExpression{Label: "ConditionExpression", Expression: input.ConditionExpression}); err != nil {
+		return nil, err
+	}
+
 	if err := fd.checkLegacyWrite(input.TableName, mtypes.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""}, string(input.ReturnValues)); err != nil {
 		return nil, err
 	}
@@ -576,6 +581,11 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 	}
 
 	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
+	}
+
+	if err := validateExpressionsPresent(input.ExpressionAttributeNames, input.ExpressionAttributeValues,
+		core.PresentExpression{Label: "ConditionExpression", Expression: input.ConditionExpression}); err != nil {
 		return nil, err
 	}
 
@@ -674,6 +684,12 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 	}
 
 	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+		return nil, err
+	}
+
+	if err := validateExpressionsPresent(input.ExpressionAttributeNames, input.ExpressionAttributeValues,
+		core.PresentExpression{Label: "UpdateExpression", Expression: input.UpdateExpression},
+		core.PresentExpression{Label: "ConditionExpression", Expression: input.ConditionExpression}); err != nil {
 		return nil, err
 	}
 
@@ -782,6 +798,11 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 		return nil, nil, err
 	}
 
+	if err := validateExpressionsPresent(input.ExpressionAttributeNames, nil,
+		core.PresentExpression{Label: "ProjectionExpression", Expression: input.ProjectionExpression}); err != nil {
+		return nil, nil, err
+	}
+
 	// DynamoDB reports the legacy parameters after the format of the table name and before the
 	// table is looked up (#156).
 	if err := core.ValidateLegacyParameters(mtypes.LegacyParameters{AttributesToGet: len(input.AttributesToGet) > 0}); err != nil {
@@ -852,6 +873,17 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 		return nil, mapKnownError(err)
 	}
 
+	// After the Limit and the index, which Local looks at first (#242).
+	if presentErr := mapKnownError(table.ValidateSearchPresent(core.SearchPresent{
+		Limit: int64(aws.ToInt32(input.Limit)), LimitSet: input.Limit != nil, Index: aws.ToString(input.IndexName),
+		NamesEmpty: core.EmptyMap(input.ExpressionAttributeNames), ValuesEmpty: core.EmptyMap(input.ExpressionAttributeValues),
+	},
+		core.PresentExpression{Label: "KeyConditionExpression", Expression: input.KeyConditionExpression},
+		core.PresentExpression{Label: "FilterExpression", Expression: input.FilterExpression},
+		core.PresentExpression{Label: "ProjectionExpression", Expression: input.ProjectionExpression})); presentErr != nil {
+		return nil, presentErr
+	}
+
 	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	indexName := aws.ToString(input.IndexName)
 
@@ -917,6 +949,16 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 	table, err := fd.getTable(aws.ToString(input.TableName))
 	if err != nil {
 		return nil, mapKnownError(err)
+	}
+
+	// After the index, which Local looks at first (#242).
+	if presentErr := mapKnownError(table.ValidateSearchPresent(core.SearchPresent{
+		Scan: true, Index: aws.ToString(input.IndexName),
+		NamesEmpty: core.EmptyMap(input.ExpressionAttributeNames), ValuesEmpty: core.EmptyMap(input.ExpressionAttributeValues),
+	},
+		core.PresentExpression{Label: "FilterExpression", Expression: input.FilterExpression},
+		core.PresentExpression{Label: "ProjectionExpression", Expression: input.ProjectionExpression})); presentErr != nil {
+		return nil, presentErr
 	}
 
 	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
@@ -1314,6 +1356,11 @@ func validateBatchGetKeys(requestItems map[string]types.KeysAndAttributes) (map[
 // projection once. Keys the unprocessed emulation skips are checked too. keys are the mapped
 // reqs.Keys. Callers must hold fd.mu.
 func (fd *Client) batchGetTable(tableName string, reqs types.KeysAndAttributes, keys []map[string]*mtypes.Item) ([]core.ReadItem, error) {
+	if err := validateExpressionsPresent(reqs.ExpressionAttributeNames, nil,
+		core.PresentExpression{Label: "ProjectionExpression", Expression: reqs.ProjectionExpression}); err != nil {
+		return nil, err
+	}
+
 	if err := validateProjectionAttributes(reqs.ExpressionAttributeNames, aws.ToString(reqs.ProjectionExpression)); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -1733,6 +1780,35 @@ func transactGetTableNames(input *dynamodb.TransactGetItemsInput) []string {
 	return names
 }
 
+// checkTransactGetExpressions checks the expression of one TransactGetItems item like a GetItem,
+// ahead of its key, and returns the checked projection: an empty projection or names map (#336),
+// the placeholder keys, the entries of ExpressionAttributeNames (#344), their 2 MiB and the size
+// of the projection (#140), its syntax and undeclared names, then a name no expression uses,
+// which comes before the key of the item, as in DynamoDB Local (#181).
+func checkTransactGetExpressions(get *types.Get) (*core.CheckedProjection, error) {
+	if presentErr := validateExpressionsPresent(get.ExpressionAttributeNames, nil,
+		core.PresentExpression{Label: "ProjectionExpression", Expression: get.ProjectionExpression}); presentErr != nil {
+		return nil, presentErr
+	}
+
+	projection := aws.ToString(get.ProjectionExpression)
+
+	if err := validateExpressionKeys(get.ExpressionAttributeNames, nil, projection); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	checked, err := core.ValidateReadExpressions(projection, get.ExpressionAttributeNames)
+	if err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	if uErr := validateProjectionAttributes(get.ExpressionAttributeNames, projection); uErr != nil {
+		return nil, uErr
+	}
+
+	return checked, nil
+}
+
 // validateTransactGetItems walks the items in request order, as DynamoDB Local does, and
 // returns two errors: entryErr for an entry without a Get, which answers before
 // ReturnConsumedCapacity and the emulated failure (#319), and itemErr for the first other
@@ -1758,23 +1834,9 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 			return nil, nil, mapKnownError(err)
 		}
 
-		// Each item is checked like a GetItem, ahead of its key: the placeholder keys, the entries
-		// of ExpressionAttributeNames (#344), their 2 MiB and the size of the projection (#140).
-		projection := aws.ToString(get.ProjectionExpression)
-
-		if err = validateExpressionKeys(get.ExpressionAttributeNames, nil, projection); err != nil {
-			return nil, nil, mapKnownError(err)
-		}
-
-		checked, err := core.ValidateReadExpressions(projection, get.ExpressionAttributeNames)
+		checked, err := checkTransactGetExpressions(get)
 		if err != nil {
-			return nil, nil, mapKnownError(err)
-		}
-
-		// A name no expression uses comes after the syntax of the projection and an undeclared
-		// name, and before the key of the item, as in DynamoDB Local (#181).
-		if uErr := validateProjectionAttributes(get.ExpressionAttributeNames, projection); uErr != nil {
-			return nil, nil, uErr
+			return nil, nil, err
 		}
 
 		key, err := table.CheckedKeyOf(mapDynamoToTypesMapItem(get.Key))
@@ -1954,6 +2016,16 @@ func (fd *Client) runTransactUpdate(update *types.Update) (core.CancellationReas
 	return core.CancellationReason{}, false, nil
 }
 
+// mapValuesKeepEmpty is mapDynamoToTypesMapItem, except that a values map sent as {} stays an
+// empty non-nil map, which core.ValidateWriteValues rejects (#336).
+func mapValuesKeepEmpty(m map[string]types.AttributeValue) map[string]*mtypes.Item {
+	if m != nil && len(m) == 0 {
+		return map[string]*mtypes.Item{}
+	}
+
+	return mapDynamoToTypesMapItem(m)
+}
+
 // transactWriteValues lists the attribute values of every operation of a transaction, in order.
 func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 	ops := make([]core.WriteValues, 0, len(items))
@@ -1971,19 +2043,19 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 
 		switch {
 		case item.Put != nil:
-			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Put.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Put.Item)
+			op.Expression, op.Item = mapValuesKeepEmpty(item.Put.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Put.Item)
 			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Put.ConditionExpression)
 			op.Put = true
 		case item.Update != nil:
-			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
+			op.Expression, op.Item = mapValuesKeepEmpty(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
 			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressions(item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
 			op.Update, op.UpdateExpression = true, aws.ToString(item.Update.UpdateExpression)
 		case item.Delete != nil:
-			op.Expression, op.Item = mapDynamoToTypesMapItem(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
+			op.Expression, op.Item = mapValuesKeepEmpty(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
 			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Delete.ConditionExpression)
 		case item.ConditionCheck != nil:
-			op.Expression, op.Item = mapDynamoToTypesMapItem(item.ConditionCheck.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.ConditionCheck.Key)
+			op.Expression, op.Item = mapValuesKeepEmpty(item.ConditionCheck.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.ConditionCheck.Key)
 			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.ConditionCheck.ConditionExpression)
 		}
 
@@ -2315,6 +2387,13 @@ func (fd *Client) getTable(tableName string) (*core.Table, error) {
 	}
 
 	return table, nil
+}
+
+// validateExpressionsPresent is core.ValidateExpressionsPresent: an expression sent as "" and a
+// names or values map sent as {} (#336). The SDK's *string fields tell "" from absent here; core's
+// inputs hold the text only. values is nil for an operation without them.
+func validateExpressionsPresent(names map[string]string, values map[string]types.AttributeValue, exprs ...core.PresentExpression) error {
+	return mapKnownError(core.ValidateExpressionsPresent(core.EmptyMap(names), core.EmptyMap(values), exprs...))
 }
 
 // validateExpressionKeys is core.ValidateExpressionKeys with the keys of the values of a request

@@ -100,6 +100,32 @@ problem, for a syntax error too), nor is an operand count against an undefined
 placeholder (Local reads them in text order in a condition and from the last
 action in an update, minidyn counts after the placeholders).
 
+### Empty expressions (#336)
+
+An expression sent as `""` is rejected with `Invalid <X>: The expression can not
+be empty;`, and an `ExpressionAttributeNames` or `ExpressionAttributeValues`
+sent as `{}` with `... must not be empty` when the request has an expression
+(`TestE2E_EmptyStringExpressions`, `TestE2E_EmptyExpressionAttributeMaps`,
+`TestE2E_EmptyExpressionOrder`; whitespace is a syntax error:
+`TestE2E_BlankExpressions`). The front ends check this with
+`core.ValidateExpressionsPresent`: right after the table name for a Get, Put,
+Update and Delete; for a BatchGet per table, after the legacy parameters, the
+capacity mode, the failure emulation and the keys of every table; after the table
+lookup, the Limit and the index for a Query and Scan
+(`Table.ValidateSearchPresent`); per item for a transaction. That
+is ahead of the key and of the syntax of the other expressions. Local reads `""`
+as part of the syntax stage, so it reports first the key or item error of a Put,
+an Update and a BatchGet, the table lookup of a GetItem and a PutItem, the
+placeholder keys, the numbers, ConsistentRead on a GSI, ReturnValues and the
+size limits, and the syntax error of an expression parsed before it (an
+UpdateExpression before a condition, a filter before a key condition or
+projection, the items of a transaction in order). Those combinations are one
+known divergence
+(`TestE2E_EmptyExpressionAfterKeyOrSyntax`, `knownIssue: "#336"`). Not covered:
+the cases that need raw JSON (a null `TableName`, a null `NonKeyAttributes`
+entry, a missing or empty `KeyType` or `AttributeName`), which the SDK cannot
+send.
+
 ### Intentional divergences
 
 DynamoDB Local is the parity reference, but where it disagrees with the

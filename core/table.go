@@ -3118,6 +3118,11 @@ func ValidateWriteValues(ops []WriteValues) error {
 			return validationError(msgTransactWriteTwoOps, "index", strconv.Itoa(i))
 		}
 
+		// An expression sent as "" and a names or values map sent as {} come right after it (#336).
+		if err := validateWriteItemPresent(op); err != nil {
+			return err
+		}
+
 		// DynamoDB Local checks the placeholder keys of an item right after its operation count and
 		// before its numbers and sizes (#140).
 		if err := validateWriteItemKeys(op); err != nil {

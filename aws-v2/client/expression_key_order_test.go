@@ -82,6 +82,12 @@ func keyOrderCases() []keyOrderCase {
 
 				l.apply(&p, update)
 
+				// An empty map is rejected when the request has an expression (#336): a request
+				// with no names leaves the field out.
+				if len(p.names) == 0 {
+					p.names = nil
+				}
+
 				cases = append(cases, keyOrderCase{op + k.name + l.name, op, p, k.want})
 			}
 		}

@@ -136,6 +136,19 @@ ADRs for the layers:
   the item.
 
   On `main` these checks are up front:
+  - an expression sent as `""` and an `ExpressionAttributeNames` or
+    `ExpressionAttributeValues` sent as `{}` next to an expression (#336,
+    `core.ValidateExpressionsPresent`). Core's input types hold the text only,
+    so each front end passes the `*string` fields it received, in Local's
+    order (names, values, then update, condition, key condition, filter,
+    projection). Get, Put, Update and Delete check them right after the table
+    name; BatchGet per table, in `batchGetTable`, after the legacy parameters,
+    the capacity mode, the failure emulation and the keys of every table; a
+    Query or Scan after the table lookup, the Limit (Query) and the index
+    (`Table.ValidateSearchPresent`); a transaction item in
+    `ValidateWriteValues`. Local reads `""` at the syntax stage, so the key,
+    the placeholder keys, the numbers and the limits can still come first
+    there: a known divergence (`e2e/README.md`);
   - the `IndexName` of a Query or Scan (#241): after the table itself and
     before the placeholders, the key condition, `Select` and
     `ConsistentRead` (`Table.ValidateSearchIndex`). Local checks the Query

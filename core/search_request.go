@@ -147,11 +147,23 @@ func (t *Table) validateSearchExpression(kind interpreter.ExpressionType, label 
 	}
 
 	if err := check(label, expression, input.Aliases, input.ExpressionAttributeValues); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
+		msg := err.Error()
+
+		// The walk reports a BETWEEN out of order with the attribute; a Query on an index adds
+		// the index, as the key condition check did before the walk (D4).
+		if kind == interpreter.ExpressionTypeKey && input.Index != PrimaryIndexName && strings.HasPrefix(msg, "Invalid "+label+": "+betweenOrderText) {
+			msg += "; " + strings.TrimPrefix(types.Detail("index", input.Index), types.DetailSeparator)
+		}
+
+		return types.NewError("ValidationException", msg, nil)
 	}
 
 	return nil
 }
+
+// betweenOrderText is the start of DynamoDB's error for a BETWEEN whose lower bound is above the
+// upper one.
+const betweenOrderText = "The BETWEEN operator requires upper bound to be greater than or equal to lower bound"
 
 // validateSearchUnusedPlaceholders rejects the names, then the values, that no expression of a
 // valid request uses.

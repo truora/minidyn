@@ -63,6 +63,10 @@ type syntaxErrorAtToken struct {
 }
 
 func (e *syntaxErrorAtToken) Error() string {
+	if e.detail == language.RedundantParentheses {
+		return "Invalid " + e.expressionType + ": " + e.detail
+	}
+
 	return "Invalid " + e.expressionType + ": " + ErrSyntaxError.Error() + "; " + e.detail
 }
 
@@ -383,6 +387,12 @@ func validateOperands(e LabeledExpression, aliases map[string]string, values map
 	if !e.SkipSyntax {
 		if e.Label == "UpdateExpression" {
 			if pu := parseUpdate(e.Expression); len(pu.errs) == 0 && pu.stmt != nil {
+				// The targets first, from the last action to the first: a path that overlaps another
+				// comes before the placeholders of the operands (#164).
+				if err := wrapOperandError(language.CheckUpdateTargets(pu.stmt, aliases), e.Label); err != nil {
+					return err
+				}
+
 				names, _ := exprPlaceholders(e.Expression)
 				if err := validateDeclaredNames(e.Label, names, aliases); err != nil {
 					return err

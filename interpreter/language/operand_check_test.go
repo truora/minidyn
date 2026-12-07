@@ -24,6 +24,11 @@ func operandValues() map[string]*types.Item {
 		":bs": {BS: [][]byte{[]byte("zz")}},
 		":tn": {S: new("SS")},
 		":e":  {},
+		// bounds for the order of a BETWEEN
+		":two": {N: new("2")},
+		":ten": {N: new("10")},
+		":sa":  {S: new("a")},
+		":bb":  {B: []byte("aa")},
 	}
 }
 
@@ -31,7 +36,14 @@ const (
 	typeText   = "Incorrect operand type for operator or function; operator or function: "
 	docPath    = "Operator or function requires a document path; operator or function: "
 	boundsText = "The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: "
+	orderText  = "The BETWEEN operator requires upper bound to be greater than or equal to lower bound; lower bound operand: "
 )
+
+// distinctText is DynamoDB's complaint about an operand repeated among those that follow the first.
+func distinctText(operator, first string) string {
+	return "The first operand must be distinct from the remaining operands for this operator or function; operator: " +
+		operator + ", first operand: [" + first + "]"
+}
 
 func countText(fn string, n string) string {
 	return "Incorrect number of operands for operator or function; operator or function: " + fn + ", number of operands: " + n
@@ -83,6 +95,72 @@ var conditionOperandCases = []struct{ input, want string }{
 	{"a BETWEEN :e AND :v", ""},
 	{"a BETWEEN :v AND :e", ""},
 	{"a BETWEEN :e AND :e", ""},
+
+	// the bounds of a BETWEEN are in order: numbers by value, strings and binary by bytes
+	{"a BETWEEN :two AND :w", orderText + "AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1} | attribute: a"},
+	{"a BETWEEN :ten AND :two", orderText + "AttributeValue: {N:10}, upper bound operand: AttributeValue: {N:2} | attribute: a"},
+	{"a BETWEEN :two AND :ten AND a BETWEEN :w AND :w AND a BETWEEN :w AND :two", ""},
+	{"#n BETWEEN :v AND :sa", orderText + "AttributeValue: {S:x}, upper bound operand: AttributeValue: {S:a} | attribute: x"},
+	{"a BETWEEN :b AND :bb", orderText + "AttributeValue: {B:java.nio.HeapByteBuffer[pos=0 lim=2 cap=2]}, upper bound operand: AttributeValue: {B:java.nio.HeapByteBuffer[pos=0 lim=2 cap=2]} | attribute: a"},
+	{"a BETWEEN :bb AND :b AND a BETWEEN :sa AND :v", ""},
+	{"size(a) BETWEEN :two AND :w", orderText + "AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1} | attribute: size(a)"},
+	{"a BETWEEN :two AND :w AND b = :x", orderText + "AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1} | attribute: a"},
+	{"b = :x AND a BETWEEN :two AND :w", undeclaredValue(":x")},
+	{"a BETWEEN :two AND :w AND size(size(a)) = :v", orderText + "AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1} | attribute: a"},
+	{"a BETWEEN :two AND :v", boundsText + "AttributeValue: {N:2}, upper bound operand: AttributeValue: {S:x} | attribute: a"},
+	{"a BETWEEN :t AND :t", typeText + "BETWEEN, operand type: BOOL"},
+	{"a BETWEEN :two AND b AND a BETWEEN b AND :w", ""},
+
+	// an operand repeated among those that follow the first, whichever the #names and parentheses
+	{"a = a", distinctText("=", "a")},
+	{"a <> a", distinctText("<>", "a")},
+	{"a < a", distinctText("<", "a")},
+	{"a <= a", distinctText("<=", "a")},
+	{"a > a", distinctText(">", "a")},
+	{"a >= a", distinctText(">=", "a")},
+	{"a BETWEEN :w AND a", distinctText("BETWEEN", "a")},
+	{"a BETWEEN a AND :w", distinctText("BETWEEN", "a")},
+	{"a BETWEEN b AND a", distinctText("BETWEEN", "a")},
+	{"a IN (:w, a)", distinctText("IN", "a")},
+	{"a IN (a)", distinctText("IN", "a")},
+	{"a IN (b, (a))", distinctText("IN", "a")},
+	{"begins_with(a, a)", distinctText("begins_with", "a")},
+	{"contains(a, a)", distinctText("contains", "a")},
+	{"attribute_type(a, a)", distinctText("attribute_type", "a")},
+	{"#n = x", distinctText("=", "x")},
+	{"#n = #n", distinctText("=", "x")},
+	{"x = #n", distinctText("=", "x")},
+	{"a.b = a.b", distinctText("=", "a, b")},
+	{"a[0] = a[0]", distinctText("=", "a, [0]")},
+	{"a.b[1].c = a.b[1].c", distinctText("=", "a, b, [1], c")},
+	{"(a) = a", distinctText("=", "a")},
+	{"(a) = (a)", distinctText("=", "a")},
+	{"a = b OR b = b", distinctText("=", "b")},
+	{"NOT a = a", distinctText("=", "a")},
+	{"pk = :v AND sk = sk", distinctText("=", "sk")},
+	// a path that is not the same as the first, a value, and the number size returns are all fine
+	{"a = b AND a.b = a AND a = a.b AND a[0] = a[1] AND a[0] = a.b AND a = A", ""},
+	{"size(a) = size(a) AND size(a) < size(a) AND size(a) BETWEEN size(a) AND :w", ""},
+	{":v = :v AND :w BETWEEN :w AND :w AND :w IN (:w) AND begins_with(:v, :v) AND contains(:v, :v)", ""},
+	{"b BETWEEN a AND a AND b IN (a, a) AND contains(a, b) AND begins_with(a, b)", ""},
+	{"attribute_exists(a) AND attribute_not_exists(a)", ""},
+	// the check comes after the operands of the comparison, at the place of the comparison in the text
+	{"a = a AND b = :x", distinctText("=", "a")},
+	{"b = :x AND a = a", undeclaredValue(":x")},
+	{"a = :x AND a = a", undeclaredValue(":x")},
+	{"a = a AND size(size(b)) = :v", distinctText("=", "a")},
+	{"size(size(b)) = :v AND a = a", typeText + "size, operand type: N"},
+	{"a < :t AND a < a", typeText + "<, operand type: BOOL"},
+	{"a BETWEEN :t AND a", typeText + "BETWEEN, operand type: BOOL"},
+	{"a BETWEEN :x AND a", undeclaredValue(":x")},
+	{"a IN (:x, a)", undeclaredValue(":x")},
+	{"begins_with(a, a, a)", countText("begins_with", "3")},
+	{"a = a AND begins_with(a, a, a)", distinctText("=", "a")},
+	{"begins_with(a, a, a) AND a = a", countText("begins_with", "3")},
+	{"a BETWEEN :two AND :w AND a = a", orderText + "AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1} | attribute: a"},
+	{"a = a AND a BETWEEN :two AND :w", distinctText("=", "a")},
+	{"a = a AND attribute_exists(size(a))", distinctText("=", "a")},
+	{"attribute_exists(size(a)) AND a = a", docPath + "attribute_exists"},
 
 	// a document path
 	{"attribute_exists(size(a))", docPath + "attribute_exists"},
@@ -140,6 +218,19 @@ var updateOperandCases = []struct{ input, want string }{
 	{"SET a = list_append(:v, :l)", typeText + "list_append, operand type: S"},
 	{"SET a = list_append(l, :w)", typeText + "list_append, operand type: N"},
 	{"SET a = list_append(:l, :l), b = list_append(if_not_exists(b, :v), :l)", ""},
+
+	// the first operand of if_not_exists repeated (list_append and the sum take it)
+	{"SET a = if_not_exists(a, a)", distinctText("if_not_exists", "a")},
+	{"SET a = if_not_exists(a.b, a.b)", distinctText("if_not_exists", "a, b")},
+	{"SET a = if_not_exists(a, a) + :w", distinctText("if_not_exists", "a")},
+	{"SET a = :w + if_not_exists(a, a)", distinctText("if_not_exists", "a")},
+	{"SET a = if_not_exists(a, b) + if_not_exists(a, if_not_exists(a, :w))", ""},
+	{"SET a = list_append(a, a), b = a + a, c = a, d = if_not_exists(c, d)", ""},
+	{"SET b = if_not_exists(b, b), a = if_not_exists(a, a)", distinctText("if_not_exists", "a")},
+	{"SET a = if_not_exists(a, a), b = :x", undeclaredValue(":x")},
+	{"SET b = :x, a = if_not_exists(a, a)", distinctText("if_not_exists", "a")},
+	{"SET a = if_not_exists(a, a, a)", countText("if_not_exists", "3")},
+	{"SET a = if_not_exists(:w, :w)", docPath + "if_not_exists"},
 
 	// a document path
 	{"SET a = if_not_exists(:v, :w)", docPath + "if_not_exists"},
@@ -277,6 +368,124 @@ func TestCheckConditionOperandsAttributeTypeLooksUpValuesOnly(t *testing.T) {
 	values := map[string]*types.Item{"b": {S: new("nope")}}
 
 	if err := CheckConditionOperands(cond.Expression, OperandChecker{CheckNames: true, Values: values}); err != nil {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The names of the request resolve the operands of a call: #n is x.
+// A #name is one attribute name, not a path: with #n declared as b, a.#n = a.b repeats its first
+// operand; declared as b.c it is one name of its own and does not.
+func TestCheckConditionOperandsDistinctOfNameInPath(t *testing.T) {
+	p := NewParser(NewLexer("a.#n = a.b"))
+	cond := p.ParseConditionalExpression()
+
+	chk := OperandChecker{CheckNames: true, Values: operandValues(), Names: map[string]string{"#n": "b"}}
+	if got := operandErrorText(CheckConditionOperands(cond.Expression, chk)); got != distinctText("=", "a, b") {
+		t.Fatalf("#n is b: got %q", got)
+	}
+
+	chk.Names = map[string]string{"#n": "b.c"}
+	if err := CheckConditionOperands(cond.Expression, chk); err != nil {
+		t.Fatalf("#n is the one name b.c, not b: got %v", err)
+	}
+}
+
+func TestCheckConditionOperandsDistinctResolvesNames(t *testing.T) {
+	p := NewParser(NewLexer("#n = x"))
+	cond := p.ParseConditionalExpression()
+
+	chk := OperandChecker{CheckNames: true, Values: operandValues(), Names: map[string]string{"#n": "y"}}
+	if err := CheckConditionOperands(cond.Expression, chk); err != nil {
+		t.Fatalf("#n is y, not x: got %v", err)
+	}
+
+	chk.Names = map[string]string{"#n": "x"}
+	if got := operandErrorText(CheckConditionOperands(cond.Expression, chk)); got != distinctText("=", "x") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+const overlapText = "Two document paths overlap with each other; must remove or rewrite one of these paths; "
+
+func overlapOf(one, two string) string {
+	return overlapText + "path one: [" + one + "], path two: [" + two + "]"
+}
+
+var updateTargetCases = []struct{ input, want string }{
+	// equal paths, and a path inside another, whatever the actions
+	{"SET a = :w, a = :w", overlapOf("a", "a")},
+	{"ADD n :w, n :w", overlapOf("n", "n")},
+	{"SET a.b = :w, a = :w", overlapOf("a, b", "a")},
+	{"SET a = :w, a.b = :w", overlapOf("a", "a, b")},
+	{"SET a.b.c = :w, a.b = :w", overlapOf("a, b, c", "a, b")},
+	{"SET a.b = :w, a.b = :w", overlapOf("a, b", "a, b")},
+	{"SET a[0] = :w, a[0] = :w", overlapOf("a, [0]", "a, [0]")},
+	{"SET a[0] = :w, a = :w", overlapOf("a, [0]", "a")},
+	{"SET a[0].b = :w, a[0] = :w", overlapOf("a, [0], b", "a, [0]")},
+	{"SET a = :w REMOVE a", overlapOf("a", "a")},
+	{"REMOVE a, a", overlapOf("a", "a")},
+	{"REMOVE a.b, a", overlapOf("a, b", "a")},
+	{"REMOVE a[0], a[0]", overlapOf("a, [0]", "a, [0]")},
+	{"ADD a :w DELETE a :ss", overlapOf("a", "a")},
+	{"DELETE a :ss, a :ss", overlapOf("a", "a")},
+	{"ADD a.b :w DELETE a :ss", overlapOf("a, b", "a")},
+	{"SET a = :w, a = :w, a = :w", overlapOf("a", "a")},
+	// #names are resolved: #n is x
+	{"SET #n = :w, x = :w", overlapOf("x", "x")},
+	{"SET #n = :w, #n.y = :w", overlapOf("x", "x, y")},
+	{"SET #n = :w, #n = :w", overlapOf("x", "x")},
+	// siblings, other indexes, other cases and other names do not overlap
+	{"SET a.b = :w, a.c = :w", ""},
+	{"SET a[0] = :w, a[1] = :w", ""},
+	{"SET a[0].b = :w, a[1].b = :w, a[0].c = :w", ""},
+	{"SET a[0] = :w, a.b = :w", ""},
+	{"SET a = :w, A = :w", ""},
+	{"SET #n = :w, y = :w", ""},
+	{"SET a = a, b = a REMOVE c ADD n :w DELETE s :ss", ""},
+	// the actions go from the last to the first: a #name that is not declared in a target is
+	// reached, or not, before the overlap is
+	{"SET #m = :w, a = :w, a = :w", overlapOf("a", "a")},
+	{"SET a = :w, a = :w, #m = :w", undeclaredName("#m")},
+	{"SET a = :w, #m = :w, a = :w", undeclaredName("#m")},
+	{"SET a = :w, a.#m = :w, a = :w", undeclaredName("#m")},
+	{"SET #m.x = :w, a = :w, a = :w", overlapOf("a", "a")},
+	{"REMOVE a, #m, a", undeclaredName("#m")},
+	{"REMOVE #m, a, a", overlapOf("a", "a")},
+	{"ADD a :w, a :w, #m :w", undeclaredName("#m")},
+	{"SET #n = :w, #m = :w, x = :w", undeclaredName("#m")},
+	{"SET #m = :w, #n = :w, x = :w", overlapOf("x", "x")},
+	// a #name is one attribute name, not a path: "x.y" and "[0]" are names, whatever they contain
+	{"SET #q = :w, x.y = :w", ""},
+	{"SET #z = :w, a[0] = :w", ""},
+	{"SET #q = :w, #q = :w", overlapOf("x.y", "x.y")},
+	// a name in an operand is not a target's: the caller reads those after
+	{"SET a = :w, a = #m", overlapOf("a", "a")},
+	{"SET a = #m", ""},
+}
+
+func TestCheckUpdateTargets(t *testing.T) {
+	for _, tc := range updateTargetCases {
+		if detail := CheckSyntax(UpdateSyntax, tc.input); detail != "" {
+			t.Fatalf("%q: the text must parse, syntax error %s", tc.input, detail)
+		}
+
+		p := NewUpdateParser(NewLexer(tc.input))
+		stmt := p.ParseUpdateExpression()
+
+		aliases := map[string]string{"#n": "x", "#q": "x.y", "#z": "[0]"}
+
+		if got := operandErrorText(CheckUpdateTargets(stmt, aliases)); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	if err := CheckUpdateTargets(nil, nil); err != nil {
+		t.Fatalf("got %v", err)
+	}
+
+	// a typed nil action in the tree is skipped
+	typed := &UpdateStatement{Expression: &UpdateExpression{Expressions: []Expression{(*ActionExpression)(nil)}}}
+	if err := CheckUpdateTargets(typed, nil); err != nil {
 		t.Fatalf("got %v", err)
 	}
 }

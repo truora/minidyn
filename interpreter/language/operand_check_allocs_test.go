@@ -2,7 +2,11 @@
 
 package language
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/truora/minidyn/types"
+)
 
 // A valid update is checked without allocating: it runs up to four times per UpdateItem.
 func TestCheckUpdateOperandsDoesNotAllocate(t *testing.T) {
@@ -16,6 +20,65 @@ func TestCheckUpdateOperandsDoesNotAllocate(t *testing.T) {
 
 	if allocs := testing.AllocsPerRun(100, func() { _ = CheckUpdateOperands(stmt, chk) }); allocs != 0 {
 		t.Fatalf("got %v allocations, want 0", allocs)
+	}
+}
+
+// The check of the targets of a valid update, and of the operands of a valid condition, allocate
+// nothing either.
+func TestCheckTargetsAndConditionDoNotAllocate(t *testing.T) {
+	p := NewUpdateParser(NewLexer("SET a = :w + :w, b.c = :w, d[0] = :w, d[1] = :w REMOVE e, f.g ADD n :w DELETE s :ss"))
+	stmt := p.ParseUpdateExpression()
+	aliases := map[string]string{"#n": "x"}
+
+	if err := CheckUpdateTargets(stmt, aliases); err != nil {
+		t.Fatalf("got %v", err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckUpdateTargets(stmt, aliases) }); allocs != 0 {
+		t.Fatalf("targets: got %v allocations, want 0", allocs)
+	}
+
+	cp := NewParser(NewLexer("a = :w AND b BETWEEN :w AND :two AND c IN (:w, d) AND begins_with(e, f) AND contains(g, :v)"))
+	cond := cp.ParseConditionalExpression()
+	chk := OperandChecker{CheckNames: true, Values: operandValues()}
+
+	if err := CheckConditionOperands(cond.Expression, chk); err != nil {
+		t.Fatalf("got %v", err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckConditionOperands(cond.Expression, chk) }); allocs != 0 {
+		t.Fatalf("condition: got %v allocations, want 0", allocs)
+	}
+}
+
+// The order of two number bounds parses each once and allocates nothing for the spellings without
+// a fractional part ("1e1", "+1"); one with a point ("1.0") costs the one string join of
+// types.ParseDecimal per bound, no more.
+func TestCheckBetweenNumberSpellingsDoNotAllocate(t *testing.T) {
+	values := map[string]*types.Item{
+		":a": {N: new("1.0")}, ":b": {N: new("1e1")}, ":c": {N: new("+1")},
+	}
+	cp := NewParser(NewLexer("y BETWEEN :c AND :b AND z BETWEEN :c AND :c"))
+	cond := cp.ParseConditionalExpression()
+	chk := OperandChecker{CheckNames: true, Values: values}
+
+	if err := CheckConditionOperands(cond.Expression, chk); err != nil {
+		t.Fatalf("got %v", err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckConditionOperands(cond.Expression, chk) }); allocs != 0 {
+		t.Fatalf("got %v allocations, want 0", allocs)
+	}
+
+	cp = NewParser(NewLexer("x BETWEEN :a AND :b"))
+	cond = cp.ParseConditionalExpression()
+
+	if err := CheckConditionOperands(cond.Expression, chk); err != nil {
+		t.Fatalf("got %v", err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckConditionOperands(cond.Expression, chk) }); allocs > 1 {
+		t.Fatalf("1.0: got %v allocations, want at most 1", allocs)
 	}
 }
 

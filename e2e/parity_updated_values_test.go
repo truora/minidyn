@@ -138,9 +138,9 @@ func TestE2E_UpdatedValues(t *testing.T) {
 		RunE2E(t, updatedValuesRun(updatedValuesCases))
 	})
 
-	// DynamoDB rejects a path written twice; minidyn accepts it (#164).
+	// DynamoDB rejects a path written twice (#164).
 	t.Run("PathWrittenTwice", func(t *testing.T) {
-		RunE2EKnown(t, "#164", updatedValuesRun([]updatedValuesCase{
+		RunE2E(t, updatedValuesRun([]updatedValuesCase{
 			{expr: "SET #n = :one, #n = :one"},
 			{expr: "SET #m.#n = :one, #m = :str"},
 		}))

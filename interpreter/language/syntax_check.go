@@ -42,6 +42,11 @@ func CheckSyntax(kind SyntaxKind, input string) string {
 	return c.detail
 }
 
+// RedundantParentheses is what CheckSyntax returns, in place of the detail of a token, for a
+// parenthesized expression that holds only another one: DynamoDB words it as a complaint of its
+// own, not as a syntax error, so the caller must not give it the "Syntax error; " prefix.
+const RedundantParentheses = "The expression has redundant parentheses;"
+
 type syntaxTokenKind int
 
 const (
@@ -173,6 +178,29 @@ type syntaxChecker struct {
 	toks   []syntaxToken
 	pos    int
 	detail string
+	// lastGroupOpen and lastGroupClose are the token positions of the parentheses of the group
+	// closed last, which tell a group that holds only another group (RedundantParentheses).
+	lastGroupOpen, lastGroupClose int
+	// redundantOperand is set by a redundant group around a bare operand, which is a condition
+	// only if a comparison follows it: DynamoDB reports the parentheses then, and a syntax error
+	// at the next token when none does.
+	redundantOperand bool
+	// callDepth is how many function calls the checker is inside, and redundantInCall whether a
+	// redundant group was read in the innermost one: DynamoDB reports it when that call closes.
+	callDepth       int
+	redundantInCall bool
+}
+
+// redundant records a redundant group: DynamoDB's error, unless the checker is inside a call,
+// whose closing parenthesis comes first.
+func (c *syntaxChecker) redundant() {
+	switch {
+	case c.failed():
+	case c.callDepth > 0:
+		c.redundantInCall = true
+	default:
+		c.detail = RedundantParentheses
+	}
 }
 
 func (c *syntaxChecker) cur() syntaxToken { return c.toks[c.pos] }
@@ -210,6 +238,28 @@ func (c *syntaxChecker) fail() {
 	}
 
 	c.detail = `token: "` + c.cur().text + `", near: "` + c.input[start:end] + `"`
+}
+
+// closeGroup takes the closing parenthesis of the group opened at toks[open], or fails at the
+// current token, and reports whether the group is redundant: its whole content is another group.
+func (c *syntaxChecker) closeGroup(open int) (redundant bool) {
+	if !c.expectSymbol(")") {
+		return false
+	}
+
+	closeAt := c.pos - 1
+	redundant = c.lastGroupOpen == open+1 && c.lastGroupClose == closeAt-1
+	c.lastGroupOpen, c.lastGroupClose = open, closeAt
+
+	return redundant
+}
+
+// closeOperandGroup is closeGroup for a group that can only be an operand: a redundant one is
+// DynamoDB's error as it reads the closing parenthesis, ahead of whatever follows in the text.
+func (c *syntaxChecker) closeOperandGroup(open int) {
+	if c.closeGroup(open) {
+		c.redundant()
+	}
 }
 
 // expectSymbol takes the symbol or fails at the current token.
@@ -320,6 +370,16 @@ func (c *syntaxChecker) comparison() operandKind {
 
 	t := c.cur()
 
+	if c.redundantOperand {
+		c.redundantOperand = false
+
+		if t.kind == synSymbol && comparisonOperators[t.text] || c.curIsKeyword("BETWEEN") || c.curIsKeyword("IN") {
+			c.redundant()
+
+			return left
+		}
+	}
+
 	switch {
 	case t.kind == synSymbol && comparisonOperators[t.text]:
 		return c.comparisonRest(left, func() {
@@ -398,11 +458,21 @@ func (c *syntaxChecker) operandOrGroup() operandKind {
 		return c.operand()
 	}
 
+	open := c.pos
+
 	c.next()
 
 	kind := c.or()
-	if !c.failed() {
-		c.expectSymbol(")")
+	if c.failed() {
+		return kind
+	}
+
+	if c.closeGroup(open) && !c.failed() {
+		if kind != operandValue {
+			c.redundant()
+		} else {
+			c.redundantOperand = true
+		}
 	}
 
 	return kind
@@ -418,11 +488,13 @@ func (c *syntaxChecker) operand() operandKind {
 
 		return operandValue
 	case c.curIsSymbol("("):
+		open := c.pos
+
 		c.next()
 		c.operand()
 
 		if !c.failed() {
-			c.expectSymbol(")")
+			c.closeOperandGroup(open)
 		}
 
 		return operandValue
@@ -436,7 +508,19 @@ func (c *syntaxChecker) operand() operandKind {
 			return operandCall
 		}
 
+		outer := c.redundantInCall
+		c.redundantInCall = false
+		c.callDepth++
+
 		c.operandList()
+
+		c.callDepth--
+
+		if c.redundantInCall && !c.failed() {
+			c.detail = RedundantParentheses
+		}
+
+		c.redundantInCall = outer
 
 		return operandCall
 	}
@@ -596,6 +680,8 @@ func (c *syntaxChecker) setOperand(allowSum bool) bool {
 		return false
 	}
 
+	open := c.pos
+
 	c.next()
 
 	isSum := c.setOperand(allowSum)
@@ -614,7 +700,7 @@ func (c *syntaxChecker) setOperand(allowSum bool) bool {
 	}
 
 	if !c.failed() {
-		c.expectSymbol(")")
+		c.closeOperandGroup(open)
 	}
 
 	return isSum

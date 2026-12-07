@@ -288,7 +288,7 @@ var validSyntaxCases = []struct {
 	{ConditionSyntax, "NOT attribute_exists(a)"},
 	{ConditionSyntax, "a = :v AND b = :v OR c = :v"},
 	{ConditionSyntax, "(a = :v AND (b = :v))"},
-	{ConditionSyntax, "((a = :v))"},
+	{ConditionSyntax, "((a = :v) AND (b = :v))"},
 	{ConditionSyntax, "a IN (:v, :v)"},
 	{ConditionSyntax, "a IN (:v, (:v))"},
 	{ConditionSyntax, "a IN (size(a))"},
@@ -330,12 +330,12 @@ var validSyntaxCases = []struct {
 	{ConditionSyntax, ":v = a"},
 	{ConditionSyntax, ":v = :v"},
 	{ConditionSyntax, "(a) = (b)"},
-	{ConditionSyntax, "((a)) = :v"},
-	{ConditionSyntax, "a = ((:v))"},
+	{ConditionSyntax, "((a) = :v)"},
+	{ConditionSyntax, "a = (:v)"},
 	{ConditionSyntax, "name = :v"},
 	{ConditionSyntax, "a = a"},
 	{UpdateSyntax, "SET a = (:v)"},
-	{UpdateSyntax, "SET a = ((:v))"},
+	{UpdateSyntax, "SET a = ((:v) + :v)"},
 	{UpdateSyntax, "SET a = (:v + :v)"},
 	{UpdateSyntax, "SET a = (:v) + :v"},
 	{UpdateSyntax, "SET a = :v + (:v)"},
@@ -432,6 +432,120 @@ func TestParserAcceptsWhatSyntaxCheckAccepts(t *testing.T) {
 		// A repeated clause is the parser's to report, not the syntax's.
 		if len(errs) != 0 && !strings.HasPrefix(errs[0], "duplicate update clause") {
 			t.Errorf("parsing %q (kind %d): %v", tt.input, tt.kind, errs)
+		}
+	}
+}
+
+// DynamoDB Local rejects a parenthesized expression that holds only another parenthesized one, the
+// moment it reads the second closing parenthesis (probed with the same texts, #164): before every
+// other error of the text that comes after it, and after any syntax error that comes before. A
+// function call's and an IN list's parentheses are not groups.
+var redundantParenthesesCases = []struct {
+	kind  SyntaxKind
+	input string
+}{
+	{ConditionSyntax, "((attribute_exists(n)))"},
+	{ConditionSyntax, "((a = :v))"},
+	{ConditionSyntax, "((a)) = :v"},
+	{ConditionSyntax, "a = ((:v))"},
+	{ConditionSyntax, "(((a = :v)))"},
+	{ConditionSyntax, "( ( a = :v ) )"},
+	{ConditionSyntax, "(a = :v) AND ((b = :v))"},
+	{ConditionSyntax, "NOT ((a = :v))"},
+	{ConditionSyntax, "((size(a))) = :v"},
+	{ConditionSyntax, "a IN (((:v)))"},
+	{ConditionSyntax, "a IN ((:v), ((:v)))"},
+	{ConditionSyntax, "a BETWEEN ((:v)) AND :v"},
+	{ConditionSyntax, "attribute_exists(((a)))"},
+	{ConditionSyntax, "size(((a))) = :v"},
+	{ConditionSyntax, "(((a = :v AND b = :v)) OR c = :v)"},
+	{ConditionSyntax, "((a = :v) AND ((b = :v)))"},
+	{ConditionSyntax, "(((a) = :v))"},
+	{ConditionSyntax, "((a = :v)) AND a = = :v"},
+	{ConditionSyntax, "((a)) = :v $"},
+	{ConditionSyntax, "(((a))) = :v"},
+	{ConditionSyntax, "(((a)) = :v)"},
+	{ConditionSyntax, "a = ((n)) $"},
+	{ConditionSyntax, "a = ((n)) AND b = = :v"},
+	{ConditionSyntax, "((attribute_exists(n))) $"},
+	{ConditionSyntax, "attribute_exists(((n))) $"},
+	{ConditionSyntax, "a IN (((:v)) $"},
+	{ConditionSyntax, "contains(((a)), :v) $"},
+	{ConditionSyntax, "contains(a, ((:v))) $"},
+	{UpdateSyntax, "SET a = if_not_exists(((n))) $"},
+	{ConditionSyntax, "((a = :v)) AND"},
+	{ConditionSyntax, "((a = :v)) $"},
+	{ConditionSyntax, "((a = :v))) AND"},
+	{ConditionSyntax, "((a = :v)) AND (b"},
+	{UpdateSyntax, "SET a = ((n))"},
+	{UpdateSyntax, "SET a = :v + ((n))"},
+	{UpdateSyntax, "SET a = (((n)))"},
+	{UpdateSyntax, "SET a = ((n + :v))"},
+	{UpdateSyntax, "SET a = (((n) + :v))"},
+	{UpdateSyntax, "SET a = if_not_exists(((n)), :v)"},
+	{UpdateSyntax, "SET a = (n) + ((:v))"},
+	{UpdateSyntax, "SET a = ((n)), b = = :v"},
+	{UpdateSyntax, "SET a = ((n)) b"},
+	{UpdateSyntax, "SET a = ((n))) "},
+}
+
+// A group that holds a comparison, a sum or two groups is not redundant, nor are the parentheses
+// of a call or an IN list around a group.
+var parenthesesNotRedundantCases = []struct {
+	kind  SyntaxKind
+	input string
+}{
+	{ConditionSyntax, "(a = :v)"},
+	{ConditionSyntax, "((a) = :v)"},
+	{ConditionSyntax, "((a = :v) AND (b = :v))"},
+	{ConditionSyntax, "(a = :v) AND (b = :v)"},
+	{ConditionSyntax, "((a = :v) OR b = :v)"},
+	{ConditionSyntax, "a IN ((:v))"},
+	{ConditionSyntax, "a IN ((:v), :v)"},
+	{ConditionSyntax, "size((a)) = :v"},
+	{ConditionSyntax, "attribute_exists((a))"},
+	{ConditionSyntax, "contains((a), (:v))"},
+	{UpdateSyntax, "SET a = (n)"},
+	{UpdateSyntax, "SET a = (n + :v)"},
+	{UpdateSyntax, "SET a = ((n) + :v)"},
+	{UpdateSyntax, "SET a = if_not_exists((n), :v)"},
+}
+
+func TestCheckSyntaxRejectsRedundantParentheses(t *testing.T) {
+	for _, tt := range redundantParenthesesCases {
+		if got := CheckSyntax(tt.kind, tt.input); got != RedundantParentheses {
+			t.Errorf("CheckSyntax(%d, %q) = %q, want %q", tt.kind, tt.input, got, RedundantParentheses)
+		}
+	}
+
+	for _, tt := range parenthesesNotRedundantCases {
+		if got := CheckSyntax(tt.kind, tt.input); got != "" {
+			t.Errorf("CheckSyntax(%d, %q) = %q, want no error", tt.kind, tt.input, got)
+		}
+	}
+}
+
+// A syntax error that comes before the second closing parenthesis is the one reported.
+func TestCheckSyntaxReportsEarlierSyntaxErrorBeforeRedundantParentheses(t *testing.T) {
+	for input, want := range map[string]string{
+		"a = = :v AND ((b = :v))":    `token: "=", near: "= = :v"`,
+		"AND ((a = :v))":             `token: "AND", near: "AND ("`,
+		"(a AND ((b = :v))":          `token: "AND", near: "a AND ("`,
+		"((a = ))":                   `token: ")", near: "= ))"`,
+		"((n)))":                     `token: ")", near: "))"`,
+		"((n))":                      `token: "<EOF>", near: ")"`,
+		"((n)) AND":                  `token: "AND", near: ") AND"`,
+		"((n)) $":                    `token: "$", near: ") $"`,
+		"((n)) )":                    `token: ")", near: ") )"`,
+		"(((n)))":                    `token: "<EOF>", near: ")"`,
+		"((attribute_exists(n)) $":   `token: "$", near: ") $"`,
+		"contains(((a)), $":          `token: "$", near: ", $"`,
+		"size(((a)) = :v":            `token: "=", near: ") = :v"`,
+		"attribute_exists(((n)) AND": `token: "AND", near: ") AND"`,
+		"a = ((n = :v))":             `token: "=", near: "n = :v"`,
+	} {
+		if got := CheckSyntax(ConditionSyntax, input); got != want {
+			t.Errorf("CheckSyntax(%q) = %q, want %q", input, got, want)
 		}
 	}
 }

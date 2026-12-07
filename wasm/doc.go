@@ -15,7 +15,13 @@
 // Build it with TinyGo, which makes a module about a quarter of the size the gc toolchain
 // does:
 //
-//	tinygo build -target wasm -o minidyn.wasm ./wasm
+//	make wasm
+//
+// The build gives goroutines a larger stack (TINYGO_STACK_SIZE in the Makefile, 1MB by
+// default), because TinyGo's wasm stack is fixed and long expressions recurse deeply. Without
+// make, run the full command:
+//
+//	tinygo build -target wasm -stack-size 1MB -o minidyn.wasm ./wasm
 //
 // and load it with the wasm_exec.js of the same TinyGo release. See
 // docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md.

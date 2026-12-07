@@ -1,6 +1,7 @@
 package core
 
 import (
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -14,12 +15,12 @@ import (
 // DynamoDB Local (#242).
 const (
 	msgSearchLimit            = "Limit must be greater than or equal to 1"
-	msgNamesWithoutExpression = "ExpressionAttributeNames can only be specified when using expressions"
-	msgValuesWithoutExpr      = "ExpressionAttributeValues can only be specified when using expressions"
-	msgInvalidNameKey         = "ExpressionAttributeNames contains invalid key: "
-	msgInvalidValueKey        = "ExpressionAttributeValues contains invalid key: "
-	msgUnusedNames            = "Value provided in ExpressionAttributeNames unused in expressions: keys: "
-	msgUnusedValues           = "Value provided in ExpressionAttributeValues unused in expressions: keys: "
+	msgNamesWithoutExpression = MsgNamesOnlyWithExpressions
+	msgValuesWithoutExpr      = MsgValuesOnlyWithExpressions
+	msgInvalidNameKey         = MsgInvalidNameKey + ": "
+	msgInvalidValueKey        = MsgInvalidValueKey + ": "
+	msgUnusedNames            = MsgUnusedNames + ": keys: "
+	msgUnusedValues           = MsgUnusedValues + ": keys: "
 	msgNoKeyCondition         = "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request."
 )
 
@@ -71,11 +72,11 @@ func validateSearchPlaceholdersPresent(input QueryInput) error {
 // name, then one of ExpressionAttributeValues that is not : and a name. Local reports the lowest
 // key; minidyn goes by the sorted keys (D1 level 3: Local's order is its hash order).
 func validateSearchPlaceholderKeys(input QueryInput) error {
-	if name, ok := lowestBadKey(input.Aliases, true); ok {
+	if name, ok := lowestBadKey(maps.Keys(input.Aliases), true); ok {
 		return placeholderKeyError(true, name)
 	}
 
-	if name, ok := lowestBadKey(input.ExpressionAttributeValues, false); ok {
+	if name, ok := lowestBadKey(maps.Keys(input.ExpressionAttributeValues), false); ok {
 		return placeholderKeyError(false, name)
 	}
 
@@ -97,12 +98,12 @@ func placeholderKeyError(isName bool, key string) error {
 	return types.NewError("ValidationException", msg+problem+interpreter.PlaceholderKeyDetail(key), nil)
 }
 
-// lowestBadKey is the lowest key of m that interpreter.PlaceholderKeyProblem rejects. It does not
+// lowestBadKey is the lowest of keys that interpreter.PlaceholderKeyProblem rejects. It does not
 // sort the keys: a valid request, the usual one, allocates nothing.
-func lowestBadKey[V any](m map[string]V, isName bool) (string, bool) {
+func lowestBadKey(keys iter.Seq[string], isName bool) (string, bool) {
 	lowest, found := "", false
 
-	for name := range m {
+	for name := range keys {
 		if interpreter.PlaceholderKeyProblem(isName, name) != "" && (!found || name < lowest) {
 			lowest, found = name, true
 		}

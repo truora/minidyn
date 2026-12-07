@@ -4,7 +4,6 @@ package main
 
 import (
 	"net/http"
-	"strings"
 	"syscall/js"
 	"testing"
 
@@ -14,6 +13,10 @@ import (
 )
 
 const target = "DynamoDB_20120810."
+
+// unknownOperation is the answer to an operation minidyn does not implement, and to a call with no
+// target (#400).
+const unknownOperation = `{"__type":"UnknownOperationException","message":"An unknown operation was requested."}`
 
 // call runs minidynHandle the way a page does and returns what it gets back.
 func call(t *testing.T, args ...any) (int, string) {
@@ -56,7 +59,7 @@ func TestHandleRejectsUnknownOperations(t *testing.T) {
 
 	status, body := call(t, target+"DropEverything", `{}`)
 	require.Equal(t, 400, status)
-	require.Equal(t, "unsupported operation", strings.TrimSpace(body))
+	require.JSONEq(t, unknownOperation, body)
 }
 
 // A page that forgets an argument gets an error response, not a crashed engine.
@@ -65,7 +68,7 @@ func TestHandleWithoutArguments(t *testing.T) {
 
 	status, body := call(t)
 	require.Equal(t, 400, status)
-	require.Equal(t, "unsupported operation", strings.TrimSpace(body))
+	require.JSONEq(t, unknownOperation, body)
 
 	status, _ = call(t, target+"ListTables")
 	require.Equal(t, 400, status)
@@ -86,7 +89,7 @@ func TestHandleReadsUndefinedAndNullAsMissing(t *testing.T) {
 
 	status, body := call(t, js.Null(), `{}`)
 	require.Equal(t, 400, status)
-	require.Equal(t, "unsupported operation", strings.TrimSpace(body))
+	require.JSONEq(t, unknownOperation, body)
 }
 
 // The likely mistake is passing the request as an object instead of its JSON text: the answer

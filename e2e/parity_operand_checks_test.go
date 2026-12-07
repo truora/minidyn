@@ -336,12 +336,19 @@ func TestE2E_OperandChecks(t *testing.T) {
 
 	// the update is checked in full before the condition, joined by " || "
 	updateAndCondition := func(ctx context.Context, client *dynamodb.Client, text string) error {
-		update, condition, _ := strings.Cut(text, " || ")
+		update, condition, hasCondition := strings.Cut(text, " || ")
 
-		_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-			TableName: &table, Key: key, UpdateExpression: optional(update), ConditionExpression: optional(condition),
+		in := &dynamodb.UpdateItemInput{
+			TableName: &table, Key: key, UpdateExpression: optional(update),
 			ExpressionAttributeValues: operandValues(text), ExpressionAttributeNames: names(text),
-		})
+		}
+
+		// A text with no " || " has no condition: an empty one is sent as ConditionExpression "" (#336).
+		if hasCondition {
+			in.ConditionExpression = optional(condition)
+		}
+
+		_, err := client.UpdateItem(ctx, in)
 
 		return err
 	}

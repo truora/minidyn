@@ -13,11 +13,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A transactional ConditionCheck or Get with an invalid key fails as a ValidationException
-// (not as a cancelled transaction, except a key type mismatch: a ConditionCheck item is cancelled
-// with ValidationError, and a Get cancels the transaction with no reasons, #367), with the message
-// of the same key in a GetItem. This pins current behavior; DynamoDB Local answers
-// TransactionCanceledException for most TransactGetItems key errors (see #181).
+// A transactional ConditionCheck or Get with an invalid key fails as a ValidationException, with
+// the message of the same key in a GetItem. Two kinds of problem are a cancelled transaction, as on
+// DynamoDB Local: a key type mismatch (a ConditionCheck item is cancelled with ValidationError, #274)
+// and, for a Get only, a key of the wrong shape (the transaction is cancelled with no reasons, #367,
+// #181).
 func TestServerTransactInvalidKeys(t *testing.T) {
 	cli := newPokemonsClient(t)
 	putNamedItem(t, cli, "001", "Bulbasaur")
@@ -98,9 +98,9 @@ func requireTransactKeyErrors(t *testing.T, cli *dynamodb.Client, table string, 
 			_, err := cli.TransactGetItems(context.Background(), &dynamodb.TransactGetItemsInput{
 				TransactItems: []ddbtypes.TransactGetItem{{Get: &ddbtypes.Get{TableName: aws.String(table), Key: tt.key}}},
 			})
-			if tt.name == "WrongType" || tt.name == "WrongRangeType" {
-				// DynamoDB cancels the transaction, with no reason per item (#367).
-				requireGetKeyTypeMismatch(t, err, tt.want)
+			if getKeyCancels(tt.name) {
+				// DynamoDB cancels the transaction, with no reason per item (#367, #181).
+				requireGetKeyCancellation(t, err, tt.want)
 
 				return
 			}
@@ -110,10 +110,22 @@ func requireTransactKeyErrors(t *testing.T, cli *dynamodb.Client, table string, 
 	}
 }
 
-// requireGetKeyTypeMismatch requires the TransactionCanceledException DynamoDB Local answers a
-// TransactGetItems with whose key has a scalar of the wrong type: the text of the type mismatch as
-// the message of the exception, and no cancellation reasons.
-func requireGetKeyTypeMismatch(t *testing.T, err error, want string) {
+// getKeyCancels reports whether a TransactGetItems with the key problem of the case is cancelled by
+// DynamoDB Local, which does so for a scalar of the wrong type and for a key of the wrong shape; the
+// other problems of a key are a ValidationException.
+func getKeyCancels(name string) bool {
+	switch name {
+	case "WrongType", "WrongRangeType", "NoAttributes", "ExtraAttribute", "NotTheKeyAttribute", "MissingRangeKey":
+		return true
+	}
+
+	return false
+}
+
+// requireGetKeyCancellation requires the TransactionCanceledException DynamoDB Local answers a
+// TransactGetItems with: the text of the key problem as the message of the exception, and no
+// cancellation reasons.
+func requireGetKeyCancellation(t *testing.T, err error, want string) {
 	t.Helper()
 
 	var canceled *ddbtypes.TransactionCanceledException
@@ -226,7 +238,7 @@ func TestServerTransactGetItemsKeyTypeMismatchOrder(t *testing.T) {
 
 			switch {
 			case tt.want != "":
-				requireGetKeyTypeMismatch(t, err, tt.want)
+				requireGetKeyCancellation(t, err, tt.want)
 			case tt.invalid != "":
 				requireValidationError(t, err, tt.invalid)
 			default:

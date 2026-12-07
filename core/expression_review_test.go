@@ -146,8 +146,23 @@ func TestAttributeBytes(t *testing.T) {
 // ValidateReadExpressions checks the names of a read, their 2 MiB and the size of its projection
 // before the key, as GetItem does (#140).
 func TestValidateReadExpressions(t *testing.T) {
-	require.NoError(t, ValidateReadExpressions("a", map[string]string{"#n": "x"}))
-	require.ErrorContains(t, ValidateReadExpressions("a", map[string]string{"#n": ""}), "Empty attribute name for key #n")
-	require.ErrorContains(t, ValidateReadExpressions("a", bigNames(33)), namesBig)
-	require.ErrorContains(t, ValidateReadExpressions(spaces("a", 5000), nil), sizeProj)
+	checked, err := ValidateReadExpressions("a", map[string]string{"#n": "x"})
+	require.NoError(t, err)
+	require.NotNil(t, checked)
+
+	checked, err = ValidateReadExpressions("", nil)
+	require.NoError(t, err)
+	require.Nil(t, checked)
+
+	readErr := func(expr string, names map[string]string) error {
+		_, rErr := ValidateReadExpressions(expr, names)
+
+		return rErr
+	}
+
+	require.ErrorContains(t, readErr("a", map[string]string{"#n": ""}), "Empty attribute name for key #n")
+	require.ErrorContains(t, readErr("a", bigNames(33)), namesBig)
+	require.ErrorContains(t, readErr(spaces("a", 5000), nil), sizeProj)
+	// the syntax of the projection comes before the key of the item (#181)
+	require.ErrorContains(t, readErr("a b", nil), `Invalid ProjectionExpression: Syntax error; token: "b", near: "a b"`)
 }

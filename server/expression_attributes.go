@@ -2,6 +2,13 @@ package server
 
 import "github.com/truora/minidyn/core"
 
+// validateExpressionsPresent is core.ValidateExpressionsPresent: an expression sent as "" and a
+// names or values map sent as {} (#336). The request's *string fields tell "" from absent here;
+// core's inputs hold the text only. values is nil for an operation without them.
+func validateExpressionsPresent(names map[string]string, values map[string]*AttributeValue, exprs ...core.PresentExpression) error {
+	return mapKnownError(core.ValidateExpressionsPresent(core.EmptyMap(names), core.EmptyMap(values), exprs...))
+}
+
 // validateExpressionKeys is core.ValidateExpressionKeys with the keys of the values of a request
 // (see there for the order, UpdateItem and TransactGetItems).
 func validateExpressionKeys(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {

@@ -295,8 +295,12 @@ func (i *index) snapshot() indexSnapshot {
 }
 
 func (i *index) restore(s indexSnapshot) {
-	i.sortedKeys = s.sortedKeys
-	i.refs = s.refs
+	// copies, so the snapshot can be restored again (see Table.Restore)
+	i.sortedKeys = make([]string, len(s.sortedKeys))
+	copy(i.sortedKeys, s.sortedKeys)
+
+	i.refs = make(map[string]string, len(s.refs))
+	maps.Copy(i.refs, s.refs)
 	i.ordered = nil
 }
 

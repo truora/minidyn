@@ -16,7 +16,37 @@ import (
 func rawTargetAnswer(t *testing.T, endpoint, target string, wantNamespace bool) (status int, code, message string, hasID bool) {
 	t.Helper()
 
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{}`))
+	status, typ, message, hasID := rawPost(t, endpoint, target, `{}`)
+	// Local namespaces the code; minidyn writes it bare.
+	require.Equal(t, wantNamespace, strings.HasPrefix(typ, "com.amazonaws.dynamodb.v20120810#"), typ)
+
+	return status, typ[strings.LastIndexByte(typ, '#')+1:], message, hasID
+}
+
+// rawPost posts body with the given X-Amz-Target and a static auth header, as the SDK never sends it
+// (a wrong target, a null, a missing or an empty member the SDK leaves out), and returns the
+// status, the error type as the answer spells it (with its namespace, if any) and the message,
+// plus whether it carries an x-amzn-RequestId.
+func rawPost(t *testing.T, endpoint, target, body string) (status int, typ, message string, hasID bool) {
+	t.Helper()
+
+	status, parsed, hasID := rawPostJSON(t, endpoint, target, body)
+
+	typ, _ = parsed["__type"].(string)
+
+	msg, ok := parsed["Message"].(string)
+	if !ok {
+		msg, _ = parsed["message"].(string)
+	}
+
+	return status, typ, msg, hasID
+}
+
+// rawPostJSON is rawPost returning the answer's JSON object whole.
+func rawPostJSON(t *testing.T, endpoint, target, body string) (status int, parsed map[string]any, hasID bool) {
+	t.Helper()
+
+	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(body))
 	require.NoError(t, err)
 
 	req.Header.Set("Content-Type", "application/x-amz-json-1.0")
@@ -31,27 +61,12 @@ func rawTargetAnswer(t *testing.T, endpoint, target string, wantNamespace bool) 
 
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 
-	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(raw, &parsed), string(raw))
 
-	require.NoError(t, json.Unmarshal(body, &parsed))
-
-	typ, _ := parsed["__type"].(string)
-	// Local namespaces the code; minidyn writes it bare.
-	require.Equal(t, wantNamespace, strings.HasPrefix(typ, "com.amazonaws.dynamodb.v20120810#"), typ)
-
-	if i := strings.LastIndexByte(typ, '#'); i >= 0 {
-		typ = typ[i+1:]
-	}
-
-	msg, ok := parsed["Message"].(string)
-	if !ok {
-		msg, _ = parsed["message"].(string)
-	}
-
-	return resp.StatusCode, typ, msg, resp.Header.Get("x-amzn-RequestId") != ""
+	return resp.StatusCode, parsed, resp.Header.Get("x-amzn-RequestId") != ""
 }
 
 // A target that is not a known DynamoDB_20120810.<Operation> is answered by minidyn with 400

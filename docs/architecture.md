@@ -324,6 +324,14 @@ ADRs for the layers:
     BS contains duplicates."). A Number Set compares its members by value, so
     `1`, `1.0`, `01`, `1E0` are one member, and so are `0` and `-0`. The
     attribute path is minidyn's detail after ` | `;
+  - a null or empty member that only raw JSON can send (#417): a null `TableName`,
+    a null `NonKeyAttributes` entry, a key schema element with `KeyType` or
+    `AttributeName` left out or empty. The SDK types the server decodes into
+    cannot tell them apart, so CreateTable and UpdateTable decode their JSON
+    again into pointer shapes (`server/raw_shape.go`) and set
+    `AttributeNameEmpty`/`KeyTypeEmpty` on core's key schema elements (the SDK
+    client never does, so empty means left out there); core owns the checks and
+    texts (D2, D4);
   - a null member of a String, Number or Binary Set (#281), which only raw JSON
     can send: Local words the SS one ("An string set may not have a null string
     as a member") and the NS one (a member that is not a number). A String

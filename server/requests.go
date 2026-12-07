@@ -56,6 +56,7 @@ type CreateTableInput struct {
 	Tags                               []ddbtypes.Tag                              `json:"Tags,omitempty"`
 	VectorIndexes                      []ddbtypes.VectorIndex                      `json:"VectorIndexes,omitempty"`
 	WarmThroughput                     *ddbtypes.WarmThroughput                    `json:"WarmThroughput,omitempty"`
+	raw                                *rawTableShape                              `json:"-"`
 }
 
 type Delete struct {
@@ -263,6 +264,7 @@ type UpdateTableInput struct {
 	TableClass                         ddbtypes.TableClass                         `json:"TableClass,omitempty"`
 	VectorIndexUpdates                 []ddbtypes.VectorIndexUpdate                `json:"VectorIndexUpdates,omitempty"`
 	WarmThroughput                     *ddbtypes.WarmThroughput                    `json:"WarmThroughput,omitempty"`
+	raw                                *rawUpdateShape                             `json:"-"`
 }
 
 type WriteRequest struct {

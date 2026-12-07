@@ -37,6 +37,14 @@ var supportedInputs = []reflect.Type{
 
 var attributeValueType = reflect.TypeFor[ddbtypes.AttributeValue]()
 
+// extraFields are members the SDK types do not have, added to a generated struct. They are
+// unexported and never decoded by name: server/raw_shape.go fills them, from the raw JSON, with what
+// the SDK types lose (a null or empty member, #417).
+var extraFields = map[string][]string{
+	"CreateTableInput": {"\traw *rawTableShape `json:\"-\"`"},
+	"UpdateTableInput": {"\traw *rawUpdateShape `json:\"-\"`"},
+}
+
 type generated struct {
 	order []string
 	decls map[string]string
@@ -138,6 +146,8 @@ func generateStruct(gen *generated, t reflect.Type) { //nolint:gocognit,gocyclo 
 
 		fields = append(fields, fmt.Sprintf("\t%s %s %s", f.Name, fieldType, tag))
 	}
+
+	fields = append(fields, extraFields[name]...)
 
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "type %s struct {\n", name)

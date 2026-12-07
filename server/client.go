@@ -373,9 +373,10 @@ func resolvedTable(ref *string) *string {
 
 // checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the
 // first check of the request after an emulated failure (D13), ahead of its expressions and the
-// lookup of the table. A table ARN is checked as DynamoDB Local does (#348).
-func checkTableName(name string) error {
-	return mapKnownError(core.ValidateTableReference(name))
+// lookup of the table. A table ARN is checked as DynamoDB Local does (#348), and a null name, which
+// only raw JSON sends, is not the same as an empty one (#417).
+func checkTableName(name *string) error {
+	return mapKnownError(core.ValidateTableReferenceOf(name))
 }
 
 // getTable returns the named table. Callers must hold c.mu.
@@ -417,6 +418,9 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 		OnDemandThroughput:        mapOnDemandThroughput(input.OnDemandThroughput),
 	}
 
+	gsis, lsis := mapGSI(input.GlobalSecondaryIndexes), mapLSI(input.LocalSecondaryIndexes)
+	input.raw.apply(primary.KeySchema, gsis, lsis)
+
 	// DynamoDB reads the shape of the key schema before the attribute definitions
 	if err := table.ValidateCreateKeySchema(primary.KeySchema); err != nil {
 		return nil, mapKnownError(err)
@@ -436,7 +440,7 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 		return nil, mapKnownError(err)
 	}
 
-	if err := table.AddIndexes(mapGSI(input.GlobalSecondaryIndexes), mapLSI(input.LocalSecondaryIndexes)); err != nil {
+	if err := table.AddIndexes(gsis, lsis); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -462,7 +466,7 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 		return nil, ferr
 	}
 
-	if err := checkTableName(tableName); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -471,11 +475,14 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 		return nil, &ddbtypes.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
 	}
 
+	updates := mapGSIUpdate(input.GlobalSecondaryIndexUpdates)
+	input.raw.apply(updates)
+
 	desc, err := table.UpdateTable(tableName, &types.UpdateTableInput{
 		AttributeDefinitions:        mapAttributeDefinitions(input.AttributeDefinitions),
 		BillingMode:                 toStringPtr(string(input.BillingMode)),
 		DeletionProtectionEnabled:   input.DeletionProtectionEnabled,
-		GlobalSecondaryIndexUpdates: mapGSIUpdate(input.GlobalSecondaryIndexUpdates),
+		GlobalSecondaryIndexUpdates: updates,
 		OnDemandThroughput:          mapOnDemandThroughput(input.OnDemandThroughput),
 		ProvisionedThroughput:       mapProvisionedThroughput(input.ProvisionedThroughput),
 		UnsupportedChanges:          types.HasUnsupportedUpdateTableChanges(input),
@@ -497,7 +504,7 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 		return nil, ferr
 	}
 
-	if err := checkTableName(tableName); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -531,7 +538,7 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 		return nil, ferr
 	}
 
-	if err := checkTableName(tableName); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -648,7 +655,7 @@ func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItem
 		return nil, ferr
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -727,7 +734,7 @@ func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*D
 		return nil, ferr
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -833,7 +840,7 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 		return nil, ferr
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -946,7 +953,7 @@ func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*G
 		return nil, nil, ferr
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, nil, err
 	}
 
@@ -1013,7 +1020,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 		return nil, ferr
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -1100,7 +1107,7 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 		return nil, ferr
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
+	if err := checkTableName(input.TableName); err != nil {
 		return nil, err
 	}
 
@@ -1651,7 +1658,7 @@ func (c *Client) prepareTransact(items []TransactWriteItem) (*core.Undo, error) 
 			checked[tableName] = struct{}{}
 
 			// where DynamoDB Local looks the table up, a name it does not accept fails first
-			if err := checkTableName(tableName); err != nil {
+			if err := checkTableName(&tableName); err != nil {
 				undo.Release()
 
 				return nil, err

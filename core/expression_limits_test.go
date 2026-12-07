@@ -282,7 +282,13 @@ func TestValidateWriteValues_expressionLimits(t *testing.T) {
 	cond := func(e string) []interpreter.LabeledExpression {
 		return []interpreter.LabeledExpression{{Label: "ConditionExpression", Expression: e}}
 	}
+	// A condition that is "" is one the request did not send, as LabeledWriteExpressions leaves it
+	// out: a sent "" is an error (#336).
 	upd := func(u, c string) []interpreter.LabeledExpression {
+		if c == "" {
+			return []interpreter.LabeledExpression{{Label: "UpdateExpression", Expression: u}}
+		}
+
 		return []interpreter.LabeledExpression{{Label: "UpdateExpression", Expression: u}, {Label: "ConditionExpression", Expression: c}}
 	}
 

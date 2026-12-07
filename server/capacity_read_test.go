@@ -108,6 +108,15 @@ func (tt readCase) run(t *testing.T, client *Client) *ConsumedCapacity {
 	}
 
 	if tt.key == "" {
+		// An empty map is rejected when the request has an expression (#336): leave it out.
+		if len(values) == 0 {
+			values = nil
+		}
+
+		if len(names) == 0 {
+			names = nil
+		}
+
 		out, err := client.Scan(ctx, &ScanInput{
 			TableName: aws.String("rcap"), IndexName: index,
 			FilterExpression: filter, ProjectionExpression: projection,

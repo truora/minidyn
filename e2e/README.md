@@ -262,6 +262,32 @@ engine's behavior separately:
   asserts the error on minidyn and the cancellation on Local. The exact
   message text of the nested path is taken from the documented shape, and
   verification against real DynamoDB is tracked in #224.
+- **An `X-Amz-Target` that is not `DynamoDB_20120810.<Operation>`**
+  (`TestE2E_TargetPrefix`, #408). minidyn answers every such target (a wrong
+  service prefix like `Foo_2012.ListTables`, `a.b.ListTables`, `.ListTables`
+  or the wrongly cased `dynamodb_20120810.ListTables`, an old version, an
+  unknown operation, and a missing, empty or dot-less target) with 400
+  `UnknownOperationException` ("An unknown operation was requested."), and any
+  other `DynamoDB_` prefix (for example an old version,
+  `DynamoDB_20111205.ListTables`) adds ` | reason: minidyn serves only
+  DynamoDB_20120810`. Reasons: the
+  [Common Errors page](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/CommonErrors.html)
+  names `UnknownOperationException` for an action that is not recognized or
+  not supported by the API version; `InvalidAction` is the AWS Query
+  protocol's error, not the JSON protocol DynamoDB uses; and ScyllaDB
+  Alternator's `test_manual_requests.py::test_unknown_operation`, run against
+  AWS, expects a 400 `UnknownOperationException` for a bogus target. DynamoDB
+  Local differs, and the test asserts its own answer: 400 `InvalidAction` for
+  a wrong prefix or version ("The action or operation requested is invalid.
+  Verify that the action is typed correctly.", and "DynamoDB Local does not
+  support v1 API." for `DynamoDB_20111205`), and 500 `InternalFailure` for a
+  target with no dot, an empty one or one with nothing after the dot. Real
+  DynamoDB probably serves the 2011 API for the old version, which minidyn
+  does not emulate. Every answer of both carries an `x-amzn-RequestId`. Local
+  writes `__type` with the `com.amazonaws.dynamodb.v20120810#` namespace and
+  `Message` with a capital; minidyn, like all its errors, writes the bare code
+  and `message`, which the test normalizes. Verification against real
+  DynamoDB is tracked in #224.
 - **A `null` entry in the `TransactItems` of `TransactWriteItems`**
   (`TestE2E_TransactWriteNullEntry`). DynamoDB Local answers `500
   InternalFailure` ("The request processing has failed because of an unknown

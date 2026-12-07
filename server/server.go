@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
+
+	"github.com/truora/minidyn/types"
 )
 
 // Server implements http.Handler for DynamoDB JSON API subset.
@@ -23,11 +26,72 @@ func NewServer() *Server {
 	return &Server{client: NewClient()}
 }
 
+// targetPrefix is the service prefix of every X-Amz-Target DynamoDB accepts: the service name and
+// the API version.
+const targetPrefix = "DynamoDB_20120810"
+
+// unknownOperationError is DynamoDB's answer to an operation it does not know, and so to a target
+// that is not a known DynamoDB_20120810.<Operation> (#400, #408). prefix is the part of the target
+// before its last dot, if any.
+//
+// A wrong service prefix or version gets the same answer, following the AWS Common Errors page, which
+// names UnknownOperationException for an action that is not recognized or not supported by the API
+// version. DynamoDB Local answers 400 InvalidAction instead (the AWS Query protocol's error, not the
+// JSON protocol's) and a 500 InternalFailure for a target with no dot; those are recorded as Local
+// divergences. ScyllaDB Alternator's test_unknown_operation, run against AWS, expects the 400
+// UnknownOperationException. Real DynamoDB probably serves the 2011 API for DynamoDB_20111205, which
+// minidyn does not emulate; checking it against real DynamoDB is tracked in #224. Any other
+// DynamoDB_ prefix (for example an old version) gets a reason detail (D4), since the text was not
+// written for it.
+func unknownOperationError(prefix string) error {
+	msg := "An unknown operation was requested."
+
+	if prefix != targetPrefix && strings.HasPrefix(prefix, "DynamoDB_") {
+		msg = types.WithDetail(msg, "reason", "minidyn serves only "+targetPrefix)
+	}
+
+	return &smithy.GenericAPIError{Code: "UnknownOperationException", Message: msg}
+}
+
+const hexDigits = "0123456789abcdef"
+
+// newRequestID returns a random version 4 UUID, the shape of the x-amzn-RequestId DynamoDB sends. It
+// allocates only the string.
+func newRequestID() string {
+	hi, lo := rand.Uint64(), rand.Uint64() //nolint:gosec // an id must be unique, not unguessable
+	hi = hi&^(0xf<<12) | 4<<12             // version 4
+	lo = lo&^(3<<62) | 2<<62               // variant 10
+
+	var b [36]byte
+
+	for i, j := 0, 0; i < 36; i++ {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			b[i] = '-'
+			continue
+		}
+
+		var v uint64
+		if j < 16 {
+			v = hi >> (60 - 4*uint(j))
+		} else {
+			v = lo >> (60 - 4*uint(j-16))
+		}
+
+		b[i] = hexDigits[v&0xf]
+		j++
+	}
+
+	return string(b[:])
+}
+
 // ServeHTTP dispatches DynamoDB JSON API requests based on X-Amz-Target.
 //
 //gocyclo:ignore
 //gocognit:ignore
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Assigned, not Set, so the name keeps Local's spelling (Set would canonicalize it).
+	w.Header()["x-amzn-RequestId"] = []string{newRequestID()}
+
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -43,9 +107,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	op := ""
 
 	target := r.Header.Get("X-Amz-Target")
-	if target != "" {
-		parts := strings.Split(target, ".")
-		op = parts[len(parts)-1]
+	prefix := ""
+	// DynamoDB keys on the whole target: another service or version, or no operation, is an
+	// unknown operation (#400, #408).
+	if i := strings.LastIndexByte(target, '.'); i >= 0 {
+		prefix, op = target[:i], target[i+1:]
+		if prefix != targetPrefix {
+			writeError(w, unknownOperationError(prefix))
+			return
+		}
 	}
 
 	decoder := json.NewDecoder(r.Body)
@@ -134,9 +204,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp, err = s.client.TransactGetItems(context.Background(), &input)
 		}
 	default:
-		// DynamoDB answers an operation it does not know, and so a request with no usable target,
-		// with this error (#400).
-		writeError(w, &smithy.GenericAPIError{Code: "UnknownOperationException", Message: "An unknown operation was requested."})
+		writeError(w, unknownOperationError(prefix))
 		return
 	}
 

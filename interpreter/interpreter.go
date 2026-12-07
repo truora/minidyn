@@ -289,8 +289,8 @@ func ExpressionValuePlaceholders(exprs ...string) []string {
 // function that is not one or is used where it is not allowed, a reserved word: #338), then the
 // operands (#368): in a condition one walk from left to right (an undeclared #name, an undefined
 // :value, a function called with the wrong number of operands, one that needs a document path,
-// an operand of a type it does not take), in an update the #names, then the actions from the last
-// to the first. Across expressions it is not the order of ValidateExpressionPlaceholders,
+// an operand of a type it does not take), in an update the #names of the targets, then the #names,
+// :values and operands of the actions from the last to the first. Across expressions it is not the order of ValidateExpressionPlaceholders,
 // which reports every name before any value (#190, a Query).
 func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*types.Item, exprs ...LabeledExpression) error {
 	for _, e := range exprs {
@@ -374,8 +374,9 @@ func ValidateSearchPlaceholders(label, expression string, aliases map[string]str
 // validateOperands is the part of ValidateExpressionsInOrder that comes after the syntax and the
 // static walk: the placeholders the request does not declare, the operand counts, the document
 // paths and the operand types (language.CheckConditionOperands, language.CheckUpdateOperands),
-// which Local reads in one walk. A condition goes from left to right; an update reads every #name
-// first, then its actions from the last to the first (#368). An expression that is a native
+// which Local reads in one walk. A condition goes from left to right; an update reads the #names of
+// its targets first, then the #names, values and operands of its actions from the last to the
+// first (#368, #407). An expression that is a native
 // matcher's text, or does not parse, has only its placeholders checked, the names, then the values.
 func validateOperands(e LabeledExpression, aliases map[string]string, values map[string]*types.Item) error {
 	// An absent expression: nothing to walk, and no lock of the parse caches on every
@@ -393,12 +394,7 @@ func validateOperands(e LabeledExpression, aliases map[string]string, values map
 					return err
 				}
 
-				names, _ := exprPlaceholders(e.Expression)
-				if err := validateDeclaredNames(e.Label, names, aliases); err != nil {
-					return err
-				}
-
-				return wrapOperandError(language.CheckUpdateOperands(pu.stmt, language.OperandChecker{Names: aliases, Values: values}), e.Label)
+				return wrapOperandError(language.CheckUpdateOperands(pu.stmt, language.OperandChecker{Names: aliases, CheckNames: true, Values: values}), e.Label)
 			}
 		} else if pc := parseCondition(e.Expression); len(pc.errs) == 0 && pc.conditional != nil && pc.conditional.Expression != nil {
 			return wrapOperandError(language.CheckConditionOperands(pc.conditional.Expression, language.OperandChecker{

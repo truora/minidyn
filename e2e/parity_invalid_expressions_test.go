@@ -30,12 +30,10 @@ import (
 //   - a comparison, BETWEEN, IN, begins_with, contains, attribute_type or if_not_exists whose first
 //     operand is a document path that another operand repeats, in the same walk.
 //
-// Not compared here, findings of this issue: an update whose three or more paths overlap names, as
+// Not compared here, a finding of this issue: an update whose three or more paths overlap names, as
 // "path two", a path of Local's hash order (#341), so only what comes before it is compared for
-// those; the order of the #names of the operands of an update that has several actions (Local
-// reads the last action first: "SET a = #b, c = #c" names #c); and a repeated clause against a
-// function that is not one in a later one ("SET a = :w REMOVE a SET b = foo(a)": Local reports the
-// function first).
+// those. The order of the #names of the operands and of a repeated clause against the other
+// problems of an update is in parity_update_problem_order_test.go.
 
 // invalidValues declares the values of the catalog a text uses, and the bounds of a BETWEEN.
 func invalidValues(text string) map[string]dynamodbtypes.AttributeValue {

@@ -26,6 +26,12 @@ type Parser struct {
 	// DELETE) that appears more than once, which it reports once the whole text parsed.
 	duplicateClause string
 
+	// actionCount is the number of actions parsed so far, and duplicateActions how many of them
+	// DynamoDB has read when it reports duplicateClause: those up to the end of the clause that
+	// repeats (see DuplicateClauseActions).
+	actionCount      int
+	duplicateActions int
+
 	// updateClauseHeaders tracks SET/ADD/REMOVE/DELETE clause headers for the
 	// current ParseUpdateExpression (each keyword at most once, per DynamoDB).
 	updateClauseHeaders map[TokenType]bool
@@ -166,6 +172,21 @@ func (p *Parser) checkListIndex() {
 // DuplicateClauseError returns DynamoDB's error for an update clause that appears twice, or "".
 func (p *Parser) DuplicateClauseError() string {
 	return p.duplicateClause
+}
+
+// endClause records, for the first clause that repeats, how many actions DynamoDB has read when
+// that clause ends.
+func (p *Parser) endClause(repeated bool) {
+	if repeated && p.duplicateActions < 0 {
+		p.duplicateActions = p.actionCount
+	}
+}
+
+// DuplicateClauseActions is how many of the actions of the update, in the order of the text,
+// DynamoDB has read when it reports DuplicateClauseError: those up to the end of the clause that
+// repeats, whose problems come first. It is only meaningful when DuplicateClauseError is not "".
+func (p *Parser) DuplicateClauseActions() int {
+	return p.duplicateActions
 }
 
 // IndexRangeError returns the error DynamoDB reports for the first literal list index above
@@ -429,6 +450,8 @@ func (p *Parser) parseUpdateActionExpression() Expression {
 }
 
 func (p *Parser) parseAction(token Token) *ActionExpression {
+	p.actionCount++
+
 	action := &ActionExpression{
 		Token: token,
 		Left:  p.parseExpression(precedenceValueLowset),
@@ -454,21 +477,21 @@ func (p *Parser) parseActions(token Token) []Expression {
 		p.updateClauseHeaders = make(map[TokenType]bool)
 	}
 
-	if p.updateClauseHeaders[token.Type] {
-		msg := fmt.Sprintf("duplicate update clause keyword: %s", token.Literal)
-		p.errors = append(p.errors, msg)
-
-		if p.duplicateClause == "" {
-			p.duplicateClause = fmt.Sprintf("The %q section can only be used once in an update expression;",
-				strings.ToUpper(token.Literal))
-		}
-
-		return nil
+	// A clause that repeats is parsed like any other, so that what it holds is read too: DynamoDB
+	// reports the repetition when the clause ends, after the problems of the text up to there.
+	repeated := p.updateClauseHeaders[token.Type]
+	if repeated && p.duplicateClause == "" {
+		p.errors = append(p.errors, fmt.Sprintf("duplicate update clause keyword: %s", token.Literal))
+		p.duplicateClause = fmt.Sprintf("The %q section can only be used once in an update expression;",
+			strings.ToUpper(token.Literal))
+		p.duplicateActions = -1
 	}
 
 	p.updateClauseHeaders[token.Type] = true
 
 	if p.peekTokenIs(EOF) {
+		p.endClause(repeated)
+
 		return actions
 	}
 
@@ -487,6 +510,8 @@ func (p *Parser) parseActions(token Token) []Expression {
 			continue
 		}
 
+		p.endClause(repeated)
+
 		p.nextToken()
 
 		otherUpdate := p.parseUpdateActionExpression()
@@ -494,6 +519,8 @@ func (p *Parser) parseActions(token Token) []Expression {
 			actions = append(actions, updateExpression.Expressions...)
 		}
 	}
+
+	p.endClause(repeated)
 
 	if !p.expectPeek(EOF) {
 		return nil

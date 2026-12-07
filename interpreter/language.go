@@ -360,12 +360,9 @@ func (li *Language) Update(input UpdateInput) error {
 		return err
 	}
 
-	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "UpdateExpression", Expression: input.Expression}); err != nil {
-		return err
-	}
-
-	// The actions' operands: values, operand counts, document paths and operand types (#368).
-	if err := wrapOperandError(language.CheckUpdateOperands(update, language.OperandChecker{Names: aliases, Values: input.Attributes}), "UpdateExpression"); err != nil {
+	// The actions' operands: #names, values, operand counts, document paths and operand types, in
+	// one walk from the last action to the first (#368, #407).
+	if err := wrapOperandError(language.CheckUpdateOperands(update, language.OperandChecker{Names: aliases, CheckNames: true, Values: input.Attributes}), "UpdateExpression"); err != nil {
 		return err
 	}
 
@@ -395,6 +392,15 @@ func (li *Language) Update(input UpdateInput) error {
 	result := language.EvalUpdate(update, env)
 
 	if result.Type() == language.ObjectTypeError {
+		// Local reports a missing operand or an invalid document path from the last action to the
+		// first (#215): read the item again, the failed evaluation has changed the first one.
+		walk := language.NewEnvironment()
+		walk.Aliases = aliases
+
+		if walk.AddAttributes(item) == nil && walk.AddAttributes(input.Attributes) == nil {
+			result = language.UpdateErrorInWalkOrder(update, walk, result)
+		}
+
 		if err := bareEvaluationError("UpdateExpression", result); err != nil {
 			return err
 		}

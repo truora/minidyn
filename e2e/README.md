@@ -640,6 +640,31 @@ engine's behavior separately:
   The test asserts each engine's order for tables that have several indexes of
   one kind. Verifying the behavior against real DynamoDB is tracked in #224.
 
+- **Which problem of an update with several actions comes first on an item
+  that lacks what it uses** (#215, #341; the cases that differ are listed here,
+  not asserted). With `zm`, `zy` and `zw` missing, an update with an invalid
+  document path (`SET zm.q = :v`: "The document path provided in the update
+  expression is invalid for update") and an action that reads a missing path
+  (`SET zx = zy`: "The provided expression refers to an attribute that does
+  not exist in the item") answers one or the other. minidyn walks the actions
+  from the last to the first and checks the target of each before its operand
+  (`language.UpdateErrorInWalkOrder`, on the error path only), which matches
+  Local on most of the probes (`parity_update_problem_order_test.go`): `SET
+  zm.q = zy` is the invalid path, `SET zm.q = zy, c = zw` the missing operand.
+  Local's answer for some pairs follows a hash order of the targets instead
+  (#341), and minidyn differs on them: `SET zm.q = zy, a = zw` (Local: invalid
+  path), `SET zm.q = :v, a = zy` and `SET zm.q = :v, qq = zy` (invalid path),
+  `SET zx = zy, zm.q = :v` and `SET zx = zz, zm.q = zy` (missing), `SET zzz =
+  zy, zm.q = :v` (missing), `SET zx = zy ADD zm.ss :ss`, `SET zx = zy REMOVE
+  zm.q` and `SET zx = zy DELETE zm.ss :ss` (missing), `SET zx = zy, zm[0] =
+  :v` (missing), `SET zm.q = zy, zl = list_append(zl, :l)` and `SET zm.q =
+  :v, zl = list_append(zl, :l)` (invalid path), `REMOVE zm.q SET zl =
+  list_append(zl, :l)` (invalid path), and the three-action updates `SET zl =
+  list_append(zl, :l), zx = zy, zm.q = :v` and `SET zx = zy, zl =
+  list_append(zl, :l), zm.q = :v` (missing). Everything that needs no item,
+  the undeclared names and values, a repeated clause and the overlapping
+  paths, is compared (#407).
+
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped
 following DynamoDB's documented behavior, or Local changed: fix minidyn, don't

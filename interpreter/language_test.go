@@ -477,6 +477,46 @@ func TestLanguageProject_skipsMissingPath(t *testing.T) {
 	}
 }
 
+// Update reports a missing operand or an invalid document path from the last action to the first
+// (#215): the wiring of language.UpdateErrorInWalkOrder.
+func TestLanguageUpdateReportsPathAndOperandProblemsInWalkOrder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		missing = "The provided expression refers to an attribute that does not exist in the item"
+		invalid = "The document path provided in the update expression is invalid for update"
+	)
+
+	values := map[string]*types.Item{":v": {S: new("v")}, ":one": {N: new("1")}}
+	item := func() map[string]*types.Item { return map[string]*types.Item{"zs": {S: new("x")}} }
+
+	for expr, want := range map[string]string{
+		// the invalid path comes first in the text, the missing operand last: the last action wins
+		"SET zm.q = :v, c = zy": missing,
+		// one action, the target before its operand
+		"SET zm.q = zy": invalid,
+		// another error is the one of the text order, even with a missing operand after it
+		"SET c = zs + :one, zx = zy": "An operand in the update expression has an incorrect data type",
+	} {
+		err := (&Language{}).Update(UpdateInput{Expression: expr, Item: item(), Attributes: values})
+
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", expr, err, want)
+		}
+	}
+
+	// a valid update is not touched
+	in := item()
+
+	if err := (&Language{}).Update(UpdateInput{Expression: "SET zx = :v", Item: in, Attributes: values}); err != nil {
+		t.Fatal(err)
+	}
+
+	if in["zx"] == nil || in["zx"].S == nil || *in["zx"].S != "v" {
+		t.Fatalf("got %v", in["zx"])
+	}
+}
+
 func TestLanguageProject_rejectsUpdateExpressionSyntax(t *testing.T) {
 	t.Parallel()
 

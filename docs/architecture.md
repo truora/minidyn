@@ -345,13 +345,15 @@ ADRs for the layers:
     at the ConditionExpression (`interpreter.ValidateExpressionsInOrder`, #296,
     used by `Table.Update`, `Put` and `Delete`, and so by a `TransactWriteItems`
     item): its syntax (the list index rules above, a bare `SET`), its static
-    errors (a list index range among them, below), the targets of its actions from
+    errors (a list index range among them, below; a clause used twice is
+    reported when that clause ends, so the static errors of the text up to there
+    come before it and those after it do not: #407), the targets of its actions from
     the last to the first (an undeclared `#name` in a target, and two paths where
     one is the other or lies inside it, `Two document paths overlap with each
-    other`: #164, `language.CheckUpdateTargets`), its undeclared names, then
-    the operands of its actions from the last to the first (undefined values,
-    function operand counts, document paths and operand types: #368,
-    `language.CheckUpdateOperands`), then the condition in the same order, its
+    other`: #164, `language.CheckUpdateTargets`), then the operands of its
+    actions from the last to the first (undeclared names and undefined values in
+    one walk, each action from left to right, function operand counts, document
+    paths and operand types: #368, #407, `language.CheckUpdateOperands`), then the condition in the same order, its
     operands in one walk from left to right (`language.CheckConditionOperands`), so
     they come before the key paths below, whatever the write. So an undefined value in the update beats a
     syntax error, a range error or an undeclared name in the condition, and the
@@ -389,10 +391,16 @@ ADRs for the layers:
     (`The first operand must be distinct from the remaining operands`: #401).
     Local reads a condition once, from left to right, a call after its operands, so
     a placeholder, a count, a document path and a type are one walk and the first
-    in the text wins. It reads an update's `#names` first and then its actions from
-    the last to the first, whatever the clause, each from left to right. All of it
+    in the text wins. It reads the `#names` of an update's targets first and then
+    its actions from the last to the first, whatever the clause, each from left to
+    right, the `#names` and `:values` of the operands among the rest. All of it
     comes before the early size check of the SET and ADD operands (#343), which an
-    update with such an error is not given;
+    update with such an error is not given. The actions apply in text order
+    (`language.EvalUpdate`); when that fails with a missing operand or an invalid
+    document path, `language.UpdateErrorInWalkOrder` re-reads the stored item and
+    reports the first such problem walking the actions from the last to the first,
+    the target of each before its operand (#215). The pairs Local decides by a hash
+    order (#341) are listed in `e2e/README.md`;
   - a map lookup or list index on a key attribute of the table or of any index in
     a write (#322): the ConditionExpression of a Put, Update or Delete (and the
     Put, Update and Delete members of a `TransactWriteItems`, not its

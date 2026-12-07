@@ -838,3 +838,28 @@ func TestParserDuplicateClauseError(t *testing.T) {
 		}
 	}
 }
+
+// DynamoDB reports a clause that repeats when the clause ends, so the actions up to there are the
+// ones whose problems come before it (#407).
+func TestParserDuplicateClauseActions(t *testing.T) {
+	tests := map[string]int{
+		"SET a = :v SET b = :v":                      2,
+		"SET a = :v SET b = :v, c = :v":              3,
+		"SET a = :v REMOVE b SET c = :v, d = :v":     4,
+		"SET a = :v REMOVE b REMOVE c, d SET e = :v": 4,
+		"SET a = :v SET b = :v REMOVE c ADD d :v":    2,
+	}
+
+	for input, want := range tests {
+		p := NewUpdateParser(NewLexer(input))
+		p.ParseUpdateExpression()
+
+		if p.DuplicateClauseError() == "" {
+			t.Errorf("%q: no duplicate clause", input)
+		}
+
+		if got := p.DuplicateClauseActions(); got != want {
+			t.Errorf("%q: DuplicateClauseActions() = %d, want %d", input, got, want)
+		}
+	}
+}

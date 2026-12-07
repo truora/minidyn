@@ -1176,6 +1176,57 @@ func evalUpdateExpression(node *UpdateExpression, env *Environment) Object {
 	return UNDEFINED
 }
 
+// UpdateErrorInWalkOrder is the error DynamoDB reports for an update that failed with found, a
+// missing operand or an invalid document path, which EvalUpdate finds in the order of the text. Local
+// goes through the actions from the last to the first and, for each one, checks its target path
+// before its operand (as it does in CheckUpdateTargets and CheckUpdateOperands); an action that
+// lacks what it reads is reported first when it comes later in the text (#215). env must be a
+// fresh one, untouched by the failed evaluation: the walk only reads it, so an operand that another
+// action assigns is read from the stored item, as Local does. It runs on the error path only, and
+// returns found when the walk finds nothing, or when found is another error. Other errors of a
+// later action (an operand of the wrong type, say) are not reported by the walk: what Local does
+// with them against these two is unprobed.
+func UpdateErrorInWalkOrder(stmt *UpdateStatement, env *Environment, found Object) Object {
+	if stmt == nil || !isPathOrOperandError(found) {
+		return found
+	}
+
+	var buf [32]*ActionExpression
+
+	actions := appendActions(buf[:0], stmt.Expression)
+
+	for _, action := range slices.Backward(actions) {
+		if target, ok := action.Left.(*IndexExpression); ok {
+			if _, errObj := resolveNestedTarget(target, env); isPathOrOperandError(errObj) {
+				return errObj
+			}
+		}
+
+		if action.Token.Type != SET || action.Right == nil {
+			continue
+		}
+
+		val := EvalUpdate(action.Right, env)
+		if isUndefined(val) {
+			return newMissingOperandError("operand", operandText(action.Right, env))
+		}
+
+		if isPathOrOperandError(val) {
+			return val
+		}
+	}
+
+	return found
+}
+
+// isPathOrOperandError reports whether obj is the error of a missing operand or of an invalid
+// document path.
+func isPathOrOperandError(obj Object) bool {
+	errObj, ok := obj.(*Error)
+
+	return ok && (strings.HasPrefix(errObj.Message, missingOperandMessage) || strings.HasPrefix(errObj.Message, invalidDocumentPathMessage))
+}
+
 func evalActionSet(node *ActionExpression, env *Environment) Object {
 	val := EvalUpdate(node.Right, env)
 	if isError(val) {

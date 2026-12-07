@@ -1295,7 +1295,7 @@ func TestUpdateDuplicateClauseKeywordError(t *testing.T) {
 			":a": {S: new("x")},
 			":b": {S: new("y")},
 		},
-		UpdateExpression: "SET #t = :a SET type = :b",
+		UpdateExpression: "SET #t = :a SET extra = :b",
 	}
 
 	_, err = newTable.Update(updateInput)

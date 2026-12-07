@@ -158,8 +158,19 @@ func TestUpdateClauseUsedTwice(t *testing.T) {
 
 	require.EqualError(t, ValidateExpressionsInOrder(nil, values, LabeledExpression{Label: "UpdateExpression", Expression: "set a = :v SET c = :v"}), section)
 
-	// the range error is not reported ahead of it
+	// the range error is not reported ahead of it, unless it is in the text DynamoDB has read when the
+	// clause ends (#407)
+	err = ValidateExpressionAttributeNamesDeclared(nil, LabeledExpression{Label: "UpdateExpression", Expression: "SET c = :v SET a = :v REMOVE l[2147483648]"})
+	require.EqualError(t, err, section)
+
 	err = ValidateExpressionAttributeNamesDeclared(nil, LabeledExpression{Label: "UpdateExpression", Expression: "SET l[2147483648] = :v SET c = :v"})
+	require.EqualError(t, err, "Invalid UpdateExpression: List index is not within the allowable range; index: [2147483648]")
+
+	// a function that is not one is, in the clause that repeats or before it, but not after it
+	err = (&Language{}).Update(UpdateInput{Expression: "SET a = :v SET b = foo(a)", Item: map[string]*types.Item{}, Attributes: values})
+	require.EqualError(t, err, "Invalid UpdateExpression: Invalid function name; function: foo")
+
+	err = (&Language{}).Update(UpdateInput{Expression: "SET a = :v SET b = :v REMOVE c SET d = foo(a)", Item: map[string]*types.Item{}, Attributes: values})
 	require.EqualError(t, err, section)
 
 	// an update without a list index reports it too

@@ -163,7 +163,8 @@ type parsedUpdate struct {
 	operandErr   *language.OperandCountError
 	staticErr    string
 	syntaxDetail string
-	// sectionErr is DynamoDB's text for an update clause that appears twice, or "".
+	// sectionErr is DynamoDB's text for an update clause that appears twice, or for the static
+	// problem that comes before it in the text, or "".
 	sectionErr string
 }
 
@@ -194,6 +195,16 @@ func parseUpdate(expr string) *parsedUpdate {
 		pu.errs = p.Errors()
 		pu.unsupported = p.IsUnsupportedExpression()
 		pu.sectionErr = p.DuplicateClauseError()
+
+		if ue, ok := pu.stmt.Expression.(*language.UpdateExpression); ok && pu.sectionErr != "" {
+			// Local reports a problem of the text up to the end of the clause that repeats, a
+			// function that is not one for example, before the repetition (#407).
+			read := &language.UpdateExpression{Expressions: ue.Expressions[:min(p.DuplicateClauseActions(), len(ue.Expressions))]}
+
+			if msg := language.StaticError(language.UpdateSyntax, read); msg != "" {
+				pu.sectionErr = msg
+			}
+		}
 
 		if len(pu.errs) == 0 && pu.stmt != nil {
 			pu.staticErr = language.StaticError(language.UpdateSyntax, pu.stmt.Expression)

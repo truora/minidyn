@@ -304,6 +304,30 @@ func TestCheckUpdateOperandsLeavesNamesToTheCaller(t *testing.T) {
 	}
 }
 
+// With the names of the request to check, an undeclared #name of an operand is found where it
+// stands in the walk, from the last action to the first, together with the values (#407).
+func TestCheckUpdateOperandsNamesAndValuesInOneWalk(t *testing.T) {
+	chk := OperandChecker{Names: map[string]string{"#n": "n"}, CheckNames: true, Values: operandValues()}
+
+	for input, want := range map[string]string{
+		"SET a = #b, c = #c":             undeclaredName("#c"),
+		"SET a = #b, b = :x":             undeclaredValue(":x"),
+		"SET a = :x, b = #b":             undeclaredName("#b"),
+		"SET a = :x + #b":                undeclaredValue(":x"),
+		"SET a = #b + :x":                undeclaredName("#b"),
+		"SET a = if_not_exists(:x, #b)":  undeclaredValue(":x"),
+		"SET a = #b REMOVE c ADD d :x":   undeclaredValue(":x"),
+		"ADD d :w REMOVE c SET a = #b":   undeclaredName("#b"),
+		"SET a = #n, b = :v REMOVE c.#n": "",
+	} {
+		stmt := NewUpdateParser(NewLexer(input)).ParseUpdateExpression()
+
+		if got := operandErrorText(CheckUpdateOperands(stmt, chk)); got != want {
+			t.Errorf("%q: got %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestUndeclaredPlaceholderErrorText(t *testing.T) {
 	if got := (&UndeclaredPlaceholderError{Name: ":x"}).Error(); got != "placeholder not declared: :x" {
 		t.Fatalf("got %q", got)

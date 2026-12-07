@@ -392,6 +392,51 @@ func TestEvalUpdateIndexAliasInvalidPath(t *testing.T) {
 	}
 }
 
+// A missing operand and an invalid document path are reported from the last action to the first,
+// the target of each before its operand (#215).
+func TestUpdateErrorInWalkOrder(t *testing.T) {
+	const (
+		missing = missingOperandMessage
+		invalid = invalidDocumentPathMessage
+	)
+
+	for input, want := range map[string]string{
+		"SET zm.q = zy":                     invalid,
+		"SET zm.q = zy, c = :one":           invalid,
+		"SET zm.q = zy, c = zw":             missing,
+		"SET zm.q = :one, c = zy":           missing,
+		"SET zx = zy, zm.q = :one":          invalid,
+		"SET zm.q = list_append(zy, :list)": invalid,
+		"REMOVE zm.q SET zx = zy":           missing,
+		"SET c = :one":                      "",
+	} {
+		stmt := NewUpdateParser(NewLexer(input)).ParseUpdateExpression()
+
+		found := EvalUpdate(stmt, startEvalUpdateEnv(t))
+		got := UpdateErrorInWalkOrder(stmt, startEvalUpdateEnv(t), found)
+
+		switch {
+		case want == "" && isError(got):
+			t.Errorf("%q: got %v", input, got.Inspect())
+		case want != "" && !strings.HasPrefix(got.(*Error).Message, want):
+			t.Errorf("%q: got %q, want %q", input, got.(*Error).Message, want)
+		}
+	}
+
+	// another error, and no update, are returned as they are
+	other := newError("other")
+
+	if got := UpdateErrorInWalkOrder(nil, NewEnvironment(), other); got != other {
+		t.Errorf("got %v", got)
+	}
+
+	stmt := NewUpdateParser(NewLexer("SET zm.q = zy")).ParseUpdateExpression()
+
+	if got := UpdateErrorInWalkOrder(stmt, NewEnvironment(), other); got != other {
+		t.Errorf("got %v", got)
+	}
+}
+
 func TestEvalSetUpdate(t *testing.T) {
 	tests := []struct {
 		input    string

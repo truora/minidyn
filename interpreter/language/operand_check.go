@@ -31,7 +31,7 @@ func (e *UndeclaredPlaceholderError) Error() string {
 // OperandChecker is what a request declares, for CheckConditionOperands and CheckUpdateOperands.
 type OperandChecker struct {
 	// Names are the expression attribute names of the request, which the walk checks only when
-	// CheckNames is set: an update has its names read before the first action.
+	// CheckNames is set.
 	Names      map[string]string
 	CheckNames bool
 	// Values are the expression attribute values of the request. A :value that is not one of
@@ -69,8 +69,9 @@ func CheckConditionOperands(e Expression, chk OperandChecker) error {
 // functions counted action by action, last to first, against the same 300. Local checks the
 // actions of an update from the last to the first, each one from left to right: an undefined
 // value, a call with the wrong number of operands, a document path that is not one, and an operand
-// of a type that ADD, DELETE, +, - or list_append do not take, whichever the action is. The
-// #names are the caller's to check first: DynamoDB reads them all before the first action.
+// of a type that ADD, DELETE, +, - or list_append do not take, whichever the action is, and an
+// undeclared #name of an operand is one more of those problems, found where it stands (#407). The
+// #names of the targets are CheckUpdateTargets', which comes first.
 func CheckUpdateOperands(stmt *UpdateStatement, chk OperandChecker) error {
 	if stmt == nil {
 		return nil

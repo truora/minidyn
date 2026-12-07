@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/logging"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -162,10 +164,50 @@ func dropAllTables(t *testing.T, client *dynamodb.Client) {
 				require.NoError(t, err, "unprotect table %q", name)
 			}
 
-			_, err = client.DeleteTable(ctx, &dynamodb.DeleteTableInput{TableName: aws.String(name)})
-			require.NoError(t, err, "delete table %q", name)
+			deleteTableRetrying(ctx, t, client, name)
 		}
 	}
+}
+
+// deleteTableRetrying deletes a table, retrying a few times when DynamoDB Local answers with an
+// InternalFailure (HTTP 500). Local has twice done so in CI (runs 47685889907 and 47877239056);
+// the cause was not reproduced locally, so the retry is a defensive measure. A retry that finds
+// the table gone counts as deleted: the failed attempt may have succeeded.
+func deleteTableRetrying(ctx context.Context, t *testing.T, client *dynamodb.Client, name string) {
+	t.Helper()
+
+	const attempts = 5
+
+	var err error
+
+	for attempt := 0; attempt < attempts; attempt++ {
+		_, err = client.DeleteTable(ctx, &dynamodb.DeleteTableInput{TableName: aws.String(name)})
+		if err == nil {
+			return
+		}
+
+		var apiErr smithy.APIError
+		if !errors.As(err, &apiErr) {
+			break
+		}
+
+		if attempt > 0 && apiErr.ErrorCode() == "ResourceNotFoundException" {
+			return
+		}
+
+		if apiErr.ErrorCode() != "InternalFailure" {
+			break
+		}
+
+		if attempt == attempts-1 {
+			break
+		}
+
+		t.Logf("delete table %q: attempt %d got %v, retrying", name, attempt+1, err)
+		time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
+	}
+
+	require.NoError(t, err, "delete table %q", name)
 }
 
 func newSDKClient(t *testing.T, baseURL string) *dynamodb.Client {

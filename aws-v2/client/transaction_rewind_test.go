@@ -35,6 +35,7 @@ func TestTransactWriteItemsCancelledLeavesTheTableAsItWas(t *testing.T) {
 	}{
 		{"a failed item on an item written before, then a write", []dynamodbtypes.TransactWriteItem{put("a"), check("a", "attribute_not_exists(id)"), put("c")}},
 		{"the same item twice", []dynamodbtypes.TransactWriteItem{put("d"), put("d")}},
+		{"an item that was there, twice", []dynamodbtypes.TransactWriteItem{put("before"), put("before")}},
 		{"a second operation after a write", []dynamodbtypes.TransactWriteItem{put("a"), check("a", "attribute_exists(id)"), put("c")}},
 	}
 

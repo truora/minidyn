@@ -263,7 +263,7 @@ func TestKeyMapSizeLimits(t *testing.T) {
 			checks := map[string]func() error{
 				"ValidatePrimaryKeyMap": func() error { return table.ValidatePrimaryKeyMap(tt.key) },
 				"GetItem": func() error {
-					_, err := table.GetItem(tt.key, "", nil)
+					_, err := table.GetItem(tt.key, nil, nil)
 
 					return err
 				},
@@ -593,11 +593,11 @@ func TestBatchGetKeySizeLimits(t *testing.T) {
 		return map[string]*types.Item{"id": id, "name": name}
 	}
 
-	_, err := table.BatchGetItem([]map[string]*types.Item{key(sizedS(2048), sizedS(1024))}, "", nil)
+	_, err := table.BatchGetItem([]map[string]*types.Item{key(sizedS(2048), sizedS(1024))}, nil, nil)
 	require.NoError(t, err)
 
 	for _, k := range []map[string]*types.Item{key(sizedS(2049), ok), key(ok, sizedS(1025))} {
-		_, err = table.BatchGetItem([]map[string]*types.Item{key(ok, ok), k}, "", nil)
+		_, err = table.BatchGetItem([]map[string]*types.Item{key(ok, ok), k}, nil, nil)
 		require.ErrorContains(t, err, primaryKeySizeMsg)
 	}
 }
@@ -628,7 +628,7 @@ func TestTransactionKeySizeCancellation(t *testing.T) {
 		},
 		// a ConditionCheck reads its item with GetItem
 		"conditionCheck": func(table *Table, key map[string]*types.Item) error {
-			_, err := table.GetItem(key, "", nil)
+			_, err := table.GetItem(key, nil, nil)
 
 			return err
 		},

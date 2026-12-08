@@ -110,7 +110,7 @@ func TestEmptyAttributeNameInKeysAndStartKeys(t *testing.T) {
 	table := ikTable(t)
 	key := map[string]*types.Item{"id": {S: new("a")}, "name": {S: new("n")}, "": {S: new("x")}}
 
-	_, err := table.GetItem(key, "", nil)
+	_, err := table.GetItem(key, nil, nil)
 	requireValidationException(t, err, emptyNameMsg)
 
 	_, err = table.Delete(&types.DeleteItemInput{Key: key})

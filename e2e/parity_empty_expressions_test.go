@@ -383,14 +383,6 @@ func emptyExpressionOrder() []emptyExpressionCase {
 
 			return err
 		}},
-		{"PutItemConditionAndLegacyExpected", func(ctx context.Context, c *dynamodb.Client, _ string) error {
-			_, err := c.PutItem(ctx, &dynamodb.PutItemInput{
-				TableName: &table, Item: key, ConditionExpression: opt(""),
-				Expected: map[string]dynamodbtypes.ExpectedAttributeValue{"pk": {Exists: aws.Bool(false)}},
-			})
-
-			return err
-		}},
 		{"UpdateItemEmptyUpdateAndBadConditionSyntax", func(ctx context.Context, c *dynamodb.Client, _ string) error {
 			_, err := c.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: &table, Key: key, UpdateExpression: opt(""), ConditionExpression: opt("= =")})
 
@@ -447,14 +439,6 @@ func emptyExpressionOrder() []emptyExpressionCase {
 		}},
 		{"ScanEmptyProjectionAndSelectSpecific", func(ctx context.Context, c *dynamodb.Client, _ string) error {
 			_, err := c.Scan(ctx, &dynamodb.ScanInput{TableName: &table, ProjectionExpression: opt(""), Select: dynamodbtypes.SelectSpecificAttributes})
-
-			return err
-		}},
-		{"ScanEmptyFilterAndLegacyScanFilter", func(ctx context.Context, c *dynamodb.Client, _ string) error {
-			_, err := c.Scan(ctx, &dynamodb.ScanInput{
-				TableName: &table, FilterExpression: opt(""),
-				ScanFilter: map[string]dynamodbtypes.Condition{"pk": {ComparisonOperator: dynamodbtypes.ComparisonOperatorNotNull}},
-			})
 
 			return err
 		}},
@@ -556,6 +540,31 @@ func emptyExpressionOrder() []emptyExpressionCase {
 				TableName: &table, Key: key, UpdateExpression: opt(""), ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{},
 			}})
 		}},
+		{"PutItemConditionAndBadPlaceholderKey", func(ctx context.Context, c *dynamodb.Client, _ string) error {
+			_, err := c.PutItem(ctx, &dynamodb.PutItemInput{TableName: &table, Item: key, ConditionExpression: opt(""), ExpressionAttributeNames: map[string]string{"bad": "x"}})
+
+			return err
+		}},
+		{"GetItemProjectionAndBadPlaceholderKey", func(ctx context.Context, c *dynamodb.Client, _ string) error {
+			_, err := c.GetItem(ctx, &dynamodb.GetItemInput{TableName: &table, Key: key, ProjectionExpression: opt(""), ExpressionAttributeNames: map[string]string{"bad": "x"}})
+
+			return err
+		}},
+		{"UpdateItemEmptyUpdateAndBadPlaceholderKey", func(ctx context.Context, c *dynamodb.Client, _ string) error {
+			_, err := c.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: &table, Key: key, UpdateExpression: opt(""), ExpressionAttributeNames: map[string]string{"bad": "x"}})
+
+			return err
+		}},
+		{"TransactPutEmptyConditionAndUnusedName", func(ctx context.Context, c *dynamodb.Client, _ string) error {
+			return tw(ctx, c, dynamodbtypes.TransactWriteItem{Put: &dynamodbtypes.Put{
+				TableName: &table, Item: key, ConditionExpression: opt(""), ExpressionAttributeNames: unusedNames,
+			}})
+		}},
+		{"TransactPutEmptyConditionAndBadPlaceholderKey", func(ctx context.Context, c *dynamodb.Client, _ string) error {
+			return tw(ctx, c, dynamodbtypes.TransactWriteItem{Put: &dynamodbtypes.Put{
+				TableName: &table, Item: key, ConditionExpression: opt(""), ExpressionAttributeNames: map[string]string{"bad": "x"},
+			}})
+		}},
 	}
 }
 
@@ -564,8 +573,8 @@ func emptyExpressionOrder() []emptyExpressionCase {
 // GetItem and a PutItem, after the placeholder keys, the numbers, ConsistentRead on a GSI,
 // ReturnValues and the size limits of a request, and after the syntax of the expressions parsed
 // before it (an UpdateExpression before the condition, a filter before a key condition and a
-// projection, the items of a transaction in order). The front ends check "" ahead of all of
-// that, so these answer differently (#336).
+// projection, the items of a transaction in order). The core reads "" at that step, from the
+// request's EmptyExpressions (#336).
 var emptyAfterKeyOrSyntax = map[string]bool{
 	"QueryEmptyKeyConditionAndBadPlaceholderKey": true,
 	"QueryEmptyKeyConditionAndBadNumber":         true,
@@ -581,6 +590,11 @@ var emptyAfterKeyOrSyntax = map[string]bool{
 	"QueryEmptyProjectionAndBadFilterSyntax":     true,
 	"BatchGetEmptyProjectionAndBadKey":           true,
 	"TransactSecondItemEmptyCondition":           true,
+
+	"PutItemConditionAndBadPlaceholderKey":          true,
+	"GetItemProjectionAndBadPlaceholderKey":         true,
+	"UpdateItemEmptyUpdateAndBadPlaceholderKey":     true,
+	"TransactPutEmptyConditionAndBadPlaceholderKey": true,
 }
 
 func emptyOrderCases(afterKeyOrSyntax bool) []emptyExpressionCase {
@@ -595,14 +609,16 @@ func emptyOrderCases(afterKeyOrSyntax bool) []emptyExpressionCase {
 	return cases
 }
 
-// The "" of a request is reported ahead of the placeholders, the legacy parameters, the Select
-// rules, the segment and a duplicate target, and after the empty maps.
+// The "" of a request is reported ahead of unused names and values, the Select rules, the
+// segment and a duplicate target, and after the empty maps. The legacy parameters are in
+// TestE2E_LegacyParametersWithEmptyExpression.
 func TestE2E_EmptyExpressionOrder(t *testing.T) {
 	RunE2E(t, emptyExpressionRun(emptyOrderCases(false), []string{""}))
 }
 
+// Local reads "" at the syntax step of the expression, so the checks that come before it win.
 func TestE2E_EmptyExpressionAfterKeyOrSyntax(t *testing.T) {
-	RunE2EKnown(t, "#336", emptyExpressionRun(emptyOrderCases(true), []string{""}))
+	RunE2E(t, emptyExpressionRun(emptyOrderCases(true), []string{""}))
 }
 
 // dropFuzzTable deletes the fuzz table, so the next state starts clean.

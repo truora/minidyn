@@ -520,8 +520,7 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 		return nil, err
 	}
 
-	if err := validateExpressionsPresent(input.ExpressionAttributeNames, input.ExpressionAttributeValues,
-		core.PresentExpression{Label: "ConditionExpression", Expression: input.ConditionExpression}); err != nil {
+	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 
@@ -529,7 +528,8 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 		return nil, err
 	}
 
-	err := validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.ConditionExpression))
+	err := validateExpressionAttributes(mtypes.EmptyOf(input.ConditionExpression, mtypes.ConditionExpr),
+		input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.ConditionExpression))
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -584,8 +584,7 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 		return nil, err
 	}
 
-	if err := validateExpressionsPresent(input.ExpressionAttributeNames, input.ExpressionAttributeValues,
-		core.PresentExpression{Label: "ConditionExpression", Expression: input.ConditionExpression}); err != nil {
+	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 
@@ -597,7 +596,8 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 		return nil, mapKnownError(err)
 	}
 
-	err := validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.ConditionExpression))
+	err := validateExpressionAttributes(mtypes.EmptyOf(input.ConditionExpression, mtypes.ConditionExpr),
+		input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.ConditionExpression))
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -656,7 +656,7 @@ func validateUpdateItemLimits(table *core.Table, input *dynamodb.UpdateItemInput
 
 	// DynamoDB Local checks the placeholder keys before the numbers, the sizes and the update
 	// expression (#140).
-	if err := validateExpressionKeys(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression)); err != nil {
+	if err := validateExpressionKeys(core.EmptyWriteExpressions(input.UpdateExpression, input.ConditionExpression), input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression)); err != nil {
 		return nil, err
 	}
 
@@ -687,9 +687,7 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		return nil, err
 	}
 
-	if err := validateExpressionsPresent(input.ExpressionAttributeNames, input.ExpressionAttributeValues,
-		core.PresentExpression{Label: "UpdateExpression", Expression: input.UpdateExpression},
-		core.PresentExpression{Label: "ConditionExpression", Expression: input.ConditionExpression}); err != nil {
+	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.UpdateExpression, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 
@@ -714,7 +712,7 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		return nil, mapKnownError(err)
 	}
 
-	err := validateExpressionAttributes(input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression))
+	err := validateExpressionAttributes(core.EmptyWriteExpressions(input.UpdateExpression, input.ConditionExpression), input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression))
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -798,8 +796,7 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 		return nil, nil, err
 	}
 
-	if err := validateExpressionsPresent(input.ExpressionAttributeNames, nil,
-		core.PresentExpression{Label: "ProjectionExpression", Expression: input.ProjectionExpression}); err != nil {
+	if err := validateEmptyMaps(input.ExpressionAttributeNames, nil, input.ProjectionExpression); err != nil {
 		return nil, nil, err
 	}
 
@@ -809,7 +806,8 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 		return nil, nil, mapKnownError(err)
 	}
 
-	err := validateProjectionAttributes(input.ExpressionAttributeNames, aws.ToString(input.ProjectionExpression))
+	err := validateProjectionAttributes(mtypes.EmptyOf(input.ProjectionExpression, mtypes.ProjectionExpr),
+		input.ExpressionAttributeNames, aws.ToString(input.ProjectionExpression))
 	if err != nil {
 		return nil, nil, mapKnownError(err)
 	}
@@ -821,7 +819,7 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 
 	keyMap := mapDynamoToTypesMapItem(input.Key)
 
-	read, err := table.GetItem(keyMap, aws.ToString(input.ProjectionExpression), input.ExpressionAttributeNames)
+	read, err := table.GetItem(keyMap, input.ProjectionExpression, input.ExpressionAttributeNames)
 	if err != nil {
 		return nil, nil, mapKnownError(err)
 	}
@@ -877,10 +875,8 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 	if presentErr := mapKnownError(table.ValidateSearchPresent(core.SearchPresent{
 		Limit: int64(aws.ToInt32(input.Limit)), LimitSet: input.Limit != nil, Index: aws.ToString(input.IndexName),
 		NamesEmpty: core.EmptyMap(input.ExpressionAttributeNames), ValuesEmpty: core.EmptyMap(input.ExpressionAttributeValues),
-	},
-		core.PresentExpression{Label: "KeyConditionExpression", Expression: input.KeyConditionExpression},
-		core.PresentExpression{Label: "FilterExpression", Expression: input.FilterExpression},
-		core.PresentExpression{Label: "ProjectionExpression", Expression: input.ProjectionExpression})); presentErr != nil {
+		Sent: core.AnySent(input.KeyConditionExpression, input.FilterExpression, input.ProjectionExpression),
+	})); presentErr != nil {
 		return nil, presentErr
 	}
 
@@ -955,9 +951,8 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 	if presentErr := mapKnownError(table.ValidateSearchPresent(core.SearchPresent{
 		Scan: true, Index: aws.ToString(input.IndexName),
 		NamesEmpty: core.EmptyMap(input.ExpressionAttributeNames), ValuesEmpty: core.EmptyMap(input.ExpressionAttributeValues),
-	},
-		core.PresentExpression{Label: "FilterExpression", Expression: input.FilterExpression},
-		core.PresentExpression{Label: "ProjectionExpression", Expression: input.ProjectionExpression})); presentErr != nil {
+		Sent: core.AnySent(input.FilterExpression, input.ProjectionExpression),
+	})); presentErr != nil {
 		return nil, presentErr
 	}
 
@@ -973,6 +968,7 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 		ExclusiveStartKey:         mapDynamoToTypesStartKey(input.ExclusiveStartKey),
 		FilterExpression:          aws.ToString(input.FilterExpression),
 		ProjectionExpression:      aws.ToString(input.ProjectionExpression),
+		EmptyExpressions:          core.EmptySearchExpressions(nil, input.FilterExpression, input.ProjectionExpression),
 		Select:                    string(input.Select),
 		ConsistentRead:            aws.ToBool(input.ConsistentRead),
 		ScanIndexForward:          true,
@@ -1356,12 +1352,12 @@ func validateBatchGetKeys(requestItems map[string]types.KeysAndAttributes) (map[
 // projection once. Keys the unprocessed emulation skips are checked too. keys are the mapped
 // reqs.Keys. Callers must hold fd.mu.
 func (fd *Client) batchGetTable(tableName string, reqs types.KeysAndAttributes, keys []map[string]*mtypes.Item) ([]core.ReadItem, error) {
-	if err := validateExpressionsPresent(reqs.ExpressionAttributeNames, nil,
-		core.PresentExpression{Label: "ProjectionExpression", Expression: reqs.ProjectionExpression}); err != nil {
+	if err := validateEmptyMaps(reqs.ExpressionAttributeNames, nil, reqs.ProjectionExpression); err != nil {
 		return nil, err
 	}
 
-	if err := validateProjectionAttributes(reqs.ExpressionAttributeNames, aws.ToString(reqs.ProjectionExpression)); err != nil {
+	if err := validateProjectionAttributes(mtypes.EmptyOf(reqs.ProjectionExpression, mtypes.ProjectionExpr),
+		reqs.ExpressionAttributeNames, aws.ToString(reqs.ProjectionExpression)); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -1370,7 +1366,7 @@ func (fd *Client) batchGetTable(tableName string, reqs types.KeysAndAttributes, 
 		return nil, mapKnownError(err)
 	}
 
-	read, err := table.BatchGetItem(keys, aws.ToString(reqs.ProjectionExpression), reqs.ExpressionAttributeNames)
+	read, err := table.BatchGetItem(keys, reqs.ProjectionExpression, reqs.ExpressionAttributeNames)
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -1790,28 +1786,28 @@ func transactGetTableNames(input *dynamodb.TransactGetItemsInput) []string {
 }
 
 // checkTransactGetExpressions checks the expression of one TransactGetItems item like a GetItem,
-// ahead of its key, and returns the checked projection: an empty projection or names map (#336),
-// the placeholder keys, the entries of ExpressionAttributeNames (#344), their 2 MiB and the size
-// of the projection (#140), its syntax and undeclared names, then a name no expression uses,
+// ahead of its key, and returns the checked projection: an empty names map (#336), the placeholder
+// keys, the entries of ExpressionAttributeNames (#344), their 2 MiB and the size of the projection
+// (#140), its syntax (a projection sent as "" included) and undeclared names, then a name no expression uses,
 // which comes before the key of the item, as in DynamoDB Local (#181).
 func checkTransactGetExpressions(get *types.Get) (*core.CheckedProjection, error) {
-	if presentErr := validateExpressionsPresent(get.ExpressionAttributeNames, nil,
-		core.PresentExpression{Label: "ProjectionExpression", Expression: get.ProjectionExpression}); presentErr != nil {
+	if presentErr := validateEmptyMaps(get.ExpressionAttributeNames, nil, get.ProjectionExpression); presentErr != nil {
 		return nil, presentErr
 	}
 
 	projection := aws.ToString(get.ProjectionExpression)
+	empty := mtypes.EmptyOf(get.ProjectionExpression, mtypes.ProjectionExpr)
 
-	if err := validateExpressionKeys(get.ExpressionAttributeNames, nil, projection); err != nil {
+	if err := validateExpressionKeys(empty, get.ExpressionAttributeNames, nil, projection); err != nil {
 		return nil, mapKnownError(err)
 	}
 
-	checked, err := core.ValidateReadExpressions(projection, get.ExpressionAttributeNames)
+	checked, err := core.ValidateReadExpressions(get.ProjectionExpression, get.ExpressionAttributeNames)
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
 
-	if uErr := validateProjectionAttributes(get.ExpressionAttributeNames, projection); uErr != nil {
+	if uErr := validateProjectionAttributes(empty, get.ExpressionAttributeNames, projection); uErr != nil {
 		return nil, uErr
 	}
 
@@ -1987,7 +1983,8 @@ func (r *transactRun) Duplicate() error {
 }
 
 func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool, error) {
-	if vErr := validateExpressionAttributes(put.ExpressionAttributeNames, put.ExpressionAttributeValues, aws.ToString(put.ConditionExpression)); vErr != nil {
+	if vErr := validateExpressionAttributes(mtypes.EmptyOf(put.ConditionExpression, mtypes.ConditionExpr),
+		put.ExpressionAttributeNames, put.ExpressionAttributeValues, aws.ToString(put.ConditionExpression)); vErr != nil {
 		return core.CancellationReason{}, false, vErr
 	}
 
@@ -2004,7 +2001,9 @@ func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool,
 }
 
 func (fd *Client) runTransactUpdate(update *types.Update) (core.CancellationReason, bool, error) {
-	if vErr := validateExpressionAttributes(update.ExpressionAttributeNames, update.ExpressionAttributeValues, aws.ToString(update.UpdateExpression), aws.ToString(update.ConditionExpression)); vErr != nil {
+	empty := core.EmptyWriteExpressions(update.UpdateExpression, update.ConditionExpression)
+
+	if vErr := validateExpressionAttributes(empty, update.ExpressionAttributeNames, update.ExpressionAttributeValues, aws.ToString(update.UpdateExpression), aws.ToString(update.ConditionExpression)); vErr != nil {
 		return core.CancellationReason{}, false, vErr
 	}
 
@@ -2114,7 +2113,8 @@ func validateTransactReturnValuesOnConditionCheckFailure(items []types.TransactW
 }
 
 func (fd *Client) runTransactDelete(del *types.Delete) (core.CancellationReason, bool, error) {
-	if vErr := validateExpressionAttributes(del.ExpressionAttributeNames, del.ExpressionAttributeValues, aws.ToString(del.ConditionExpression)); vErr != nil {
+	if vErr := validateExpressionAttributes(mtypes.EmptyOf(del.ConditionExpression, mtypes.ConditionExpr),
+		del.ExpressionAttributeNames, del.ExpressionAttributeValues, aws.ToString(del.ConditionExpression)); vErr != nil {
 		return core.CancellationReason{}, false, vErr
 	}
 
@@ -2131,7 +2131,8 @@ func (fd *Client) runTransactDelete(del *types.Delete) (core.CancellationReason,
 }
 
 func (fd *Client) runTransactConditionCheck(check *types.ConditionCheck) (core.CancellationReason, bool, error) {
-	if vErr := validateExpressionAttributes(check.ExpressionAttributeNames, check.ExpressionAttributeValues, aws.ToString(check.ConditionExpression)); vErr != nil {
+	if vErr := validateExpressionAttributes(mtypes.EmptyOf(check.ConditionExpression, mtypes.ConditionExpr),
+		check.ExpressionAttributeNames, check.ExpressionAttributeValues, aws.ToString(check.ConditionExpression)); vErr != nil {
 		return core.CancellationReason{}, false, vErr
 	}
 
@@ -2140,7 +2141,7 @@ func (fd *Client) runTransactConditionCheck(check *types.ConditionCheck) (core.C
 		return core.CancellationReason{}, false, mapKnownError(tErr)
 	}
 
-	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), "", nil)
+	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), nil, nil)
 	if kErr != nil {
 		return transactFailure(core.TransactItemConditionCheck, kErr)
 	}
@@ -2394,29 +2395,30 @@ func (fd *Client) getTable(tableName string) (*core.Table, error) {
 	return table, nil
 }
 
-// validateExpressionsPresent is core.ValidateExpressionsPresent: an expression sent as "" and a
-// names or values map sent as {} (#336). The SDK's *string fields tell "" from absent here; core's
-// inputs hold the text only. values is nil for an operation without them.
-func validateExpressionsPresent(names map[string]string, values map[string]types.AttributeValue, exprs ...core.PresentExpression) error {
-	return mapKnownError(core.ValidateExpressionsPresent(core.EmptyMap(names), core.EmptyMap(values), exprs...))
+// validateEmptyMaps is core.ValidateEmptyAttributeMaps: a names or values map sent as {} next to
+// an expression, whatever its text (#336). The SDK's *string fields tell "" from absent here;
+// core's inputs hold the text only. values is nil for an operation without them.
+func validateEmptyMaps(names map[string]string, values map[string]types.AttributeValue, exprs ...*string) error {
+	return mapKnownError(core.ValidateEmptyAttributeMaps(core.EmptyMap(names), core.EmptyMap(values), core.AnySent(exprs...)))
 }
 
 // validateExpressionKeys is core.ValidateExpressionKeys with the keys of the values of a request
-// (see there for the order, UpdateItem and TransactGetItems).
-func validateExpressionKeys(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
-	return mapKnownError(core.ValidateExpressionKeys(exprNames, getKeysFromExpressionValues(exprValues), genericExpressions...))
+// (see there for the order, UpdateItem and TransactGetItems). empty is the expressions the request
+// sent as "".
+func validateExpressionKeys(empty mtypes.ExpressionSet, exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
+	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, getKeysFromExpressionValues(exprValues), genericExpressions...))
 }
 
 // validateExpressionAttributes is core.ValidateExpressionAttributes: the pre-checks of the names
 // and values of a request live once in the core (D2, D10).
-func validateExpressionAttributes(exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
-	return mapKnownError(core.ValidateExpressionAttributes(exprNames, getKeysFromExpressionValues(exprValues), genericExpressions...))
+func validateExpressionAttributes(empty mtypes.ExpressionSet, exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
+	return mapKnownError(core.ValidateExpressionAttributes(empty, exprNames, getKeysFromExpressionValues(exprValues), genericExpressions...))
 }
 
 // validateProjectionAttributes is core.ValidateProjectionAttributes: a ProjectionExpression has no
 // operators to count.
-func validateProjectionAttributes(exprNames map[string]string, projection string) error {
-	return mapKnownError(core.ValidateProjectionAttributes(exprNames, projection))
+func validateProjectionAttributes(empty mtypes.ExpressionSet, exprNames map[string]string, projection string) error {
+	return mapKnownError(core.ValidateProjectionAttributes(empty, exprNames, projection))
 }
 
 func getKeysFromExpressionValues(m map[string]types.AttributeValue) []string {

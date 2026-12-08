@@ -8,48 +8,24 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-func TestValidateExpressionsPresent(t *testing.T) {
-	empty, text := "", "a = :v"
-
+func TestValidateEmptyAttributeMaps(t *testing.T) {
 	tests := []struct {
 		name         string
 		namesEmpty   bool
 		valuesEmpty  bool
-		exprs        []PresentExpression
+		sent         bool
 		wantContains string
 	}{
 		{name: "NothingSent"},
-		{name: "AbsentExpression", exprs: []PresentExpression{{Label: "FilterExpression"}}},
-		{name: "TextExpression", exprs: []PresentExpression{{Label: "FilterExpression", Expression: &text}}},
-		{name: "EmptyMapsWithoutExpression", namesEmpty: true, valuesEmpty: true, exprs: []PresentExpression{{Label: "FilterExpression"}}},
-		{
-			name: "EmptyExpression", exprs: []PresentExpression{{Label: "ProjectionExpression", Expression: &empty}},
-			wantContains: "Invalid ProjectionExpression: The expression can not be empty;",
-		},
-		{
-			name: "FirstEmptyInOrderWins",
-			exprs: []PresentExpression{
-				{Label: "UpdateExpression", Expression: &text},
-				{Label: "ConditionExpression", Expression: &empty},
-				{Label: "FilterExpression", Expression: &empty},
-			},
-			wantContains: "Invalid ConditionExpression: The expression can not be empty;",
-		},
-		{
-			name: "EmptyNamesWithEmptyExpression", namesEmpty: true, valuesEmpty: true,
-			exprs:        []PresentExpression{{Label: "FilterExpression", Expression: &empty}},
-			wantContains: "ExpressionAttributeNames must not be empty",
-		},
-		{
-			name: "EmptyValuesWithTextExpression", valuesEmpty: true,
-			exprs:        []PresentExpression{{Label: "FilterExpression", Expression: &text}},
-			wantContains: "ExpressionAttributeValues must not be empty",
-		},
+		{name: "EmptyMapsWithoutExpression", namesEmpty: true, valuesEmpty: true},
+		{name: "ExpressionWithMaps", sent: true},
+		{name: "EmptyNamesWithExpression", namesEmpty: true, valuesEmpty: true, sent: true, wantContains: "ExpressionAttributeNames must not be empty"},
+		{name: "EmptyValuesWithExpression", valuesEmpty: true, sent: true, wantContains: "ExpressionAttributeValues must not be empty"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateExpressionsPresent(tt.namesEmpty, tt.valuesEmpty, tt.exprs...)
+			err := ValidateEmptyAttributeMaps(tt.namesEmpty, tt.valuesEmpty, tt.sent)
 			if tt.wantContains == "" {
 				require.NoError(t, err)
 
@@ -61,19 +37,40 @@ func TestValidateExpressionsPresent(t *testing.T) {
 	}
 }
 
-// A Query's Limit and the index come before the "" of an expression; a Scan has no Limit check.
+func TestEmptyExpressionSets(t *testing.T) {
+	empty, text := new(""), new("a = :v")
+
+	require.Equal(t, types.KeyConditionExpr|types.ProjectionExpr, EmptySearchExpressions(empty, text, empty))
+	require.Equal(t, types.FilterExpr, EmptySearchExpressions(nil, empty, nil))
+	require.Equal(t, types.ExpressionSet(0), EmptySearchExpressions(text, text, nil))
+
+	require.Equal(t, types.UpdateExpr|types.ConditionExpr, EmptyWriteExpressions(empty, empty))
+	require.Equal(t, types.ConditionExpr, EmptyWriteExpressions(text, empty))
+	require.Equal(t, types.ExpressionSet(0), EmptyWriteExpressions(nil, text))
+}
+
+func TestAnySent(t *testing.T) {
+	empty := ""
+
+	require.False(t, AnySent())
+	require.False(t, AnySent(nil, nil))
+	require.True(t, AnySent(nil, &empty))
+	require.True(t, AnySent(new("a = :v")))
+}
+
+// A Query's Limit and the index come before the empty maps; a Scan has no Limit check. An
+// expression sent as "" is not this check's: the search reads it at its syntax step.
 func TestValidateSearchPresent(t *testing.T) {
 	table := NewTable("orders")
-	empty := ""
-	exprs := []PresentExpression{{Label: "KeyConditionExpression", Expression: &empty}}
+	emptyNames := SearchPresent{NamesEmpty: true, Sent: true}
 
-	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Limit: 0, LimitSet: true}, exprs...), "limit")
-	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Limit: 1, LimitSet: true, Index: "nope"}, exprs...), "nope")
-	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Scan: true, Limit: 0, LimitSet: true, Index: "nope"}, exprs...), "nope")
-	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Limit: 1, LimitSet: true}, exprs...),
-		"Invalid KeyConditionExpression: The expression can not be empty;")
-	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Scan: true, Limit: 0, LimitSet: true}, exprs...),
-		"Invalid KeyConditionExpression: The expression can not be empty;")
+	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Limit: 0, LimitSet: true, NamesEmpty: true, Sent: true}), "limit")
+	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Limit: 1, LimitSet: true, Index: "nope", NamesEmpty: true, Sent: true}), "nope")
+	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Scan: true, Limit: 0, LimitSet: true, Index: "nope", NamesEmpty: true, Sent: true}), "nope")
+	require.ErrorContains(t, table.ValidateSearchPresent(emptyNames), "ExpressionAttributeNames must not be empty")
+	require.ErrorContains(t, table.ValidateSearchPresent(SearchPresent{Scan: true, Limit: 0, LimitSet: true, NamesEmpty: true, Sent: true}),
+		"ExpressionAttributeNames must not be empty")
+	require.NoError(t, table.ValidateSearchPresent(SearchPresent{NamesEmpty: true}))
 	require.NoError(t, table.ValidateSearchPresent(SearchPresent{}))
 }
 
@@ -83,26 +80,42 @@ func TestEmptyMap(t *testing.T) {
 	require.False(t, EmptyMap(map[string]string{"#a": "a"}))
 }
 
-// A transaction item that sends "" or an empty map is rejected with its operation count, ahead
-// of its numbers and placeholders.
-func TestValidateWriteValuesEmptyExpressions(t *testing.T) {
+// A transaction item that sends an empty map next to an expression is rejected with its operation
+// count, ahead of its numbers and placeholders. An expression sent as "" is read when the item is
+// applied, at its syntax step (#336), so it passes here.
+func TestValidateWriteValuesEmptyMaps(t *testing.T) {
 	empty := ""
 	ok := LabeledWriteExpressions(nil, new("a = :v"))
 	emptyCondition := LabeledWriteExpressions(nil, &empty)
-	emptyUpdate := LabeledWriteExpressions(&empty, new("a = :v"))
 
 	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok}}))
 	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Names: map[string]string{}}}))
-	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: emptyCondition}}),
-		"Invalid ConditionExpression: The expression can not be empty;")
-	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: emptyUpdate}}),
-		"Invalid UpdateExpression: The expression can not be empty;")
+	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: emptyCondition}}))
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok, Names: map[string]string{}}}),
 		"ExpressionAttributeNames must not be empty")
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok, Expression: map[string]*types.Item{}}}),
 		"ExpressionAttributeValues must not be empty")
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: emptyCondition, Names: map[string]string{}}}),
+		"ExpressionAttributeNames must not be empty")
 
 	// The first item with a problem is the one reported.
-	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok}, {Operations: 1, Sized: emptyCondition}}),
-		"ConditionExpression: The expression can not be empty;")
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok}, {Operations: 1, Sized: ok, Names: map[string]string{}}}),
+		"ExpressionAttributeNames must not be empty")
+}
+
+func TestLabeledWriteExpressionsMarkEmpty(t *testing.T) {
+	empty, text := "", "a = :v"
+
+	exprs := LabeledWriteExpressions(&empty, &text)
+	require.Len(t, exprs, 2)
+	require.True(t, exprs[0].Empty)
+	require.False(t, exprs[1].Empty)
+
+	exprs = LabeledWriteExpressions(&text, &empty)
+	require.False(t, exprs[0].Empty)
+	require.True(t, exprs[1].Empty)
+
+	require.Empty(t, LabeledWriteExpressions(nil, nil))
+	require.True(t, WriteValues{Sized: LabeledWriteExpressions(nil, &empty)}.hasExpression())
+	require.False(t, WriteValues{}.hasExpression())
 }

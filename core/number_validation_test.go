@@ -175,7 +175,7 @@ func TestKeyOperations_validateNumbers(t *testing.T) {
 			_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: key})
 			requireNumberError(t, err, tc.msg)
 
-			_, err = table.GetItem(key, "", nil)
+			_, err = table.GetItem(key, nil, nil)
 			requireNumberError(t, err, tc.msg)
 
 			_, err = table.CheckedKeyOf(key)

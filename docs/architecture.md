@@ -136,19 +136,32 @@ ADRs for the layers:
   the item.
 
   On `main` these checks are up front:
-  - an expression sent as `""` and an `ExpressionAttributeNames` or
-    `ExpressionAttributeValues` sent as `{}` next to an expression (#336,
-    `core.ValidateExpressionsPresent`). Core's input types hold the text only,
-    so each front end passes the `*string` fields it received, in Local's
-    order (names, values, then update, condition, key condition, filter,
-    projection). Get, Put, Update and Delete check them right after the table
-    name; BatchGet per table, in `batchGetTable`, after the legacy parameters,
-    the capacity mode, the failure emulation and the keys of every table; a
-    Query or Scan after the table lookup, the Limit (Query) and the index
-    (`Table.ValidateSearchPresent`); a transaction item in
-    `ValidateWriteValues`. Local reads `""` at the syntax stage, so the key,
-    the placeholder keys, the numbers and the limits can still come first
-    there: a known divergence (`e2e/README.md`);
+  - an `ExpressionAttributeNames` or `ExpressionAttributeValues` sent as `{}`
+    next to an expression, whatever its text (#336,
+    `core.ValidateEmptyAttributeMaps`): names first, right after the table name
+    for a Get, Put, Update and Delete; for a BatchGet per table, in
+    `batchGetTable`; after the table lookup, the Limit (Query) and the index
+    for a Query or Scan (`Table.ValidateSearchPresent`); per item for a
+    transaction, in `ValidateWriteValues`;
+  - an expression sent as `""` is not up front: Local reads it at the syntax
+    step of that expression, after the key, the placeholder keys, the numbers
+    and the limits, and in order with the syntax of the others (#336). Core's
+    string fields cannot tell it from an expression not sent, so the request
+    carries it in two shapes: a `*string` where the value is a parameter or
+    already a pointer (the conditions of a write, the projection of
+    `GetItem`, `BatchGetItem` and `ValidateReadExpressions`), and a bit set,
+    `types.ExpressionSet`, in `EmptyExpressions` of the input structs with
+    string expressions (`QueryInput`, `UpdateItemInput`), which a front end
+    fills with `types.EmptyOf`. The zero value is "none", so a caller that
+    sets neither keeps the old behavior. One `interpreter.EmptyExpressionError`
+    is returned at the entry of `ValidateExpressionsInOrder` (through
+    `LabeledExpression.Empty`), of the search expression and of the projection
+    check, before their size. The pre-checks that take the texts
+    (`ValidateExpressionKeys`, `ValidateExpressionAttributes`) get the set so
+    that a sent `""` counts as an expression and defers, like a text of
+    whitespace, to the core. A valid request allocates nothing for any of it
+    (D6). See
+    [`2026-12-07-carry-sent-but-empty-expressions-into-core-with-pointers-and-a-bit-set.md`](adr/2026-12-07-carry-sent-but-empty-expressions-into-core-with-pointers-and-a-bit-set.md);
   - the `IndexName` of a Query or Scan (#241): after the table itself and
     before the placeholders, the key condition, `Select` and
     `ConsistentRead` (`Table.ValidateSearchIndex`). Local checks the Query
@@ -189,9 +202,8 @@ ADRs for the layers:
     that follow below. A Scan: the index, ConsistentRead on a GSI, names and
     values with no expression, `Limit`, then the same as a Query without the
     key condition. An expression that a native matcher handles (D6) is not parsed;
-    only its placeholders are checked. Not covered: an empty expression string
-    and an empty `ExpressionAttributeNames` or `ExpressionAttributeValues`
-    map, which Local rejects and the front ends cannot tell from none;
+    only its placeholders are checked. An expression sent as `""` is read at its
+    step, in the order filter, projection, key condition (#336);
   - an item over 400 KB (#320, `validateItemSize`, `docsize.ItemSize`): a put (a
     PutItem, each request of a BatchWriteItem, the Put of a TransactWriteItems)
     is sized right after the numbers and sets of the item and before everything

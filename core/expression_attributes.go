@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/truora/minidyn/interpreter"
+	"github.com/truora/minidyn/types"
 )
 
 // DynamoDB's texts for the pre-checks of ExpressionAttributeNames and ExpressionAttributeValues,
@@ -27,17 +28,20 @@ const (
 // directly, ahead of the limits it checks itself, and TransactGetItems calls it for each item. A
 // TransactWriteItems gets the same order from ValidateWriteValues, whose validateWriteItemKeys
 // checks the keys of each item, so it does not call it (#140).
-func ValidateExpressionKeys(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
-	// Only "" is no expression: a text of whitespace is one, as in DynamoDB.
-	hasExpression := interpreter.HasExpression(genericExpressions...)
+//
+// empty holds the expressions of the request that were sent as "", whose texts are "" here: the
+// request did send them, so they are expressions, as a text of whitespace is (#336).
+func ValidateExpressionKeys(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
+	// Only "" is no expression, unless it was sent: a text of whitespace is one, as in DynamoDB.
+	sent := hasExpression(empty, genericExpressions)
 
-	if !hasExpression && len(exprNames) == 0 && len(exprValueKeys) == 0 {
+	if !sent && len(exprNames) == 0 && len(exprValueKeys) == 0 {
 		return nil
 	}
 
 	// With no expression to use them, names are rejected first, then values, ahead of any key.
 	// The text is DynamoDB's; the keys go in the detail.
-	if !hasExpression {
+	if !sent {
 		if len(exprNames) > 0 {
 			return validationError(MsgNamesOnlyWithExpressions, "keys", "{"+sortedKeyList(keysFromStringMap(exprNames))+"}")
 		}
@@ -63,27 +67,32 @@ func ValidateExpressionKeys(exprNames map[string]string, exprValueKeys []string,
 // ValidateExpressionAttributes checks that every ExpressionAttributeNames / ExpressionAttributeValues
 // key appears in the concatenated expression strings, and that placeholder keys match DynamoDB syntax.
 // exprValueKeys are the map keys of ExpressionAttributeValues (e.g. ":x"); pass nil when unused.
-func ValidateExpressionAttributes(exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
-	return checkExpressionAttributes(false, exprNames, exprValueKeys, genericExpressions...)
+//
+// empty is the expressions the request sent as "" (see ValidateExpressionKeys): one that is sent
+// and empty is reported by the core at its syntax step, so, like a text of whitespace, it comes
+// ahead of an unused name or value (#336).
+func ValidateExpressionAttributes(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
+	return checkExpressionAttributes(false, empty, exprNames, exprValueKeys, genericExpressions...)
 }
 
 // ValidateProjectionAttributes is ValidateExpressionAttributes for a ProjectionExpression, which
 // has no operators to count.
-func ValidateProjectionAttributes(exprNames map[string]string, projection string) error {
-	return checkExpressionAttributes(true, exprNames, nil, projection)
+func ValidateProjectionAttributes(empty types.ExpressionSet, exprNames map[string]string, projection string) error {
+	return checkExpressionAttributes(true, empty, exprNames, nil, projection)
 }
 
-func checkExpressionAttributes(projection bool, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
+func checkExpressionAttributes(projection bool, empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
 	// An expression over 4096 bytes is reported by the core, first among the checks of that
 	// expression and so before an unused name or value (#140).
-	// A text of whitespace is reported the same way: its size or its syntax comes first.
-	oversized := interpreter.HasOversizedExpression(genericExpressions...) || interpreter.HasBlankExpression(genericExpressions...)
+	// A text of whitespace, or an expression sent as "", is reported the same way: its size or its
+	// syntax comes first.
+	oversized := reportsFirst(empty, genericExpressions)
 
-	if err := ValidateExpressionKeys(exprNames, exprValueKeys, genericExpressions...); err != nil {
+	if err := ValidateExpressionKeys(empty, exprNames, exprValueKeys, genericExpressions...); err != nil {
 		return err
 	}
 
-	if !interpreter.HasExpression(genericExpressions...) && len(exprNames) == 0 && len(exprValueKeys) == 0 {
+	if !hasExpression(empty, genericExpressions) && len(exprNames) == 0 && len(exprValueKeys) == 0 {
 		return nil
 	}
 
@@ -129,6 +138,20 @@ func checkExpressionAttributes(projection bool, exprNames map[string]string, exp
 	}
 
 	return nil
+}
+
+// reportsFirst reports whether the core reports the size or the syntax of one of the expressions
+// before it checks the placeholders: one over 4096 bytes, a text of whitespace, or one the request
+// sent as "". Callers pass the set of exactly the expressions they pass in expressions, not a
+// request-wide set, since any bit counts.
+func reportsFirst(empty types.ExpressionSet, expressions []string) bool {
+	return empty != 0 || interpreter.HasOversizedExpression(expressions...) || interpreter.HasBlankExpression(expressions...)
+}
+
+// hasExpression reports whether the request has an expression: a text that is not "", or one the
+// request sent as "".
+func hasExpression(empty types.ExpressionSet, expressions []string) bool {
+	return empty != 0 || interpreter.HasExpression(expressions...)
 }
 
 func keysFromStringMap(m map[string]string) []string {

@@ -456,6 +456,7 @@ func mapDynamoToTypesTransactUpdate(input *dynamodbtypes.Update) *types.UpdateIt
 		Key:                                 mapDynamoToTypesMapItem(input.Key),
 		TableName:                           input.TableName,
 		UpdateExpression:                    aws.ToString(input.UpdateExpression),
+		EmptyExpressions:                    types.EmptyOf(input.UpdateExpression, types.UpdateExpr),
 		ReturnValuesOnConditionCheckFailure: toString(string(input.ReturnValuesOnConditionCheckFailure)),
 	}
 }
@@ -514,6 +515,7 @@ func mapDynamoToTypesUpdateItemInput(input *dynamodb.UpdateItemInput) *types.Upd
 		ReturnValues:                        toString(string(input.ReturnValues)),
 		TableName:                           input.TableName,
 		UpdateExpression:                    aws.ToString(input.UpdateExpression),
+		EmptyExpressions:                    types.EmptyOf(input.UpdateExpression, types.UpdateExpr),
 		ReturnValuesOnConditionCheckFailure: toString(string(input.ReturnValuesOnConditionCheckFailure)),
 	}
 }
@@ -555,6 +557,8 @@ func mapDynamoToTypesQueryInput(input *dynamodb.QueryInput, indexName string) co
 	if input.ProjectionExpression != nil {
 		output.ProjectionExpression = aws.ToString(input.ProjectionExpression)
 	}
+
+	output.EmptyExpressions = core.EmptySearchExpressions(input.KeyConditionExpression, input.FilterExpression, input.ProjectionExpression)
 
 	return output
 }

@@ -143,7 +143,7 @@ func listIndexCases(index string, values map[string]*types.Item) map[string]list
 			return err
 		}, "ProjectionExpression"},
 		"get projection": {func(table *Table, key map[string]*types.Item) error {
-			_, err := table.GetItem(key, "m.l"+at, nil)
+			_, err := table.GetItem(key, new("m.l"+at), nil)
 
 			return err
 		}, "ProjectionExpression"},
@@ -199,7 +199,7 @@ func TestTablePlaceholderListIndexIsASyntaxError(t *testing.T) {
 			want := "Invalid " + tt.label + ": " + fmt.Sprintf(`Syntax error; token: %q, near: "[%s]"`, token, token)
 			requireValidationError(t, tt.run(table, key), want)
 
-			got, err := table.GetItem(key, "l", nil)
+			got, err := table.GetItem(key, new("l"), nil)
 			require.NoError(t, err)
 			require.Len(t, got.Projected["l"].L, 3)
 		})
@@ -232,7 +232,7 @@ func TestTableLiteralListIndexLikeDynamoDBLocal(t *testing.T) {
 
 				requireValidationError(t, tt.run(table, key), "Invalid "+tt.label+": "+text)
 
-				got, err := table.GetItem(key, "l", nil)
+				got, err := table.GetItem(key, new("l"), nil)
 				require.NoError(t, err)
 				require.Len(t, got.Projected["l"].L, 3)
 			})

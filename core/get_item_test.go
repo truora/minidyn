@@ -21,12 +21,12 @@ func TestTableGetItem(t *testing.T) {
 	key := primaryKeyFromPokemonItem(item)
 
 	t.Run("returns the stored item and the projection", func(t *testing.T) {
-		got, err := table.GetItem(key, "", nil)
+		got, err := table.GetItem(key, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, item, got.Stored)
 		require.Equal(t, item, got.Projected)
 
-		got, err = table.GetItem(key, "#n, id", map[string]string{"#n": "name"})
+		got, err = table.GetItem(key, new("#n, id"), map[string]string{"#n": "name"})
 		require.NoError(t, err)
 		require.Equal(t, item, got.Stored)
 		require.Equal(t, map[string]*types.Item{"id": item["id"], "name": item["name"]}, got.Projected)
@@ -35,7 +35,7 @@ func TestTableGetItem(t *testing.T) {
 	t.Run("a missing item is empty", func(t *testing.T) {
 		missing := map[string]*types.Item{"id": {S: new("404")}, "name": {S: new("x")}}
 
-		got, err := table.GetItem(missing, "id", nil)
+		got, err := table.GetItem(missing, new("id"), nil)
 		require.NoError(t, err)
 		require.Empty(t, got.Stored)
 		require.Empty(t, got.Projected)
@@ -56,23 +56,23 @@ func TestTableGetItem(t *testing.T) {
 
 	for name, badKey := range keys {
 		t.Run("projection before the key: "+name, func(t *testing.T) {
-			_, err := table.GetItem(badKey, "#x", nil)
+			_, err := table.GetItem(badKey, new("#x"), nil)
 			requireValidationError(t, err, undeclaredMsg)
 
-			_, err = table.GetItem(badKey, "id,,", nil)
+			_, err = table.GetItem(badKey, new("id,,"), nil)
 			require.ErrorContains(t, err, "ValidationException: "+syntaxMsg)
 
-			_, err = table.GetItem(badKey, "id", nil)
+			_, err = table.GetItem(badKey, new("id"), nil)
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), syntaxMsg)
 		})
 	}
 
 	t.Run("key errors", func(t *testing.T) {
-		_, err := table.GetItem(keys["empty key value"], "", nil)
+		_, err := table.GetItem(keys["empty key value"], nil, nil)
 		requireValidationError(t, err, emptyStringKeyMsg+" Key: name")
 
-		_, err = table.GetItem(keys["missing range key"], "", nil)
+		_, err = table.GetItem(keys["missing range key"], nil, nil)
 		require.ErrorContains(t, err, "ValidationException: "+wrongKeyCountMsg)
 	})
 }
@@ -106,7 +106,7 @@ func TestTableBatchGetItem(t *testing.T) {
 	)
 
 	t.Run("one entry per key, in order", func(t *testing.T) {
-		got, err := table.BatchGetItem([]map[string]*types.Item{missing, okKey}, "#n", map[string]string{"#n": "name"})
+		got, err := table.BatchGetItem([]map[string]*types.Item{missing, okKey}, new("#n"), map[string]string{"#n": "name"})
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 		require.Empty(t, got[0].Stored)
@@ -116,7 +116,7 @@ func TestTableBatchGetItem(t *testing.T) {
 	})
 
 	t.Run("no projection", func(t *testing.T) {
-		got, err := table.BatchGetItem([]map[string]*types.Item{okKey}, "", nil)
+		got, err := table.BatchGetItem([]map[string]*types.Item{okKey}, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, item, got[0].Projected)
 	})
@@ -132,14 +132,14 @@ func TestTableBatchGetItem(t *testing.T) {
 	for name, tt := range badKeys {
 		t.Run("key before projection: "+name, func(t *testing.T) {
 			for _, expr := range []string{"#x", "id,,"} {
-				_, err := table.BatchGetItem([]map[string]*types.Item{tt.key}, expr, nil)
+				_, err := table.BatchGetItem([]map[string]*types.Item{tt.key}, &expr, nil)
 				require.ErrorContains(t, err, "ValidationException: "+tt.msg)
 			}
 		})
 
 		t.Run("second key bad: "+name, func(t *testing.T) {
 			for _, expr := range []string{"#x", "id,,"} {
-				_, err := table.BatchGetItem([]map[string]*types.Item{okKey, tt.key}, expr, nil)
+				_, err := table.BatchGetItem([]map[string]*types.Item{okKey, tt.key}, &expr, nil)
 				require.ErrorContains(t, err, "ValidationException: "+tt.msg)
 			}
 		})
@@ -148,10 +148,10 @@ func TestTableBatchGetItem(t *testing.T) {
 	t.Run("valid keys still check the projection", func(t *testing.T) {
 		keys := []map[string]*types.Item{okKey, missing}
 
-		_, err := table.BatchGetItem(keys, "#x", nil)
+		_, err := table.BatchGetItem(keys, new("#x"), nil)
 		requireValidationError(t, err, undeclaredMsg)
 
-		_, err = table.BatchGetItem(keys, "id,,", nil)
+		_, err = table.BatchGetItem(keys, new("id,,"), nil)
 		require.ErrorContains(t, err, "ValidationException: "+syntaxMsg)
 	})
 }
@@ -190,11 +190,11 @@ func TestTableGetItemListElementProjection(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := table.GetItem(key, tt.projection, nil)
+			got, err := table.GetItem(key, &tt.projection, nil)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got.Projected)
 
-			batch, err := table.BatchGetItem([]map[string]*types.Item{key}, tt.projection, nil)
+			batch, err := table.BatchGetItem([]map[string]*types.Item{key}, &tt.projection, nil)
 			require.NoError(t, err)
 			require.Len(t, batch, 1)
 			require.Equal(t, tt.want, batch[0].Projected)

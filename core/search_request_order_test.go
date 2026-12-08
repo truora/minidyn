@@ -24,6 +24,10 @@ func TestSearchData_requestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 		undefined  = "Invalid FilterExpression: An expression attribute value used in expression is not defined; attribute value: :zz"
 		unusedName = "Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"
 		unusedVal  = "Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}"
+
+		emptyKeyCond    = "Invalid KeyConditionExpression: The expression can not be empty;"
+		emptyFilter     = "Invalid FilterExpression: The expression can not be empty;"
+		emptyProjection = "Invalid ProjectionExpression: The expression can not be empty;"
 	)
 
 	s := func(v string) *types.Item { return &types.Item{S: &v} }
@@ -152,6 +156,52 @@ func TestSearchData_requestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 				KeyConditionExpression: "id = :ids", ExpressionAttributeValues: map[string]*types.Item{":ids": s("1"), ":id": s("1")},
 			},
 			"Value provided in ExpressionAttributeValues unused in expressions: keys: {:id}",
+		},
+		// An expression sent as "" is read at its syntax step (#336): after the placeholder keys
+		// and the numbers, in the order filter, projection, key condition, and it counts as an
+		// expression for the names and values that need one.
+		{"QueryEmptyKeyCondition", QueryInput{EmptyExpressions: types.KeyConditionExpr}, emptyKeyCond},
+		{"ScanEmptyFilter", QueryInput{Scan: true, EmptyExpressions: types.FilterExpr}, emptyFilter},
+		{"ScanEmptyProjection", QueryInput{Scan: true, EmptyExpressions: types.ProjectionExpr}, emptyProjection},
+		{
+			"ScanIgnoresEmptyKeyCondition",
+			QueryInput{Scan: true, EmptyExpressions: types.KeyConditionExpr, Aliases: map[string]string{"#u": "a"}},
+			namesOnly,
+		},
+		{
+			"QueryEmptyFilterBeforeEmptyKeyCondition",
+			QueryInput{EmptyExpressions: types.FilterExpr | types.KeyConditionExpr},
+			emptyFilter,
+		},
+		{
+			"QueryFilterSyntaxBeforeEmptyKeyCondition",
+			QueryInput{FilterExpression: "= =", EmptyExpressions: types.KeyConditionExpr},
+			filterSyn,
+		},
+		{
+			"QueryEmptyFilterBeforeKeyConditionSyntax",
+			QueryInput{KeyConditionExpression: "= =", EmptyExpressions: types.FilterExpr},
+			emptyFilter,
+		},
+		{
+			"QueryEmptyKeyConditionBeforeUnusedName",
+			QueryInput{Aliases: map[string]string{"#u": "a"}, EmptyExpressions: types.KeyConditionExpr},
+			emptyKeyCond,
+		},
+		{
+			"QueryEmptyKeyConditionWithNamesIsNotNamesWithoutExpression",
+			QueryInput{Aliases: map[string]string{"#u": "a"}, ExpressionAttributeValues: id, EmptyExpressions: types.KeyConditionExpr},
+			emptyKeyCond,
+		},
+		{
+			"QueryEmptyKeyConditionAfterInvalidNameKey",
+			QueryInput{Aliases: map[string]string{"#a-b": "a"}, EmptyExpressions: types.KeyConditionExpr},
+			`ExpressionAttributeNames contains invalid key: Syntax error; key: "#a-b"`,
+		},
+		{
+			"QueryEmptyKeyConditionAfterBadNumber",
+			QueryInput{ExpressionAttributeValues: map[string]*types.Item{":n": {N: new("abc")}}, EmptyExpressions: types.KeyConditionExpr},
+			"A value provided cannot be converted into a number",
 		},
 	}
 

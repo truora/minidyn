@@ -90,6 +90,13 @@ func (e *expressionMessageError) Unwrap() error { return ErrSyntaxError }
 // emptyExpressionMessage is DynamoDB's error for an expression that is the empty string.
 const emptyExpressionMessage = "The expression can not be empty;"
 
+// EmptyExpressionError is DynamoDB's error for the expression with the given label that a request
+// sent as "". Local reads it at the syntax step of that expression, ahead of its size and its
+// syntax and after everything the request is checked for before the expressions (#336).
+func EmptyExpressionError(label string) error {
+	return &expressionMessageError{expressionType: label, message: emptyExpressionMessage}
+}
+
 // parseError is the error of an expression that did not parse: DynamoDB's syntax error with the
 // token and its context, or, for the text the parser rejects without one, its own words.
 func parseError(label, detail string, errs []string) error {
@@ -219,6 +226,10 @@ type LabeledExpression struct {
 	// SkipSyntax leaves the syntax of the expression unchecked: its text is that of a native
 	// updater, a Go function, so only its placeholders are validated.
 	SkipSyntax bool
+	// Empty says the request sent the expression as "": Expression is "" too, and the expression
+	// is an error ahead of every check of it (EmptyExpressionError), as it is not when the request
+	// did not send it (#336).
+	Empty bool
 }
 
 // ValidateExpressionAttributeNamesDeclared returns an error when an expression references an
@@ -294,6 +305,10 @@ func ExpressionValuePlaceholders(exprs ...string) []string {
 // which reports every name before any value (#190, a Query).
 func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*types.Item, exprs ...LabeledExpression) error {
 	for _, e := range exprs {
+		if e.Empty {
+			return EmptyExpressionError(e.Label)
+		}
+
 		// The text of a native updater is a Go function, not DynamoDB syntax.
 		if !e.SkipSyntax {
 			if err := CheckExpressionSize(e.Label, e.Expression); err != nil {

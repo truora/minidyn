@@ -45,17 +45,18 @@ operation. `TestAllocationsDoNotGrow` (normal test suite) also fails when a
 point operation or one-partition query starts allocating more on a larger
 table; allocation counts are deterministic, so it is safe to run in CI.
 
-### P2 — Transactions copy every table they touch
+### P2 — Transactions copied every table they touched (#158)
 
-| Benchmark | 100 items | 1,000 | 10,000 |
+| `TransactWritePutUpdate` (2 items) | 100 items | 1,000 | 10,000 |
 |-----------|-----------|-------|--------|
-| `TransactWritePutUpdate` (2 items) | 0.11 ms | 1.2 ms | 15 ms |
+| Before | 0.13 ms | 1.2 ms | 15.8 ms |
+| After | 23 µs | 30 µs | 46 µs |
 
-`aws-v2/client` `prepareTransact` takes a `core.(*Table).Snapshot` of each
-table in the transaction for rollback, which deep-copies every item and index
-(`core/table.go:623`, `core/index.go:51`). Recording the previous version of
-only the items the transaction writes would make it O(items in the
-transaction).
+Each transaction took a snapshot of every table it touched, deep-copying every
+item and index. It now watches the tables with a `core.Undo`: the first write
+to each key records the item as it was and the index entries it held, and a
+rewind puts only those keys back. The cost depends on the items the
+transaction writes, not on the table size.
 
 ### P3 — Inserting a new key re-sorts all keys
 

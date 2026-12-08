@@ -279,31 +279,6 @@ func (i *index) Clear() {
 	i.ordered = nil
 }
 
-type indexSnapshot struct {
-	sortedKeys []string
-	refs       map[string]string
-}
-
-func (i *index) snapshot() indexSnapshot {
-	keys := make([]string, len(i.sortedKeys))
-	copy(keys, i.sortedKeys)
-
-	refs := make(map[string]string, len(i.refs))
-	maps.Copy(refs, i.refs)
-
-	return indexSnapshot{sortedKeys: keys, refs: refs}
-}
-
-func (i *index) restore(s indexSnapshot) {
-	// copies, so the snapshot can be restored again (see Table.Restore)
-	i.sortedKeys = make([]string, len(s.sortedKeys))
-	copy(i.sortedKeys, s.sortedKeys)
-
-	i.refs = make(map[string]string, len(s.refs))
-	maps.Copy(i.refs, s.refs)
-	i.ordered = nil
-}
-
 // ProjectItem returns the attributes visible through this index's projection (ALL, KEYS_ONLY, INCLUDE).
 // For ALL or unknown types, it returns a full shallow copy of the item.
 func (i *index) ProjectItem(item map[string]*types.Item) map[string]*types.Item {

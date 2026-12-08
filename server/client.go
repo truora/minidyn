@@ -1631,11 +1631,13 @@ func transactWriteTableNames(items []TransactWriteItem) []string {
 	return names
 }
 
-// prepareTransact checks the tables of the items of a transaction and snapshots them. The second
+// prepareTransact checks the tables of the items of a transaction and starts recording their
+// writes for rollback (core.Undo); the caller releases it. The second
 // operation on one item is found while the items are applied (core.ApplyTransactWrite). Callers
 // must hold c.mu.
-func (c *Client) prepareTransact(items []TransactWriteItem) (map[string]core.TableSnapshot, error) {
-	snapshots := map[string]core.TableSnapshot{}
+func (c *Client) prepareTransact(items []TransactWriteItem) (*core.Undo, error) {
+	undo := core.NewUndo()
+	checked := map[string]struct{}{}
 
 	for _, item := range items {
 		tableName, _, _, ok := transactWriteItemTarget(item)
@@ -1645,26 +1647,32 @@ func (c *Client) prepareTransact(items []TransactWriteItem) (map[string]core.Tab
 			continue
 		}
 
-		if _, alreadySnapped := snapshots[tableName]; !alreadySnapped {
+		if _, done := checked[tableName]; !done {
+			checked[tableName] = struct{}{}
+
 			// where DynamoDB Local looks the table up, a name it does not accept fails first
 			if err := checkTableName(tableName); err != nil {
+				undo.Release()
+
 				return nil, err
 			}
 
 			table, err := c.getTable(tableName)
 			if err != nil {
+				undo.Release()
+
 				return nil, mapKnownError(err)
 			}
 
-			snapshots[tableName] = table.Snapshot()
+			undo.Watch(table)
 		}
 	}
 
-	return snapshots, nil
+	return undo, nil
 }
 
 // TransactWriteItems executes a set of Put, Update, Delete, and ConditionCheck operations atomically.
-// If any operation fails the entire transaction is  rolled back via table snapshots captured before execution begins.
+// If any operation fails the entire transaction is rolled back with an undo log of the items it wrote (core.Undo).
 func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteItemsInput) (*TransactWriteItemsOutput, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1712,16 +1720,17 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		return nil, err
 	}
 
-	snapshots, err := c.prepareTransact(input.TransactItems)
+	undo, err := c.prepareTransact(input.TransactItems)
 	if err != nil {
 		return nil, err
 	}
+	defer undo.Release()
 
 	// Sizes are measured before the writes: a delete bills the item it removes and an update
 	// the larger of the item before and after.
 	targets := c.snapshotWriteTargets(mode, input.TransactItems)
 
-	run := &transactRun{c: c, items: input.TransactItems, snapshots: snapshots}
+	run := &transactRun{c: c, items: input.TransactItems, undo: undo}
 
 	// A transaction that does not apply is rolled back, whatever stopped it.
 	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run)
@@ -2173,9 +2182,9 @@ func (c *Client) runTransactItem(item TransactWriteItem) (core.CancellationReaso
 // transactRun is the TransactWrite of one TransactWriteItems call, whose items are valid in shape
 // and whose tables exist. The caller holds c.mu.
 type transactRun struct {
-	c         *Client
-	items     []TransactWriteItem
-	snapshots map[string]core.TableSnapshot
+	c     *Client
+	items []TransactWriteItem
+	undo  *core.Undo
 }
 
 func (r *transactRun) Target(i int) (string, bool) {
@@ -2185,11 +2194,7 @@ func (r *transactRun) Target(i int) (string, bool) {
 	return r.c.tables[name].TransactTarget(mapAttributeValueMapToTypes(key))
 }
 
-func (r *transactRun) Rewind() {
-	for name, snap := range r.snapshots {
-		r.c.tables[name].Restore(snap)
-	}
-}
+func (r *transactRun) Rewind() { r.undo.Rewind() }
 
 func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
 	return r.c.runTransactItem(r.items[i])

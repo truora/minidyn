@@ -52,7 +52,7 @@ types     (internal item form types.Item, errors, types.WithDetail)
 |---|---|---|
 | `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the shared pre-check (`core.ValidateExpressionAttributes`)</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
-| `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, snapshots | Import an AWS SDK package |
+| `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
 | `interpreter/language` | Lexing, parsing, the AST, evaluation, the object model, built-in functions | Return Go `error`s from evaluation. It returns `*language.Error` objects instead. |
 | `capacity` | Capacity-unit math from item sizes | Depend on the SDK |
@@ -844,8 +844,12 @@ ADRs for the layers:
     every index and `Table.ValidateCreate` has succeeded, so a rejected request
     leaves no table behind.
 - **On `main`, transactions:**
-  - `prepareTransact` (in both front ends) snapshots every table a
-    `TransactWriteItems` touches with `Table.Snapshot`.
+  - `prepareTransact` (in both front ends) watches every table a
+    `TransactWriteItems` touches with a `core.Undo` (#158). While a table is
+    watched, the first write to each key records the item as it was (or that it
+    was absent) and the index entries it held; `Rewind` puts those keys back,
+    last to first. The cost depends on the items written, not on the table
+    size, and a transaction that applies copies nothing else.
   - The items are applied in order by `core.ApplyTransactWrite` (#181), which
     both front ends drive through `core.TransactWrite`. It judges every item,
     as Local does: each failed condition and each validation error that
@@ -856,10 +860,11 @@ ADRs for the layers:
     take its target, so a failed condition on an item an earlier one took is
     its reason, not a duplicate; such an item is judged against the tables
     rewound to the state before the transaction.
-  - A transaction that does not apply restores every snapshot.
-  - This is table-level, not item-level, isolation (see `docs/operations.md`).
-  - A snapshot costs time in proportion to the table size (see
-    `benchmarks/README.md`), so do not add more callers.
+  - A transaction that does not apply rewinds its undo log, which puts back
+    only the keys it wrote.
+  - Isolation is the client mutex, not item locks (see `docs/operations.md`).
+  - The cost of a rollback depends on the items written, not on the table
+    size (see `benchmarks/README.md`).
 - **On `main`, batches:**
   - `BatchWriteItem` validates every request (key shape and values, index
     keys, table existence) before it applies any, so an invalid request

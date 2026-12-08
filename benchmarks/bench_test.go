@@ -219,9 +219,15 @@ var benchOps = []benchOp{
 		return err
 	}},
 	{"QueryGSIAfterWrite", func(ctx context.Context, c *client.Client, size, i int) error {
-		// A write between GSI queries: the sorted copy of the index entries is rebuilt on the
-		// next query (P3), so this measures a write-heavy workload's query cost.
-		if _, err := c.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(benchTable), Item: item(spread(i, size))}); err != nil {
+		// A write that moves an item to another GSI group between GSI queries (a write that
+		// leaves the index entries alone would not touch the index), so this measures a
+		// write-heavy workload's query cost.
+		if _, err := c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName:                 aws.String(benchTable),
+			Key:                       key(spread(i, size)),
+			UpdateExpression:          aws.String("SET g = :g"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":g": s(gOf(spread(i+1, size)))},
+		}); err != nil {
 			return err
 		}
 

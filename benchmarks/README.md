@@ -38,35 +38,15 @@ issue gets closed and the expectation tightened (remove the `knownIssue` in
 `scaling_test.go` and the section here). `TestScalingExpectationsDocumented`
 runs in the normal test suite and keeps this file and the expectations in sync.
 
+Benchmark times are measured on an Apple M-series laptop (`-benchtime 300ms`)
+and are per operation. `TestAllocationsDoNotGrow` (normal test suite) also
+fails when a point operation or one-partition query starts allocating more on
+a larger table; allocation counts are deterministic, so it is safe to run in
+CI.
+
 ## Known performance issues
 
-Measured on an Apple M-series laptop (`-benchtime 300ms`); times are per
-operation. `TestAllocationsDoNotGrow` (normal test suite) also fails when a
-point operation or one-partition query starts allocating more on a larger
-table; allocation counts are deterministic, so it is safe to run in CI.
-
-### P3 — Inserting a new key re-sorts all keys
-
-| Benchmark | 100 items | 1,000 | 10,000 |
-|-----------|-----------|-------|--------|
-| `PutItemNewThenDelete` | 4.7 µs | 11 µs | 63 µs |
-| `UpdateItemIndexKey` (moves an item to another GSI key) | 6.7 µs | 8.7 µs | 57 µs |
-| `QueryGSIAfterWrite` (one write, then a GSI query) | 37 µs | 0.19 ms | 1.9 ms |
-
-GSI queries binary-search a sorted copy of the index entries (see P1 below), but
-any write discards that copy and the next GSI query re-sorts every entry. A
-read-heavy test gets the fast path; one that alternates writes and GSI queries
-pays a full sort per query. Keeping the copy sorted on each write (the same
-change as the insert fix) would remove both costs.
-
-Adding a key appends it to `sortedKeys` and calls `sort.Strings` on the whole
-slice (table and every index, e.g. `core/index.go` `putData` and `updateData`, which
-also re-sorts when an item's index key changes), O(n log n) per insert, so loading n items is O(n² log n). Inserting at the
-`sort.SearchStrings` position is O(n) (a copy) and much cheaper in practice; a
-B-tree or skip list would make it O(log n). (Stored keys are now an
-order-preserving encoding of the typed key attributes, see
-`core/key_encoding.go`, so plain string comparison orders them like DynamoDB
-and parity issues #147-#149 are fixed.)
+None open.
 
 ## Fixed
 
@@ -100,3 +80,30 @@ item and index. It now watches the tables with a `core.Undo`: the first write
 to each key records the item as it was and the index entries it held, and a
 rewind puts only those keys back. The cost depends on the items the
 transaction writes, not on the table size.
+
+### P3 — Inserting a new key re-sorted all keys (#158)
+
+| Benchmark | 100 items | 1,000 | 10,000 |
+|-----------|-----------|-------|--------|
+| `PutItemNewThenDelete` before | 7.4 µs | 10.5 µs | 37.5 µs |
+| `PutItemNewThenDelete` after | 7.0 µs | 7.5 µs | 7.3 µs |
+| `UpdateItemIndexKey` before (moves an item to another GSI key) | 9.6 µs | 10.5 µs | 12.1 µs |
+| `UpdateItemIndexKey` after | 9.9 µs | 11.2 µs | 13.7 µs |
+| `QueryGSIAfterWrite` before (a write moving an item to another GSI key, then a GSI query) | 37 µs | 49 µs | 1.96 ms |
+| `QueryGSIAfterWrite` after | 48 µs | 47 µs | 53 µs |
+
+Medians of three runs of `-bench 'Ops/...' -count=3`, before and after with the
+same benchmarks. `UpdateItemIndexKey` was already flat; it stays for the
+scaling check. The 100-item `QueryGSIAfterWrite` "after" run was noisy (41 to
+54 µs).
+
+Adding a key to the table appended it to `sortedKeys` and called
+`sort.Strings` on the whole slice, so loading n items was O(n² log n). A write
+that changed an index entry discarded the index's sorted copy of its entries
+(`index.ordered`), and the next GSI query re-sorted every entry. The table now
+inserts at the `sort.SearchStrings` position (`Table.setItem`; the index's
+`sortedKeys` already did), and `index.setRef` moves the entry inside
+`ordered` once it is built, so no write throws it away. The remaining cost is
+the O(n) copy of a slice, small next to the rest of a write. The
+`QueryGSIAfterWrite` benchmark used to overwrite an item with the same GSI key,
+which does not touch the index; it now moves the item to another GSI key.

@@ -624,26 +624,6 @@ func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutp
 	return c.putItemLocked(ctx, input)
 }
 
-// checkLegacyWrite reports the legacy parameters of a PutItem or DeleteItem where DynamoDB Local
-// reports the mixed-parameter error: after the format of the table name, the table lookup and
-// ReturnValues, and ahead of the placeholders (#156). The other checks stay where they were.
-func (c *Client) checkLegacyWrite(tableName *string, legacy types.LegacyParameters, returnValues *string) error {
-	legacyErr := core.ValidateLegacyParameters(legacy)
-	if legacyErr == nil {
-		return nil
-	}
-
-	if _, err := c.getTable(aws.ToString(tableName)); err != nil {
-		return err
-	}
-
-	if err := core.ValidateNoneOrAllOldReturnValues(returnValues); err != nil {
-		return mapKnownError(err)
-	}
-
-	return mapKnownError(legacyErr)
-}
-
 // putItemLocked is PutItem for callers that hold c.mu.
 func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItemOutput, error) {
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
@@ -660,19 +640,6 @@ func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItem
 	}
 
 	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
-		return nil, err
-	}
-
-	if err := c.checkLegacyWrite(input.TableName, types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""}, toStringPtr(string(input.ReturnValues))); err != nil {
-		return nil, err
-	}
-
-	if err := validateExpressionAttributes(
-		types.EmptyOf(input.ConditionExpression, types.ConditionExpr),
-		input.ExpressionAttributeNames,
-		keysFromAttributeValueMap(input.ExpressionAttributeValues),
-		aws.ToString(input.ConditionExpression),
-	); err != nil {
 		return nil, err
 	}
 
@@ -739,23 +706,6 @@ func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*D
 	}
 
 	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
-		return nil, err
-	}
-
-	if err := c.checkLegacyWrite(input.TableName, types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""}, toStringPtr(string(input.ReturnValues))); err != nil {
-		return nil, err
-	}
-
-	if err := core.ValidateReturnValuesOnConditionCheckFailure(toStringPtr(string(input.ReturnValuesOnConditionCheckFailure))); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := validateExpressionAttributes(
-		types.EmptyOf(input.ConditionExpression, types.ConditionExpr),
-		input.ExpressionAttributeNames,
-		keysFromAttributeValueMap(input.ExpressionAttributeValues),
-		aws.ToString(input.ConditionExpression),
-	); err != nil {
 		return nil, err
 	}
 
@@ -878,7 +828,7 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 		}
 	} else if core.ValidateLegacyParameters(updateInput.Legacy) != nil {
 		// With a legacy parameter, DynamoDB looks the table up before the placeholders and RVOCCF
-		// (#156), as checkLegacyWrite does for PutItem and DeleteItem.
+		// (#156), as Table.Put and Table.Delete do after the table lookup.
 		return nil, tableErr
 	}
 
@@ -967,9 +917,9 @@ func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*G
 		return nil, nil, mapKnownError(err)
 	}
 
-	if err := validateProjectionAttributes(types.EmptyOf(input.ProjectionExpression, types.ProjectionExpr),
-		input.ExpressionAttributeNames, aws.ToString(input.ProjectionExpression)); err != nil {
-		return nil, nil, err
+	// Names with no projection to use them are reported before the table is looked up (#243).
+	if err := core.ValidateReadNamesNeedProjection(input.ProjectionExpression, input.ExpressionAttributeNames); err != nil {
+		return nil, nil, mapKnownError(err)
 	}
 
 	table, err := c.getTable(aws.ToString(input.TableName))

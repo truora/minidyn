@@ -142,12 +142,12 @@ func TestServerDeleteItemConditionMatchingOtherItemFails(t *testing.T) {
 	require.NotEmpty(t, out.Item, "B must not be deleted")
 }
 
-// With several invalid inputs at once the mode enum message wins over an invalid
-// ReturnValues and an undeclared expression name. The mode is checked before the
-// table lookup, so it also wins on a missing table (pinned current behavior). UpdateItem
-// does not send an invalid ReturnValues here: it reports that first (see
-// TestUpdateItemInvalidReturnValues). PutItem is not here: it reports the numbers of the item,
-// the unused values and the table before the mode, as DynamoDB Local does (#226).
+// UpdateItem, the one operation whose front end still checks the mode ahead of the table lookup
+// (#243): with several invalid inputs at once the mode enum message wins over an undeclared
+// expression name, and also on a missing table (pinned current behavior, which DynamoDB Local does
+// not share). It does not send an invalid ReturnValues here: it reports that first (see
+// TestUpdateItemInvalidReturnValues). PutItem and DeleteItem answer in Local's order and have
+// their own tests (#226, #243).
 func TestServerReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) {
 	ctx := context.Background()
 	key := map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}}
@@ -166,14 +166,6 @@ func TestServerReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) 
 
 			return err
 		},
-		"DeleteItem": func(cli *dynamodb.Client, table string) error {
-			_, err := cli.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-				TableName: aws.String(table), Key: key, ConditionExpression: cond, ExpressionAttributeValues: vals,
-				ReturnValues: "BOGUS", ReturnValuesOnConditionCheckFailure: "BOGUS",
-			})
-
-			return err
-		},
 	}
 
 	for name, op := range ops {
@@ -186,4 +178,28 @@ func TestServerReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) 
 			require.ErrorContains(t, op(cli, "missing"), bogusModeMessage)
 		})
 	}
+}
+
+// DeleteItem reports the table, then ReturnValues, then the mode, as DynamoDB Local does, and the
+// mode before an undeclared expression name (#243).
+func TestServerDeleteItemReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) {
+	ctx := context.Background()
+	cli := newPokemonsClient(t)
+
+	putNamedItem(t, cli, "001", "Bulbasaur")
+
+	del := func(table string, returnValues ddbtypes.ReturnValue) error {
+		_, err := cli.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+			TableName: aws.String(table), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}},
+			ConditionExpression:       aws.String("#undeclared = :v"),
+			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "x"}},
+			ReturnValues:              returnValues, ReturnValuesOnConditionCheckFailure: "BOGUS",
+		})
+
+		return err
+	}
+
+	require.ErrorContains(t, del("pokemons", ""), bogusModeMessage)
+	require.ErrorContains(t, del("pokemons", "BOGUS"), "Return values set to invalid value")
+	require.ErrorContains(t, del("missing", ""), "Cannot do operations on a non-existent table")
 }

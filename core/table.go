@@ -349,11 +349,31 @@ func (t *Table) ReadChecked(key map[string]*types.Item, checked *CheckedProjecti
 	return t.readItem(storageKey, checked)
 }
 
+// ValidateReadNamesNeedProjection is the check of GetItem that DynamoDB Local runs before it looks
+// the table up: names sent with no projection to use them (#243). A front end calls it ahead of
+// the table lookup. GetItem needs no second call: it runs ValidateExpressionKeys, which holds the
+// same check, before anything else, so core never runs with such a request.
+func ValidateReadNamesNeedProjection(projectionExpr *string, aliases map[string]string) error {
+	return validateMapsNeedExpression(types.EmptyOf(projectionExpr, types.ProjectionExpr), aliases, nil, derefString(projectionExpr))
+}
+
 // GetItem reads the item stored under key. Like DynamoDB's GetItem it rejects a bad
 // ProjectionExpression (its syntax, then an undeclared #name) before it looks at the key.
 func (t *Table) GetItem(key map[string]*types.Item, projectionExpr *string, aliases map[string]string) (ReadItem, error) {
+	projection := derefString(projectionExpr)
+
+	// The placeholders of the maps come first, then the projection, then the names it does not use
+	// (#243), then the key.
+	if err := ValidateExpressionKeys(types.EmptyOf(projectionExpr, types.ProjectionExpr), aliases, nil, projection); err != nil {
+		return ReadItem{}, err
+	}
+
 	checked, err := ValidateReadExpressions(projectionExpr, aliases)
 	if err != nil {
+		return ReadItem{}, err
+	}
+
+	if err := validateUnusedPlaceholders(aliases, nil, []string{projection}, nil); err != nil {
 		return ReadItem{}, err
 	}
 
@@ -3467,7 +3487,7 @@ func (t *Table) PutInTransaction(input *types.PutItemInput) (map[string]*types.I
 	return t.put(input, false)
 }
 
-func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types.Item, error) { //nolint:gocognit // conditional write, key resolution, GSI updates
+func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional write, key resolution, GSI updates
 	if err := ValidateNoneOrAllOldReturnValues(input.ReturnValues); err != nil {
 		return nil, err
 	}
@@ -3477,20 +3497,39 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
-	// DynamoDB reports the numbers of the item before RVOCCF, and RVOCCF before the numbers of the
-	// condition values.
+	// Names or values with no condition to use them come right after the legacy parameters, ahead
+	// of the item (#243).
+	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), input.ExpressionAttributeNames, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
+		return nil, err
+	}
+
+	// DynamoDB reports the numbers of the item first, then its size (#320), the values of its key
+	// attributes and a key attribute it lacks, and only then RVOCCF, the keys of the placeholders
+	// and the numbers of the condition values (#243).
 	if err := validateItemValues(input.Item); err != nil {
 		return nil, err
 	}
 
-	// DynamoDB reports an item over 400 KB right after its numbers and sets (#320).
 	if sizeItem {
 		if err := validateItemSize(input.Item); err != nil {
 			return nil, err
 		}
 	}
 
+	if err := t.checkItemKeyValues(input.Item); err != nil {
+		return nil, err
+	}
+
+	key, keyErr := t.primaryKeyOf(input.Item)
+	if keyErr != nil {
+		return nil, keyErr
+	}
+
 	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
+		return nil, err
+	}
+
+	if err := validatePlaceholderKeys(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
 		return nil, err
 	}
 
@@ -3498,18 +3537,7 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
-	// DynamoDB reports the key values of the item before the placeholders of the condition.
-	if err := t.checkItemKeyValues(input.Item); err != nil {
-		return nil, err
-	}
-
-	// A key attribute the item lacks is reported before the names and the condition, and the
-	// entries of ExpressionAttributeNames come right after it (#344).
-	key, keyErr := t.primaryKeyOf(input.Item)
-	if keyErr != nil {
-		return nil, keyErr
-	}
-
+	// The entries of ExpressionAttributeNames come after the numbers of the values (#344).
 	if err := ValidateExpressionNames(input.ExpressionAttributeNames); err != nil {
 		return nil, err
 	}
@@ -3520,6 +3548,11 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	}
 
 	if err := t.validateConditionExpression(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
+	// A name or a value no expression uses is reported after the expression's own problems (#243).
+	if err := validateUnusedPlaceholders(input.ExpressionAttributeNames, input.ExpressionAttributeValues, []string{derefString(input.ConditionExpression)}, []string{derefString(input.ConditionExpression)}); err != nil {
 		return nil, err
 	}
 
@@ -3830,6 +3863,14 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
+	aliases := deleteAliases(input.ExpressionAttributeNames)
+
+	// DeleteItem reports names or values with no condition to use them, then RVOCCF, then the key,
+	// and then the keys of the placeholders (#243).
+	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), aliases, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
+		return nil, err
+	}
+
 	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
 		return nil, err
 	}
@@ -3839,11 +3880,13 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		return nil, keyErr
 	}
 
-	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+	if err := validatePlaceholderKeys(aliases, input.ExpressionAttributeValues); err != nil {
 		return nil, err
 	}
 
-	aliases := deleteAliases(input.ExpressionAttributeNames)
+	if err := validateExpressionValues(input.ExpressionAttributeValues); err != nil {
+		return nil, err
+	}
 
 	if err := ValidateExpressionNames(aliases); err != nil {
 		return nil, err
@@ -3854,6 +3897,10 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 	}
 
 	if err := t.validateConditionExpression(aliases, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
+	if err := validateUnusedPlaceholders(aliases, input.ExpressionAttributeValues, []string{derefString(input.ConditionExpression)}, []string{derefString(input.ConditionExpression)}); err != nil {
 		return nil, err
 	}
 
@@ -4114,8 +4161,9 @@ func (t *Table) markIndexCreating(g *types.GlobalSecondaryIndexDescription) {
 // ValidateReturnValuesOnConditionCheckFailure accepts the modes DynamoDB defines
 // for ReturnValuesOnConditionCheckFailure: empty, ALL_OLD and NONE.
 //
-// The front ends call it before their own expression pre-check and the table lookup, to keep
-// DynamoDB's order; Put, Update and Delete call it again, so core never runs with a bad mode.
+// Put and Delete call it at their place in DynamoDB's order (#243), after the table lookup. The
+// front end of UpdateItem still calls it ahead of its own pre-check and the table lookup; Update
+// calls it again, so core never runs with a bad mode.
 func ValidateReturnValuesOnConditionCheckFailure(rv *string) error {
 	if rv == nil || isNoneOrAllOld(*rv) {
 		return nil

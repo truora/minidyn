@@ -166,7 +166,7 @@ func TestGetItem_expressionLimits(t *testing.T) {
 	_, err = table.GetItem(key, new(spaces("#n", 5000)), nil)
 	require.ErrorContains(t, err, sizeProj)
 
-	_, err = table.GetItem(key, new("a"), map[string]string{"#u": "a"})
+	_, err = table.GetItem(key, new("#u"), map[string]string{"#u": "a"})
 	require.NoError(t, err)
 
 	_, err = table.GetItem(badKey, new("a"), bigNames(33))

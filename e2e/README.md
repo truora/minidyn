@@ -95,8 +95,10 @@ too (`TestE2E_StaticExpressionChecks`, #338), on an empty table and on one that
 holds an item: Local finds them before it reads anything, in one walk of the
 expression from left to right, after the syntax and before the placeholders and
 the operand counts, and so does minidyn. The unused names and values of a write
-are not mixed in (#243: the front ends report them before the expression's own
-problem, for a syntax error too), nor is an operand count against an undefined
+are not mixed in here: PutItem, DeleteItem and GetItem report them after the
+expression's own problem, as Local does (`TestE2E_ValidationOrderCore`, #243),
+while UpdateItem and the transaction items still report them first (the open
+cases of that test are known issues), nor is an operand count against an undefined
 placeholder (Local reads them in text order in a condition and from the last
 action in an update, minidyn counts after the placeholders).
 

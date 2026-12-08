@@ -25,40 +25,104 @@ const (
 // ValidateExpressionKeys is the part of ValidateExpressionAttributes that DynamoDB Local runs
 // before the numbers, the sizes and the expressions of a request: names, then values, sent with
 // no expression to use them, then the keys of the names and of the values. UpdateItem calls it
-// directly, ahead of the limits it checks itself, and TransactGetItems calls it for each item. A
-// TransactWriteItems gets the same order from ValidateWriteValues, whose validateWriteItemKeys
-// checks the keys of each item, so it does not call it (#140).
+// directly, ahead of the limits it checks itself, TransactGetItems calls it for each item, and
+// GetItem calls it before its projection. PutItem and DeleteItem run the two parts at their own
+// places in DynamoDB's order (#243). A TransactWriteItems gets the same order from
+// ValidateWriteValues, whose validateWriteItemKeys checks the keys of each item, so it does not
+// call it (#140).
 //
 // empty holds the expressions of the request that were sent as "", whose texts are "" here: the
 // request did send them, so they are expressions, as a text of whitespace is (#336).
 func ValidateExpressionKeys(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
-	// Only "" is no expression, unless it was sent: a text of whitespace is one, as in DynamoDB.
-	sent := hasExpression(empty, genericExpressions)
-
-	if !sent && len(exprNames) == 0 && len(exprValueKeys) == 0 {
-		return nil
+	if mapsWithoutExpression(empty, exprNames, len(exprValueKeys), genericExpressions) {
+		return mapsNeedExpressionError(exprNames, exprValueKeys)
 	}
 
-	// With no expression to use them, names are rejected first, then values, ahead of any key.
-	// The text is DynamoDB's; the keys go in the detail.
-	if !sent {
-		if len(exprNames) > 0 {
-			return validationError(MsgNamesOnlyWithExpressions, "keys", "{"+sortedKeyList(keysFromStringMap(exprNames))+"}")
-		}
-
-		if len(exprValueKeys) > 0 {
-			return validationError(MsgValuesOnlyWithExpressions, "keys", "{"+sortedKeyList(exprValueKeys)+"}")
-		}
-	}
-
-	// DynamoDB Local checks the keys of the names, then of the values, before it reads any
-	// expression, so before an unused name or value.
-	if name, ok := lowestBadKey(maps.Keys(exprNames), true); ok {
-		return placeholderKeyError(true, name)
+	if err := checkNameKeys(exprNames); err != nil {
+		return err
 	}
 
 	if name, ok := lowestBadKey(slices.Values(exprValueKeys), false); ok {
 		return placeholderKeyError(false, name)
+	}
+
+	return nil
+}
+
+// validateMapsNeedExpression is the first part of ValidateExpressionKeys, for a write whose values
+// are the core's: names, then values, sent with no expression to use them. PutItem and DeleteItem
+// run it ahead of ReturnValuesOnConditionCheckFailure, and the keys of the maps after it and after
+// the key of the item (#243).
+func validateMapsNeedExpression(empty types.ExpressionSet, exprNames map[string]string, exprValues map[string]*types.Item, genericExpressions ...string) error {
+	if !mapsWithoutExpression(empty, exprNames, len(exprValues), genericExpressions) {
+		return nil
+	}
+
+	return mapsNeedExpressionError(exprNames, slices.Collect(maps.Keys(exprValues)))
+}
+
+// validatePlaceholderKeys is the second part of ValidateExpressionKeys: the keys of the names, then
+// of the values.
+func validatePlaceholderKeys(exprNames map[string]string, exprValues map[string]*types.Item) error {
+	if err := checkNameKeys(exprNames); err != nil {
+		return err
+	}
+
+	if name, ok := lowestBadKey(maps.Keys(exprValues), false); ok {
+		return placeholderKeyError(false, name)
+	}
+
+	return nil
+}
+
+// mapsWithoutExpression reports whether the request has names or values and no expression to use
+// them. Only "" is no expression, unless it was sent: a text of whitespace is one, as in DynamoDB.
+func mapsWithoutExpression(empty types.ExpressionSet, exprNames map[string]string, valueCount int, genericExpressions []string) bool {
+	return (len(exprNames) > 0 || valueCount > 0) && !hasExpression(empty, genericExpressions)
+}
+
+// mapsNeedExpressionError is the error of mapsWithoutExpression: names are rejected first, then
+// values, ahead of any key. The text is DynamoDB's; the keys go in the detail.
+func mapsNeedExpressionError(exprNames map[string]string, valueKeys []string) error {
+	if len(exprNames) > 0 {
+		return validationError(MsgNamesOnlyWithExpressions, "keys", "{"+sortedKeyList(keysFromStringMap(exprNames))+"}")
+	}
+
+	return validationError(MsgValuesOnlyWithExpressions, "keys", "{"+sortedKeyList(valueKeys)+"}")
+}
+
+// checkNameKeys reports the lowest bad key of the names. DynamoDB Local checks the keys of the
+// names, then of the values, before it reads any expression, so before an unused name or value.
+func checkNameKeys(exprNames map[string]string) error {
+	if name, ok := lowestBadKey(maps.Keys(exprNames), true); ok {
+		return placeholderKeyError(true, name)
+	}
+
+	return nil
+}
+
+// validateUnusedPlaceholders reports the names and values no expression uses, names first, once the
+// expressions passed their own checks (#243): DynamoDB reads the expressions' syntax, functions,
+// paths and placeholders before it compares the placeholders with what was declared. A
+// placeholder is used when it is a token of an expression (interpreter.UnusedPlaceholders, which
+// Query and Scan use too), not when its text is part of another: ":v" is not used by ":vv".
+// nameExprs are the expressions that can use a name, valueExprs those that can use a value. It
+// allocates only to build the error.
+func validateUnusedPlaceholders(names map[string]string, values map[string]*types.Item, nameExprs, valueExprs []string) error {
+	unusedNames, unusedValues := interpreter.UnusedPlaceholders(names, values, nameExprs, valueExprs)
+
+	return unusedPlaceholdersError(unusedNames, unusedValues)
+}
+
+// unusedPlaceholdersError is the error for the names, then the values, that no expression uses, as
+// DynamoDB words it, with the keys as detail; nil when none is unused.
+func unusedPlaceholdersError(names, values []string) error {
+	if len(names) > 0 {
+		return validationError(msgUnusedNames+"{"+strings.Join(names, ", ")+"}", "keys", strings.Join(names, ", "))
+	}
+
+	if len(values) > 0 {
+		return validationError(msgUnusedValues+"{"+strings.Join(values, ", ")+"}", "keys", strings.Join(values, ", "))
 	}
 
 	return nil

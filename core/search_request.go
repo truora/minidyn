@@ -185,15 +185,7 @@ func validateSearchUnusedPlaceholders(input QueryInput) error {
 	exprs := [3]string{input.FilterExpression, input.searchKeyCondition(), input.ProjectionExpression}
 	names, values := interpreter.UnusedPlaceholders(input.Aliases, input.ExpressionAttributeValues, exprs[:], exprs[:2])
 
-	if len(names) > 0 {
-		return validationError(msgUnusedNames+"{"+strings.Join(names, ", ")+"}", "keys", strings.Join(names, ", "))
-	}
-
-	if len(values) > 0 {
-		return validationError(msgUnusedValues+"{"+strings.Join(values, ", ")+"}", "keys", strings.Join(values, ", "))
-	}
-
-	return nil
+	return unusedPlaceholdersError(names, values)
 }
 
 // validateSearchKeyConditionPresent rejects a Query without a KeyConditionExpression.

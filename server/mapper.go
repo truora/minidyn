@@ -316,10 +316,9 @@ func toStringPtr(s string) *string {
 }
 
 // toStringPtrs keeps every entry, an empty one too: DynamoDB rejects an empty name an index
-// projects (#369), which a nil entry would turn into another error.
-// toStringPtrs keeps the names of a decoded request. Raw JSON "NonKeyAttributes": [null]
-// decodes to "" in requests.go's []string, so it reports the name-size error, not
-// "Attribute name must be specified."; the SDK cannot send a null name.
+// projects (#369), which a nil entry would turn into another error. Raw JSON "NonKeyAttributes":
+// [null] decodes to "" in the SDK's []string; the raw shape of the request turns it back into a nil
+// entry (applyProjection, #417).
 func toStringPtrs(in []string) []*string {
 	if len(in) == 0 {
 		return nil

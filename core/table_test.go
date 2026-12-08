@@ -2121,65 +2121,6 @@ func TestSearchData_secondaryIndexProjectionKeysOnlyAndInclude(t *testing.T) {
 	c.NotContains(items2[0], "extra")
 }
 
-func TestSnapshot(t *testing.T) {
-	c := require.New(t)
-
-	table, err := createPokemonTable()
-	c.NoError(err)
-
-	item := createPokemon(pokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
-	_, err = table.Put(&types.PutItemInput{
-		TableName: aws.String(tableName),
-		Item:      item,
-	})
-	c.NoError(err)
-
-	snap := table.Snapshot()
-
-	_, err = table.Delete(&types.DeleteItemInput{
-		TableName: aws.String(tableName),
-		Key: map[string]*types.Item{
-			"id":   {S: aws.String("001")},
-			"name": {S: aws.String("Bulbasaur")},
-		},
-	})
-	c.NoError(err)
-
-	c.Empty(table.Data)
-	c.NotEmpty(snap)
-}
-
-func TestRestore(t *testing.T) {
-	c := require.New(t)
-
-	table, err := createPokemonTable()
-	c.NoError(err)
-
-	itemA := createPokemon(pokemon{ID: "001", Type: "grass", Name: "Bulbasaur"})
-	_, err = table.Put(&types.PutItemInput{
-		TableName: aws.String(tableName),
-		Item:      itemA,
-	})
-	c.NoError(err)
-
-	snap := table.Snapshot()
-
-	itemB := createPokemon(pokemon{ID: "004", Type: "fire", Name: "Charmander"})
-	_, err = table.Put(&types.PutItemInput{
-		TableName: aws.String(tableName),
-		Item:      itemB,
-	})
-	c.NoError(err)
-
-	c.Len(table.Data, 2)
-
-	table.Restore(snap)
-
-	c.Len(table.Data, 1)
-	c.Contains(table.Data, encS("001")+encS("Bulbasaur"))
-	c.NotContains(table.Data, encS("004")+encS("Charmander"))
-}
-
 func TestSearchData_wrongFunctionOperandCount(t *testing.T) {
 	cases := []struct {
 		name  string

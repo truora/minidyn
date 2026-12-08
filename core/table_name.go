@@ -120,6 +120,20 @@ func ValidateTableReference(name string) error {
 	return err
 }
 
+// msgNullTableName is what DynamoDB Local answers to a null TableName in every operation but
+// CreateTable (#417), which reads it as an invalid name. Only raw JSON sends a null.
+const msgNullTableName = "Value null at 'tableName' failed to satisfy constraint: Member must not be null"
+
+// ValidateTableReferenceOf is ValidateTableReference for a name a request may have left null: nil is
+// answered as Local does, and anything else as the name it points to.
+func ValidateTableReferenceOf(name *string) error {
+	if name == nil {
+		return validationError(msgNullTableName)
+	}
+
+	return ValidateTableReference(*name)
+}
+
 // invalidName reports whether a name breaks the rules of table and index names.
 func invalidName(name string) bool {
 	return len(name) < 3 || len(name) > 255 || strings.ContainsFunc(name, func(r rune) bool { return !validNameRune(r) })

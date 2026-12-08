@@ -15,9 +15,7 @@ const (
 // allocKnownIssues are operations whose allocations currently grow with the table size,
 // with the README section that documents why. Operations not listed (and not linear) must
 // allocate the same on both sizes.
-var allocKnownIssues = map[string]string{
-	"TransactWritePutUpdate": "P2",
-}
+var allocKnownIssues = map[string]string{}
 
 // TestAllocationsDoNotGrow is the deterministic counterpart of TestScaling, run in the
 // normal unit-test suite: allocation counts don't depend on machine load, so a point

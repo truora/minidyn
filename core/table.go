@@ -120,6 +120,8 @@ type Table struct {
 	NativeInterpreter    interpreter.Interpreter
 	LangInterpreter      *interpreter.Language
 	IndexActivationDelay time.Duration
+	// undo records the writes of a transaction that is in progress, nil otherwise (see Undo).
+	undo *tableUndo
 }
 
 // NewTable creates a new Table
@@ -312,18 +314,38 @@ type ReadItem struct {
 
 // ValidateReadExpressions is what DynamoDB checks of a read's projection and names ahead of its
 // key, once the front end has checked the placeholder keys: the entries of ExpressionAttributeNames,
-// their 2 MiB, and the size of the ProjectionExpression. A TransactGetItems item is checked with it
-// before its key (#140). The syntax of the projection is checked later, by GetItem.
-func ValidateReadExpressions(projectionExpr string, aliases map[string]string) error {
+// their 2 MiB, the size of the ProjectionExpression and its syntax. A TransactGetItems item is
+// checked with it before its key (#140, #181), as GetItem checks the projection before its key.
+// It returns the checked projection, which Table.ReadChecked reads with, so the expression is
+// parsed once; it is nil for an empty one.
+func ValidateReadExpressions(projectionExpr string, aliases map[string]string) (*CheckedProjection, error) {
 	if err := ValidateExpressionNames(aliases); err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := validateExpressionAttributesSize(aliases, nil); err != nil {
-		return err
+		return nil, err
 	}
 
-	return validationException(interpreter.CheckExpressionSize("ProjectionExpression", projectionExpr))
+	if err := validationException(interpreter.CheckExpressionSize("ProjectionExpression", projectionExpr)); err != nil {
+		return nil, err
+	}
+
+	return checkProjection(projectionExpr, aliases)
+}
+
+// CheckedProjection is a ProjectionExpression that ValidateReadExpressions has parsed and checked.
+type CheckedProjection = interpreter.CheckedProjection
+
+// ReadChecked reads the item stored under key with a projection ValidateReadExpressions returned,
+// for a read whose expressions were checked already. Like GetItem it rejects a bad key.
+func (t *Table) ReadChecked(key map[string]*types.Item, checked *CheckedProjection) (ReadItem, error) {
+	storageKey, err := t.CheckedKeyOf(key)
+	if err != nil {
+		return ReadItem{}, err
+	}
+
+	return t.readItem(storageKey, checked)
 }
 
 // GetItem reads the item stored under key. Like DynamoDB's GetItem it rejects a bad
@@ -342,12 +364,7 @@ func (t *Table) GetItem(key map[string]*types.Item, projectionExpr string, alias
 		return ReadItem{}, err
 	}
 
-	storageKey, err := t.CheckedKeyOf(key)
-	if err != nil {
-		return ReadItem{}, err
-	}
-
-	return t.readItem(storageKey, checked)
+	return t.ReadChecked(key, checked)
 }
 
 // BatchGetItem reads the keys of one table of a BatchGetItem, one ReadItem per key in order. As in
@@ -2901,6 +2918,7 @@ func (t *Table) indexKeysOf(item map[string]*types.Item) (map[string]string, err
 // writeItem stores item under key and points every index at the key indexKeys (from
 // indexKeysOf) gives it. It cannot fail.
 func (t *Table) writeItem(key string, item map[string]*types.Item, indexKeys map[string]string) {
+	t.recordUndo(key, false)
 	t.setItem(key, item)
 
 	for name, indexKey := range indexKeys {
@@ -2921,43 +2939,6 @@ func (t *Table) getItem(key string) map[string]*types.Item {
 func (t *Table) Clear() {
 	t.SortedKeys = []string{}
 	t.Data = map[string]map[string]*types.Item{}
-}
-
-// TableSnapshot captures a point-in-time copy of mutable table state for transactional rollback
-type TableSnapshot struct {
-	data       map[string]map[string]*types.Item
-	sortedKeys []string
-	indexes    map[string]indexSnapshot
-}
-
-// Snapshot returns a deep copy of the table's mutable state
-func (t *Table) Snapshot() TableSnapshot {
-	data := make(map[string]map[string]*types.Item, len(t.Data))
-	for k, v := range t.Data {
-		data[k] = deepCopyItemMap(v)
-	}
-
-	keys := make([]string, len(t.SortedKeys))
-	copy(keys, t.SortedKeys)
-
-	indexes := make(map[string]indexSnapshot, len(t.Indexes))
-	for name, idx := range t.Indexes {
-		indexes[name] = idx.snapshot()
-	}
-
-	return TableSnapshot{data: data, sortedKeys: keys, indexes: indexes}
-}
-
-// Restore replaces the table's mutable state with a previously taken snapshot
-func (t *Table) Restore(s TableSnapshot) {
-	t.Data = s.data
-	t.SortedKeys = s.sortedKeys
-
-	for name, idx := range t.Indexes {
-		if snap, ok := s.indexes[name]; ok {
-			idx.restore(snap)
-		}
-	}
 }
 
 // WriteRequest is one put or delete of a batch write. Exactly one of Put (the whole item) and
@@ -3092,6 +3073,11 @@ func ValidateWriteValues(ops []WriteValues) error {
 			return validationError(msgTransactWriteNoOp, "index", strconv.Itoa(i))
 		case op.Operations > 1:
 			return validationError(msgTransactWriteTwoOps, "index", strconv.Itoa(i))
+		}
+
+		// An expression sent as "" and a names or values map sent as {} come right after it (#336).
+		if err := validateWriteItemPresent(op); err != nil {
+			return err
 		}
 
 		// DynamoDB Local checks the placeholder keys of an item right after its operation count and
@@ -3790,6 +3776,9 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		oldItem = deepCopyItemMap(item)
 	}
 
+	// the update changes the stored item itself
+	t.recordUndo(key, true)
+
 	err := t.interpreterUpdate(interpreter.UpdateInput{
 		TableName:  t.Name,
 		Expression: input.UpdateExpression,
@@ -3907,6 +3896,7 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 
 	item = copyItem(item)
 
+	t.recordUndo(key, false)
 	delete(t.Data, key)
 
 	pos := sort.SearchStrings(t.SortedKeys, key)

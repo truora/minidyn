@@ -52,7 +52,7 @@ types     (internal item form types.Item, errors, types.WithDetail)
 |---|---|---|
 | `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the shared pre-check (`core.ValidateExpressionAttributes`)</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
-| `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, snapshots | Import an AWS SDK package |
+| `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
 | `interpreter/language` | Lexing, parsing, the AST, evaluation, the object model, built-in functions | Return Go `error`s from evaluation. It returns `*language.Error` objects instead. |
 | `capacity` | Capacity-unit math from item sizes | Depend on the SDK |
@@ -136,6 +136,19 @@ ADRs for the layers:
   the item.
 
   On `main` these checks are up front:
+  - an expression sent as `""` and an `ExpressionAttributeNames` or
+    `ExpressionAttributeValues` sent as `{}` next to an expression (#336,
+    `core.ValidateExpressionsPresent`). Core's input types hold the text only,
+    so each front end passes the `*string` fields it received, in Local's
+    order (names, values, then update, condition, key condition, filter,
+    projection). Get, Put, Update and Delete check them right after the table
+    name; BatchGet per table, in `batchGetTable`, after the legacy parameters,
+    the capacity mode, the failure emulation and the keys of every table; a
+    Query or Scan after the table lookup, the Limit (Query) and the index
+    (`Table.ValidateSearchPresent`); a transaction item in
+    `ValidateWriteValues`. Local reads `""` at the syntax stage, so the key,
+    the placeholder keys, the numbers and the limits can still come first
+    there: a known divergence (`e2e/README.md`);
   - the `IndexName` of a Query or Scan (#241): after the table itself and
     before the placeholders, the key condition, `Select` and
     `ConsistentRead` (`Table.ValidateSearchIndex`). Local checks the Query
@@ -311,6 +324,14 @@ ADRs for the layers:
     BS contains duplicates."). A Number Set compares its members by value, so
     `1`, `1.0`, `01`, `1E0` are one member, and so are `0` and `-0`. The
     attribute path is minidyn's detail after ` | `;
+  - a null or empty member that only raw JSON can send (#417): a null `TableName`,
+    a null `NonKeyAttributes` entry, a key schema element with `KeyType` or
+    `AttributeName` left out or empty. The SDK types the server decodes into
+    cannot tell them apart, so CreateTable and UpdateTable decode their JSON
+    again into pointer shapes (`server/raw_shape.go`) and set
+    `AttributeNameEmpty`/`KeyTypeEmpty` on core's key schema elements (the SDK
+    client never does, so empty means left out there); core owns the checks and
+    texts (D2, D4);
   - a null member of a String, Number or Binary Set (#281), which only raw JSON
     can send: Local words the SS one ("An string set may not have a null string
     as a member") and the NS one (a member that is not a number). A String
@@ -831,14 +852,27 @@ ADRs for the layers:
     every index and `Table.ValidateCreate` has succeeded, so a rejected request
     leaves no table behind.
 - **On `main`, transactions:**
-  - `prepareTransact` (in both front ends) snapshots every table a
-    `TransactWriteItems` touches with `Table.Snapshot`.
-  - The items are applied in order.
-  - The first failure restores every snapshot and becomes the
-    `TransactionCanceledException` reason at that position.
-  - This is table-level, not item-level, isolation (see `docs/operations.md`).
-  - A snapshot costs time in proportion to the table size (see
-    `benchmarks/README.md`), so do not add more callers.
+  - `prepareTransact` (in both front ends) watches every table a
+    `TransactWriteItems` touches with a `core.Undo` (#158). While a table is
+    watched, the first write to each key records the item as it was (or that it
+    was absent) and the index entries it held; `Rewind` puts those keys back,
+    last to first. The cost depends on the items written, not on the table
+    size, and a transaction that applies copies nothing else.
+  - The items are applied in order by `core.ApplyTransactWrite` (#181), which
+    both front ends drive through `core.TransactWrite`. It judges every item,
+    as Local does: each failed condition and each validation error that
+    carries a cancellation code (`core.TransactItemReason`) is the reason at
+    its position, `None` for the others. An error of the whole request, and a
+    second operation on one item, win over the reasons wherever they are. An
+    item is judged before its target is looked up and a failed item does not
+    take its target, so a failed condition on an item an earlier one took is
+    its reason, not a duplicate; such an item is judged against the tables
+    rewound to the state before the transaction.
+  - A transaction that does not apply rewinds its undo log, which puts back
+    only the keys it wrote.
+  - Isolation is the client mutex, not item locks (see `docs/operations.md`).
+  - The cost of a rollback depends on the items written, not on the table
+    size (see `benchmarks/README.md`).
 - **On `main`, batches:**
   - `BatchWriteItem` validates every request (key shape and values, index
     keys, table existence) before it applies any, so an invalid request
@@ -1023,9 +1057,13 @@ ADRs for the layers:
   is one of those: Local cancels the transaction with that text as the message
   of the exception and no cancellation reasons
   (`core.TransactGetKeyCancellation`; the server leaves the field out of the
-  response), where the rest of the key problems are a ValidationException
-  (#181). It is an item error because the table is looked up to know it, so it
-  answers after the mode and the emulated failure. DynamoDB Local ignores an
+  response). So is a key with more or fewer attributes than the table's, or
+  without a key attribute (#181); the rest of the key problems (a set, an empty
+  value, a number that does not parse) are a ValidationException. The syntax of
+  an item's ProjectionExpression is checked before its key, once: the reads use
+  the projections the walk parsed (`core.Table.ReadChecked`). It is an item
+  error because the table is looked up to know it, so it answers after the mode
+  and the emulated failure. DynamoDB Local ignores an
   invalid `ReturnConsumedCapacity` on transactions (see `e2e/README.md`), so
   the order of the mode against the items is pinned by unit tests only.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes

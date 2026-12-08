@@ -70,6 +70,15 @@ that asserts the table and its indexes after the failure.
 ## References
 
 - `core/table.go` (`indexKeysOf`, `Put`, `Update`, `ValidateBatchWrite`,
-  `Snapshot`), `server/client.go`, `aws-v2/client/client.go` (`prepareTransact`)
+  `Snapshot`, removed by #158; see `core/undo.go`), `server/client.go`, `aws-v2/client/client.go` (`prepareTransact`)
 - `docs/architecture.md` (D8), `docs/operations.md`, `benchmarks/README.md`
 - #114, #158, #163, #208, #216, #220, #237
+
+## Amendment (#158)
+
+The snapshot of the facts and of the rejected alternative above is replaced: a
+transaction now records only the items it writes in a per-item undo log
+(`core.Undo`, `core/undo.go`) and a rewind puts those keys back. The rejected
+alternative is what the code does, and the size-proportional cost and the
+two-caller limit of `Snapshot` are gone; `Table.Snapshot` and `Table.Restore`
+no longer exist. Isolation is still the client mutex.

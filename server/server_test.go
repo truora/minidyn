@@ -1782,7 +1782,7 @@ func TestServerValidateTransactGetItems(t *testing.T) {
 	}))
 
 	// missing Get: an entry error, which answers before the mode (#319).
-	entryErr, itemErr := validateTransactGetItems(c, &TransactGetItemsInput{
+	_, entryErr, itemErr := validateTransactGetItems(c, &TransactGetItemsInput{
 		TransactItems: []TransactGetItem{{Get: nil}},
 	})
 	require.Error(t, entryErr)
@@ -1790,13 +1790,13 @@ func TestServerValidateTransactGetItems(t *testing.T) {
 
 	// non-existent table, and an empty table name, which is one: item errors, which answer after
 	// the mode and the failure.
-	entryErr, itemErr = validateTransactGetItems(c, &TransactGetItemsInput{
+	_, entryErr, itemErr = validateTransactGetItems(c, &TransactGetItemsInput{
 		TransactItems: []TransactGetItem{{Get: &Get{TableName: aws.String("ghost"), Key: id}}},
 	})
 	require.NoError(t, entryErr)
 	require.Error(t, itemErr)
 
-	entryErr, itemErr = validateTransactGetItems(c, &TransactGetItemsInput{
+	_, entryErr, itemErr = validateTransactGetItems(c, &TransactGetItemsInput{
 		TransactItems: []TransactGetItem{{Get: &Get{TableName: aws.String(""), Key: id}}},
 	})
 	require.NoError(t, entryErr)
@@ -3463,9 +3463,11 @@ func TestServerTransactGetItems(t *testing.T) {
 			},
 		})
 
-		var apiErr smithy.APIError
-		c.True(errors.As(err, &apiErr))
-		c.Equal("ValidationException", apiErr.ErrorCode())
+		// the transaction is cancelled, with the text of the key problem and no reasons (#181)
+		var canceled *ddbtypes.TransactionCanceledException
+		c.True(errors.As(err, &canceled))
+		c.Contains(aws.ToString(canceled.Message), "One of the required keys was not given a value")
+		c.Nil(canceled.CancellationReasons)
 	})
 
 	t.Run("invalid key before duplicate check", func(t *testing.T) {
@@ -3490,10 +3492,9 @@ func TestServerTransactGetItems(t *testing.T) {
 			},
 		})
 
-		var apiErr smithy.APIError
-		c.True(errors.As(err, &apiErr))
-		c.Equal("ValidationException", apiErr.ErrorCode())
-		c.NotContains(apiErr.ErrorMessage(), "multiple operations on one item")
+		var canceled *ddbtypes.TransactionCanceledException
+		c.True(errors.As(err, &canceled))
+		c.NotContains(aws.ToString(canceled.Message), "multiple operations on one item")
 	})
 
 	t.Run("cross table", func(t *testing.T) {

@@ -89,8 +89,12 @@ func anDelete(cond string, names map[string]string, mod func(*dynamodb.DeleteIte
 	return func(ctx context.Context, c *dynamodb.Client) error {
 		in := &dynamodb.DeleteItemInput{
 			TableName: aws.String(emptyKeyTable), Key: ekItem{"pk": ekS("a"), "sk": ekS("1")},
-			ConditionExpression: aws.String(cond), ExpressionAttributeNames: names,
+			ExpressionAttributeNames: names,
 		}
+		if cond != "" {
+			in.ConditionExpression = aws.String(cond)
+		}
+
 		if mod != nil {
 			mod(in)
 		}

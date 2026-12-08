@@ -48,46 +48,26 @@ func findInExpression(e Expression) *OperandCountError {
 		return nil
 	}
 
-	switch node := e.(type) {
-	case *CallExpression:
-		return findInCall(node)
-	case *PrefixExpression:
-		return findInExpression(node.Right)
-	case *InfixExpression:
-		return findInExpressions(node.Left, node.Right)
-	case *IndexExpression:
-		return findInExpressions(node.Left, node.Index)
-	case *BetweenExpression:
-		return findInExpressions(node.Left, node.Range[0], node.Range[1])
-	case *InExpression:
-		return findInExpressions(append([]Expression{node.Left}, node.Range...)...)
-	case *ActionExpression:
-		return findInExpressions(node.Left, node.Right)
-	case *UpdateExpression:
-		return findInExpressions(node.Expressions...)
-	}
+	var found *OperandCountError
 
-	return nil
-}
-
-func findInExpressions(exprs ...Expression) *OperandCountError {
-	for _, e := range exprs {
-		if err := findInExpression(e); err != nil {
-			return err
+	// A call is judged before its operands, and the walk does not recurse (see walkPreOrder).
+	walkPreOrder(e, func(n Expression) bool {
+		if call, ok := n.(*CallExpression); ok {
+			found = callCountError(call)
 		}
-	}
 
-	return nil
+		return found == nil
+	})
+
+	return found
 }
 
-func findInCall(call *CallExpression) *OperandCountError {
+func callCountError(call *CallExpression) *OperandCountError {
 	if id, ok := call.Function.(*Identifier); ok {
 		if fn, known := functions[id.Value]; known {
-			if err := operandCountError(fn, len(call.Arguments)); err != nil {
-				return err
-			}
+			return operandCountError(fn, len(call.Arguments))
 		}
 	}
 
-	return findInExpressions(call.Arguments...)
+	return nil
 }

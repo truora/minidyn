@@ -38,6 +38,10 @@ type Parser struct {
 
 	prefixParseFns map[TokenType]prefixParseFn
 	infixParseFns  map[TokenType]infixParseFn
+
+	// nesting are the tokens that start an operand made of another one: NOT and an opening
+	// parenthesis. They have no prefix function; parseNested reads them without recursion.
+	nesting map[TokenType]bool
 }
 
 type (
@@ -87,8 +91,7 @@ func NewParser(l *Lexer) *Parser {
 
 	p.prefixParseFns = map[TokenType]prefixParseFn{}
 	p.registerPrefix(IDENT, p.parseIdentifier)
-	p.registerPrefix(NOT, p.parsePrefixExpression)
-	p.registerPrefix(LPAREN, p.parseGroupedExpression)
+	p.nesting = map[TokenType]bool{NOT: true, LPAREN: true}
 
 	p.infixParseFns = make(map[TokenType]infixParseFn)
 	p.registerInfix(EQ, p.parseInfixExpression)
@@ -121,8 +124,7 @@ func NewUpdateParser(l *Lexer) *Parser {
 
 	p.prefixParseFns = map[TokenType]prefixParseFn{}
 	p.registerPrefix(IDENT, p.parseIdentifier)
-
-	p.registerPrefix(LPAREN, p.parseGroupedExpression)
+	p.nesting = map[TokenType]bool{LPAREN: true}
 	p.registerPrefix(SET, p.parseUpdateActionExpression)
 	p.registerPrefix(ADD, p.parseUpdateActionExpression)
 	p.registerPrefix(REMOVE, p.parseUpdateActionExpression)
@@ -248,12 +250,53 @@ func (p *Parser) ParseConditionalExpression() *ConditionalExpression {
 	return stmt
 }
 
-func (p *Parser) parseGroupedExpression() Expression {
-	p.nextToken()
-	exp := p.parseExpression(precedenceValueLowset)
+// nestedLevel is an operand that is being read inside a NOT (not is its node) or a pair of
+// parentheses (not is nil), and the precedence of the expression it is an operand of.
+type nestedLevel struct {
+	not        *PrefixExpression
+	precedence int
+}
 
-	if !p.expectPeek(RPAREN) {
-		return nil
+// nestedLevelsOnStack is how many levels of NOT and parentheses in a row parseNested keeps on the
+// call stack; a deeper run moves them to the heap.
+const nestedLevelsOnStack = 16
+
+// parseNested is parseExpression for an operand that starts with NOT or an opening parenthesis.
+// The levels of a run of them, as in NOT (NOT (NOT (...))) or ((((...)))), are read with a loop
+// and a stack of its own, not with a call per level, so the depth of the text does not grow the
+// call stack (#406). Each level, as it closes, goes on with the operators that follow it at the
+// precedence of the expression it belongs to, as the call of that level would.
+func (p *Parser) parseNested(precedence int) Expression {
+	var buf [nestedLevelsOnStack]nestedLevel
+
+	levels := buf[:0]
+
+	for p.nesting[p.curToken.Type] {
+		if p.curToken.Type == NOT {
+			levels = append(levels, nestedLevel{
+				not:        &PrefixExpression{Token: p.curToken, Operator: string(p.curToken.Type)},
+				precedence: precedence,
+			})
+			precedence = precedenceValueNOT
+		} else {
+			levels = append(levels, nestedLevel{precedence: precedence})
+			precedence = precedenceValueLowset
+		}
+
+		p.nextToken()
+	}
+
+	exp := p.parseExpression(precedence)
+
+	for _, level := range slices.Backward(levels) {
+		if level.not != nil {
+			level.not.Right = exp
+			exp = level.not
+		} else if !p.expectPeek(RPAREN) {
+			exp = nil
+		}
+
+		exp = p.parseOperators(exp, level.precedence)
 	}
 
 	return exp
@@ -265,6 +308,10 @@ func (p *Parser) noPrefixParseFnError(t TokenType) {
 }
 
 func (p *Parser) parseExpression(precedence int) Expression {
+	if p.nesting[p.curToken.Type] {
+		return p.parseNested(precedence)
+	}
+
 	prefix, ok := p.prefixParseFns[p.curToken.Type]
 	if !ok {
 		p.noPrefixParseFnError(p.curToken.Type)
@@ -272,8 +319,12 @@ func (p *Parser) parseExpression(precedence int) Expression {
 		return nil
 	}
 
-	leftExp := prefix()
+	return p.parseOperators(prefix(), precedence)
+}
 
+// parseOperators goes on reading, after the operand leftExp, the operators that bind tighter than
+// precedence.
+func (p *Parser) parseOperators(leftExp Expression, precedence int) Expression {
 	for !p.peekTokenIs(EOF) && precedence < p.peekPrecedence() {
 		infix := p.infixParseFns[p.peekToken.Type]
 		if infix == nil {
@@ -286,18 +337,6 @@ func (p *Parser) parseExpression(precedence int) Expression {
 	}
 
 	return leftExp
-}
-
-func (p *Parser) parsePrefixExpression() Expression {
-	expression := &PrefixExpression{
-		Token:    p.curToken,
-		Operator: string(p.curToken.Type),
-	}
-
-	p.nextToken()
-	expression.Right = p.parseExpression(precedenceValueNOT)
-
-	return expression
 }
 
 func (p *Parser) parseInfixExpression(left Expression) Expression {

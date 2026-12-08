@@ -100,6 +100,35 @@ problem, for a syntax error too), nor is an operand count against an undefined
 placeholder (Local reads them in text order in a condition and from the last
 action in an update, minidyn counts after the placeholders).
 
+### Empty expressions (#336)
+
+An expression sent as `""` is rejected with `Invalid <X>: The expression can not
+be empty;`, and an `ExpressionAttributeNames` or `ExpressionAttributeValues`
+sent as `{}` with `... must not be empty` when the request has an expression
+(`TestE2E_EmptyStringExpressions`, `TestE2E_EmptyExpressionAttributeMaps`,
+`TestE2E_EmptyExpressionOrder`; whitespace is a syntax error:
+`TestE2E_BlankExpressions`). The front ends check this with
+`core.ValidateExpressionsPresent`: right after the table name for a Get, Put,
+Update and Delete; for a BatchGet per table, after the legacy parameters, the
+capacity mode, the failure emulation and the keys of every table; after the table
+lookup, the Limit and the index for a Query and Scan
+(`Table.ValidateSearchPresent`); per item for a transaction. That
+is ahead of the key and of the syntax of the other expressions. Local reads `""`
+as part of the syntax stage, so it reports first the key or item error of a Put,
+an Update and a BatchGet, the table lookup of a GetItem and a PutItem, the
+placeholder keys, the numbers, ConsistentRead on a GSI, ReturnValues and the
+size limits, and the syntax error of an expression parsed before it (an
+UpdateExpression before a condition, a filter before a key condition or
+projection, the items of a transaction in order). Those combinations are one
+known divergence
+(`TestE2E_EmptyExpressionAfterKeyOrSyntax`, `knownIssue: "#336"`). The cases
+that need raw JSON (a null `TableName`, a null `NonKeyAttributes` entry, a
+missing or empty `KeyType` or `AttributeName`), which the SDK cannot send, are
+in `TestE2E_RawJSONNullsAndMissing` (#417): the server front end tells them
+apart. A null `TableName` is `Value null at 'tableName' failed to satisfy
+constraint: Member must not be null` in every operation but CreateTable, which
+reads it as an invalid name.
+
 ### Intentional divergences
 
 DynamoDB Local is the parity reference, but where it disagrees with the
@@ -107,6 +136,21 @@ documented behavior of DynamoDB, minidyn follows DynamoDB. Each divergence has
 a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
+
+- **#417, a key type sent as `""`** (`TestE2E_RawJSONEmptyKeyTypeIsRange`). Local
+  reads any key type but `HASH` as a range key, so it creates a table or a
+  global index from such a key schema element, and describes the element of the
+  index with the key type `UNKNOWN_TO_SDK_VERSION`, a value DynamoDB does not
+  have (it documents `HASH` and `RANGE`). minidyn follows Local in creating it
+  and describes it as `RANGE`.
+
+- **#181, an update of a key attribute in a TransactWriteItems**
+  (`TestE2E_TransactCancellationReasons_UpdateOfKeyDivergence`). Local answers
+  a TransactionCanceledException with a single `ValidationError` reason,
+  whatever the position of the item and whatever the other items do, so the
+  reasons do not line up with the items. minidyn answers one reason per item,
+  as it does for every other reason: this one at the item's place, the others
+  as they judge. A single-item transaction is the same on both.
 
 - **#156, the legacy parameters** (`TestE2E_LegacyParametersAreRejectedOnlyInMinidyn`,
   `TestE2E_LegacyParametersWithExpressions`, `TestE2E_LegacyParametersPosition`).

@@ -1,5 +1,3 @@
-//go:build !tinygo
-
 package interpreter
 
 import (
@@ -11,9 +9,10 @@ import (
 )
 
 // Expressions sized to minidyn's own 4 KB limit (ExpressionSizeLimit): about 2000 nested
-// parentheses, 680 NOT levels or 450 AND clauses. Very deep nesting overflows the JavaScript
-// host's call stack under TinyGo's wasm target even with a large -stack-size, so they run only
-// with the gc toolchain. Iterative parsing and walking is tracked in #406.
+// parentheses, 680 NOT levels or 450 AND clauses. The parser and the tree walks do not recurse
+// per level (#406), so they run under TinyGo too. The syntax check and the evaluator still do:
+// TestDeepExpressionsThroughMatch, in long_expression_deep_match_test.go, runs with the gc
+// toolchain only.
 
 func deepExpressions(t *testing.T) map[string]string {
 	t.Helper()
@@ -56,21 +55,5 @@ func TestDeepExpressionsThroughTheWalkers(t *testing.T) {
 		err := language.CheckConditionOperands(cond.Expression, language.OperandChecker{Values: values})
 
 		t.Logf("%s: static walk %q, operand walk %v", name, got, err)
-	}
-}
-
-func TestDeepExpressionsThroughMatch(t *testing.T) {
-	input := MatchInput{
-		TableName:  "test",
-		Item:       map[string]*types.Item{"a": {S: new("x")}},
-		Attributes: map[string]*types.Item{":v": {S: new("x")}},
-	}
-
-	for name, expr := range deepExpressions(t) {
-		input.Expression = expr
-
-		got, err := (&Language{}).Match(input)
-
-		t.Logf("%s: match %v, err %v", name, got, err)
 	}
 }

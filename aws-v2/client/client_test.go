@@ -2645,7 +2645,7 @@ func TestValidateTransactGetItems(t *testing.T) {
 	}))
 
 	// missing Get: an entry error, which answers before the mode (#319).
-	entryErr, itemErr := validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
+	_, entryErr, itemErr := validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
 	})
 	c.Error(entryErr)
@@ -2653,13 +2653,13 @@ func TestValidateTransactGetItems(t *testing.T) {
 
 	// non-existent table, and an empty table name, which is one: item errors, which answer after
 	// the mode and the failure.
-	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
+	_, entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String("ghost"), Key: id}}},
 	})
 	c.NoError(entryErr)
 	c.Error(itemErr)
 
-	entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
+	_, entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
 		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(""), Key: id}}},
 	})
 	c.NoError(entryErr)
@@ -3590,9 +3590,11 @@ func TestTransactGetItems(t *testing.T) {
 			},
 		})
 
-		var apiErr smithy.APIError
-		c.True(errors.As(err, &apiErr))
-		c.Equal("ValidationException", apiErr.ErrorCode())
+		// the transaction is cancelled, with the text of the key problem and no reasons (#181)
+		var canceled *dynamodbtypes.TransactionCanceledException
+		c.True(errors.As(err, &canceled))
+		c.Contains(aws.ToString(canceled.Message), "One of the required keys was not given a value")
+		c.Nil(canceled.CancellationReasons)
 	})
 
 	t.Run("invalid key before duplicate check", func(t *testing.T) {
@@ -3613,10 +3615,9 @@ func TestTransactGetItems(t *testing.T) {
 			},
 		})
 
-		var apiErr smithy.APIError
-		c.True(errors.As(err, &apiErr))
-		c.Equal("ValidationException", apiErr.ErrorCode())
-		c.NotContains(apiErr.ErrorMessage(), "multiple operations on one item")
+		var canceled *dynamodbtypes.TransactionCanceledException
+		c.True(errors.As(err, &canceled))
+		c.NotContains(aws.ToString(canceled.Message), "multiple operations on one item")
 	})
 
 	t.Run("cross table", func(t *testing.T) {

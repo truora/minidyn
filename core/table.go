@@ -120,6 +120,8 @@ type Table struct {
 	NativeInterpreter    interpreter.Interpreter
 	LangInterpreter      *interpreter.Language
 	IndexActivationDelay time.Duration
+	// undo records the writes of a transaction that is in progress, nil otherwise (see Undo).
+	undo *tableUndo
 }
 
 // NewTable creates a new Table
@@ -2916,6 +2918,7 @@ func (t *Table) indexKeysOf(item map[string]*types.Item) (map[string]string, err
 // writeItem stores item under key and points every index at the key indexKeys (from
 // indexKeysOf) gives it. It cannot fail.
 func (t *Table) writeItem(key string, item map[string]*types.Item, indexKeys map[string]string) {
+	t.recordUndo(key, false)
 	t.setItem(key, item)
 
 	for name, indexKey := range indexKeys {
@@ -2936,52 +2939,6 @@ func (t *Table) getItem(key string) map[string]*types.Item {
 func (t *Table) Clear() {
 	t.SortedKeys = []string{}
 	t.Data = map[string]map[string]*types.Item{}
-}
-
-// TableSnapshot captures a point-in-time copy of mutable table state for transactional rollback
-type TableSnapshot struct {
-	data       map[string]map[string]*types.Item
-	sortedKeys []string
-	indexes    map[string]indexSnapshot
-}
-
-// Snapshot returns a deep copy of the table's mutable state
-func (t *Table) Snapshot() TableSnapshot {
-	data := make(map[string]map[string]*types.Item, len(t.Data))
-	for k, v := range t.Data {
-		data[k] = deepCopyItemMap(v)
-	}
-
-	keys := make([]string, len(t.SortedKeys))
-	copy(keys, t.SortedKeys)
-
-	indexes := make(map[string]indexSnapshot, len(t.Indexes))
-	for name, idx := range t.Indexes {
-		indexes[name] = idx.snapshot()
-	}
-
-	return TableSnapshot{data: data, sortedKeys: keys, indexes: indexes}
-}
-
-// Restore replaces the table's mutable state with a copy of a previously taken snapshot. It copies,
-// rather than keeping the snapshot's maps, so that the snapshot is not changed by what the table
-// does next and can be restored again: a transaction rewinds the tables when a second operation on
-// an item shows up, keeps applying items, and rewinds them once more when it ends (#181). Restore
-// runs only for a transaction that did not apply.
-func (t *Table) Restore(s TableSnapshot) {
-	t.Data = make(map[string]map[string]*types.Item, len(s.data))
-	for k, v := range s.data {
-		t.Data[k] = deepCopyItemMap(v)
-	}
-
-	t.SortedKeys = make([]string, len(s.sortedKeys))
-	copy(t.SortedKeys, s.sortedKeys)
-
-	for name, idx := range t.Indexes {
-		if snap, ok := s.indexes[name]; ok {
-			idx.restore(snap)
-		}
-	}
 }
 
 // WriteRequest is one put or delete of a batch write. Exactly one of Put (the whole item) and
@@ -3819,6 +3776,9 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		oldItem = deepCopyItemMap(item)
 	}
 
+	// the update changes the stored item itself
+	t.recordUndo(key, true)
+
 	err := t.interpreterUpdate(interpreter.UpdateInput{
 		TableName:  t.Name,
 		Expression: input.UpdateExpression,
@@ -3936,6 +3896,7 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 
 	item = copyItem(item)
 
+	t.recordUndo(key, false)
 	delete(t.Data, key)
 
 	pos := sort.SearchStrings(t.SortedKeys, key)

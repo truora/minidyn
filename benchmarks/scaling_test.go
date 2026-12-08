@@ -47,7 +47,7 @@ var scalingExpectations = map[string]expectation{
 	"QueryGSI":                 {},
 	"QueryGSIAfterWrite":       {knownIssue: "P3"},
 	"BatchGetItem25":           {},
-	"TransactWritePutUpdate":   {knownIssue: "P2"},
+	"TransactWritePutUpdate":   {},
 	"ScanFilterFullTable":      {linear: true},
 }
 

@@ -86,6 +86,10 @@ type QueryInput struct {
 	TrackRead bool
 	// Legacy is the legacy parameters of the request, which validateSearchRequest rejects (#156).
 	Legacy types.LegacyParameters
+	// EmptyExpressions holds the key condition, the filter and the projection the request sent as
+	// "", which their strings cannot tell from one not sent. Local reads each at its syntax step
+	// (#336).
+	EmptyExpressions types.ExpressionSet
 	// projection is ProjectionExpression, checked and parsed once by SearchData.
 	projection *interpreter.CheckedProjection
 }
@@ -317,8 +321,9 @@ type ReadItem struct {
 // their 2 MiB, the size of the ProjectionExpression and its syntax. A TransactGetItems item is
 // checked with it before its key (#140, #181), as GetItem checks the projection before its key.
 // It returns the checked projection, which Table.ReadChecked reads with, so the expression is
-// parsed once; it is nil for an empty one.
-func ValidateReadExpressions(projectionExpr string, aliases map[string]string) (*CheckedProjection, error) {
+// parsed once; it is nil when the request sent none. A projection sent as "" (a pointer to "") is
+// an error at that step (#336).
+func ValidateReadExpressions(projectionExpr *string, aliases map[string]string) (*CheckedProjection, error) {
 	if err := ValidateExpressionNames(aliases); err != nil {
 		return nil, err
 	}
@@ -327,11 +332,7 @@ func ValidateReadExpressions(projectionExpr string, aliases map[string]string) (
 		return nil, err
 	}
 
-	if err := validationException(interpreter.CheckExpressionSize("ProjectionExpression", projectionExpr)); err != nil {
-		return nil, err
-	}
-
-	return checkProjection(projectionExpr, aliases)
+	return checkProjection(derefString(projectionExpr), projectionExpr != nil && *projectionExpr == "", aliases)
 }
 
 // CheckedProjection is a ProjectionExpression that ValidateReadExpressions has parsed and checked.
@@ -350,16 +351,8 @@ func (t *Table) ReadChecked(key map[string]*types.Item, checked *CheckedProjecti
 
 // GetItem reads the item stored under key. Like DynamoDB's GetItem it rejects a bad
 // ProjectionExpression (its syntax, then an undeclared #name) before it looks at the key.
-func (t *Table) GetItem(key map[string]*types.Item, projectionExpr string, aliases map[string]string) (ReadItem, error) {
-	if err := ValidateExpressionNames(aliases); err != nil {
-		return ReadItem{}, err
-	}
-
-	if err := validateExpressionAttributesSize(aliases, nil); err != nil {
-		return ReadItem{}, err
-	}
-
-	checked, err := checkProjection(projectionExpr, aliases)
+func (t *Table) GetItem(key map[string]*types.Item, projectionExpr *string, aliases map[string]string) (ReadItem, error) {
+	checked, err := ValidateReadExpressions(projectionExpr, aliases)
 	if err != nil {
 		return ReadItem{}, err
 	}
@@ -369,7 +362,7 @@ func (t *Table) GetItem(key map[string]*types.Item, projectionExpr string, alias
 
 // BatchGetItem reads the keys of one table of a BatchGetItem, one ReadItem per key in order. As in
 // DynamoDB it validates every key before the ProjectionExpression, which it checks once.
-func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr string, aliases map[string]string) ([]ReadItem, error) {
+func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr *string, aliases map[string]string) ([]ReadItem, error) {
 	storageKeys := make([]string, len(keys))
 
 	for i, key := range keys {
@@ -382,15 +375,7 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr strin
 	}
 
 	// The entries of ExpressionAttributeNames come after the keys (#344).
-	if err := ValidateExpressionNames(aliases); err != nil {
-		return nil, err
-	}
-
-	if err := validateExpressionAttributesSize(aliases, nil); err != nil {
-		return nil, err
-	}
-
-	checked, err := checkProjection(projectionExpr, aliases)
+	checked, err := ValidateReadExpressions(projectionExpr, aliases)
 	if err != nil {
 		return nil, err
 	}
@@ -521,8 +506,14 @@ func (t *Table) readItem(storageKey string, checked *interpreter.CheckedProjecti
 	return ReadItem{Stored: stored, Projected: projected}, nil
 }
 
-// checkProjection validates a ProjectionExpression (nil for none) and returns its parse.
-func checkProjection(expr string, aliases map[string]string) (*interpreter.CheckedProjection, error) {
+// checkProjection validates a ProjectionExpression (nil for none) and returns its parse. empty
+// says the request sent it as "", which is an error where the request's expressions are read, not
+// no projection (#336).
+func checkProjection(expr string, empty bool, aliases map[string]string) (*interpreter.CheckedProjection, error) {
+	if empty {
+		return nil, validationException(interpreter.EmptyExpressionError("ProjectionExpression"))
+	}
+
 	if expr == "" {
 		return nil, nil
 	}
@@ -1662,6 +1653,8 @@ func (t *Table) conditionExpression(condition *string) interpreter.LabeledExpres
 	return interpreter.LabeledExpression{
 		Label: "ConditionExpression", Expression: expression,
 		SkipSyntax: t.nativeHasMatcher(expression, interpreter.ExpressionTypeConditional),
+		// A condition sent as "" is a pointer to "", which a request without one is not (#336).
+		Empty: condition != nil && expression == "",
 	}
 }
 
@@ -2471,7 +2464,7 @@ type SearchResult struct {
 
 // checkProjection validates the ProjectionExpression and keeps its parse for the items.
 func (in *QueryInput) checkProjection() error {
-	projection, err := checkProjection(in.ProjectionExpression, in.Aliases)
+	projection, err := checkProjection(in.ProjectionExpression, in.EmptyExpressions.Has(types.ProjectionExpr), in.Aliases)
 	in.projection = projection
 
 	return err
@@ -2979,16 +2972,16 @@ type WriteValues struct {
 
 // LabeledWriteExpressions are the expressions of a transactional write for WriteValues.Sized: its
 // UpdateExpression, when update is not nil, then its ConditionExpression, when condition is not
-// nil. An expression a request does not set is left out.
+// nil. An expression a request does not set is left out; one it sets to "" is Empty (#336).
 func LabeledWriteExpressions(update, condition *string) []interpreter.LabeledExpression {
 	var exprs []interpreter.LabeledExpression
 
 	if update != nil {
-		exprs = append(exprs, interpreter.LabeledExpression{Label: "UpdateExpression", Expression: *update})
+		exprs = append(exprs, interpreter.LabeledExpression{Label: "UpdateExpression", Expression: *update, Empty: *update == ""})
 	}
 
 	if condition != nil {
-		exprs = append(exprs, interpreter.LabeledExpression{Label: "ConditionExpression", Expression: *condition})
+		exprs = append(exprs, interpreter.LabeledExpression{Label: "ConditionExpression", Expression: *condition, Empty: *condition == ""})
 	}
 
 	return exprs
@@ -3075,8 +3068,8 @@ func ValidateWriteValues(ops []WriteValues) error {
 			return validationError(msgTransactWriteTwoOps, "index", strconv.Itoa(i))
 		}
 
-		// An expression sent as "" and a names or values map sent as {} come right after it (#336).
-		if err := validateWriteItemPresent(op); err != nil {
+		// A names or values map sent as {} next to an expression comes right after it (#336).
+		if err := validateWriteItemEmptyMaps(op); err != nil {
 			return err
 		}
 
@@ -3114,10 +3107,11 @@ func validateWriteItemKeys(op WriteValues) error {
 }
 
 // hasExpression reports whether the item has an expression. Only "" is none: DynamoDB reads a text
-// of whitespace as an expression, whose size is checked and whose syntax is wrong (#140).
+// of whitespace as an expression, whose size is checked and whose syntax is wrong (#140). An
+// expression sent as "" counts too, since the request did send it (#336).
 func (op WriteValues) hasExpression() bool {
 	for _, e := range op.Sized {
-		if e.Expression != "" {
+		if e.Expression != "" || e.Empty {
 			return true
 		}
 	}
@@ -3705,6 +3699,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 			Label: "UpdateExpression", Expression: input.UpdateExpression,
 			// The text of a native updater is not DynamoDB syntax.
 			SkipSyntax: t.nativeHasUpdater(input.UpdateExpression),
+			Empty:      input.EmptyExpressions.Has(types.UpdateExpr),
 		},
 		t.conditionExpression(input.ConditionExpression),
 	); err != nil {

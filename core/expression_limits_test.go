@@ -160,27 +160,27 @@ func TestGetItem_expressionLimits(t *testing.T) {
 	badKey := map[string]*types.Item{"id": {S: new("001")}}
 
 	// The projection is checked before the key, its size first.
-	_, err = table.GetItem(badKey, spaces("a,,", 5000), nil)
+	_, err = table.GetItem(badKey, new(spaces("a,,", 5000)), nil)
 	require.ErrorContains(t, err, sizeProj)
 
-	_, err = table.GetItem(key, spaces("#n", 5000), nil)
+	_, err = table.GetItem(key, new(spaces("#n", 5000)), nil)
 	require.ErrorContains(t, err, sizeProj)
 
-	_, err = table.GetItem(key, "a", map[string]string{"#u": "a"})
+	_, err = table.GetItem(key, new("a"), map[string]string{"#u": "a"})
 	require.NoError(t, err)
 
-	_, err = table.GetItem(badKey, "a", bigNames(33))
+	_, err = table.GetItem(badKey, new("a"), bigNames(33))
 	require.ErrorContains(t, err, namesBig)
 
-	_, err = table.BatchGetItem([]map[string]*types.Item{key}, spaces("a", 5000), nil)
+	_, err = table.BatchGetItem([]map[string]*types.Item{key}, new(spaces("a", 5000)), nil)
 	require.ErrorContains(t, err, sizeProj)
 
 	// A batch validates its keys before the projection.
-	_, err = table.BatchGetItem([]map[string]*types.Item{badKey}, spaces("a", 5000), nil)
+	_, err = table.BatchGetItem([]map[string]*types.Item{badKey}, new(spaces("a", 5000)), nil)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), sizeProj)
 
-	_, err = table.BatchGetItem([]map[string]*types.Item{key}, "a", bigNames(33))
+	_, err = table.BatchGetItem([]map[string]*types.Item{key}, new("a"), bigNames(33))
 	require.ErrorContains(t, err, namesBig)
 }
 

@@ -73,6 +73,6 @@ func TestValidateExpressionAttributesSkipsUnusedWhenUndefined(t *testing.T) {
 	c := require.New(t)
 	values := map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberS{Value: "x"}}
 
-	c.NoError(validateExpressionAttributes(nil, values, "b = :nope"))
-	c.Error(validateExpressionAttributes(nil, values, "a = b"))
+	c.NoError(validateExpressionAttributes(0, nil, values, "b = :nope"))
+	c.Error(validateExpressionAttributes(0, nil, values, "a = b"))
 }

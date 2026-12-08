@@ -52,11 +52,15 @@ func validateSearchLimit(input QueryInput) error {
 func validateSearchPlaceholdersPresent(input QueryInput) error {
 	keyCondition := input.searchKeyCondition()
 
-	if len(input.Aliases) > 0 && input.FilterExpression == "" && keyCondition == "" && input.ProjectionExpression == "" {
+	// An expression sent as "" is an expression here: Local reads it later, at its syntax step.
+	hasFilter := input.FilterExpression != "" || input.EmptyExpressions.Has(types.FilterExpr)
+	hasKeyCondition := keyCondition != "" || (!input.Scan && input.EmptyExpressions.Has(types.KeyConditionExpr))
+
+	if len(input.Aliases) > 0 && !hasFilter && !hasKeyCondition && input.ProjectionExpression == "" && !input.EmptyExpressions.Has(types.ProjectionExpr) {
 		return validationError(msgNamesWithoutExpression, "keys", strings.Join(slices.Sorted(maps.Keys(input.Aliases)), ", "))
 	}
 
-	if len(input.ExpressionAttributeValues) > 0 && input.FilterExpression == "" && keyCondition == "" {
+	if len(input.ExpressionAttributeValues) > 0 && !hasFilter && !hasKeyCondition {
 		msg := msgValuesWithoutExpr
 		if !input.Scan {
 			msg = msgValuesWithoutExpr + ": FilterExpression and KeyConditionExpression are null"
@@ -136,9 +140,14 @@ func (t *Table) validateSearchExpressions(input *QueryInput) error {
 // validateSearchExpression checks the filter or key condition of a search in full. An expression
 // that a native matcher handles is not DynamoDB syntax, so only its placeholders are checked.
 func (t *Table) validateSearchExpression(kind interpreter.ExpressionType, label string, input *QueryInput) error {
-	expression := input.FilterExpression
+	expression, empty := input.FilterExpression, input.EmptyExpressions.Has(types.FilterExpr)
 	if kind == interpreter.ExpressionTypeKey {
-		expression = input.KeyConditionExpression
+		expression, empty = input.KeyConditionExpression, input.EmptyExpressions.Has(types.KeyConditionExpr)
+	}
+
+	// An expression sent as "" is an error at its own step, ahead of its size and its syntax (#336).
+	if empty {
+		return validationException(interpreter.EmptyExpressionError(label))
 	}
 
 	check := interpreter.ValidateSearchExpression

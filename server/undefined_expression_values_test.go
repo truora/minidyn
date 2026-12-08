@@ -67,6 +67,6 @@ func TestServerUndefinedExpressionAttributeValues(t *testing.T) {
 func TestValidateExpressionAttributesSkipsUnusedWhenUndefined(t *testing.T) {
 	c := require.New(t)
 
-	c.NoError(validateExpressionAttributes(nil, []string{":v"}, "b = :nope"))
-	c.Error(validateExpressionAttributes(nil, []string{":v"}, "a = b"))
+	c.NoError(validateExpressionAttributes(0, nil, []string{":v"}, "b = :nope"))
+	c.Error(validateExpressionAttributes(0, nil, []string{":v"}, "a = b"))
 }

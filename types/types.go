@@ -377,6 +377,10 @@ type UpdateItemInput struct {
 	ReturnValuesOnConditionCheckFailure *string                            `type:"string"`
 	// Legacy is the legacy parameters of the request, which the table rejects (#156).
 	Legacy LegacyParameters
+	// EmptyExpressions holds UpdateExpr when the request sent the UpdateExpression as "", which
+	// the string cannot tell from one not sent. A ConditionExpression is a pointer and says it
+	// itself (#336).
+	EmptyExpressions ExpressionSet
 }
 
 // DeleteItemInput represents the input of a DeleteItem operation.

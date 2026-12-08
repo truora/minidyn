@@ -405,3 +405,48 @@ func TestE2E_LegacyParametersWithExpressions(t *testing.T) {
 		})
 	}
 }
+
+// An expression sent as "" is no expression for the mixed-parameter check, and Local accepts the
+// legacy parameter, so it reports the empty expression. minidyn rejects a legacy parameter before
+// it reads an expression (#156), so it reports the parameter. Both reject the request.
+func TestE2E_LegacyParametersWithEmptyExpression(t *testing.T) {
+	tests := []struct {
+		name    string
+		call    func(ctx context.Context, client *dynamodb.Client) error
+		minidyn string
+		local   string
+	}{
+		{"PutItem", func(ctx context.Context, c *dynamodb.Client) error {
+			_, err := c.PutItem(ctx, &dynamodb.PutItemInput{
+				TableName: aws.String(parityPokemonTable), Item: legacyKey(), ConditionExpression: aws.String(""),
+				Expected: map[string]dynamodbtypes.ExpectedAttributeValue{"id": {Exists: aws.Bool(false)}},
+			})
+			return err
+		}, "Expected; use ConditionExpression", "Invalid ConditionExpression: The expression can not be empty;"},
+		{"Scan", func(ctx context.Context, c *dynamodb.Client) error {
+			_, err := c.Scan(ctx, &dynamodb.ScanInput{
+				TableName: aws.String(parityPokemonTable), FilterExpression: aws.String(""),
+				ScanFilter: map[string]dynamodbtypes.Condition{"name": legacyCondition("Bulbasaur")},
+			})
+			return err
+		}, "ScanFilter; use FilterExpression", "Invalid FilterExpression: The expression can not be empty;"},
+	}
+
+	for _, tt := range tests {
+		t.Run("minidyn/"+tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := newTracedSDKClient(t, setupMinidynEndpoint(t), &traceRecorder{})
+
+			legacySetup(ctx, t, client)
+			require.Contains(t, fuzzErrString(tt.call(ctx, client)), legacyRejected+tt.minidyn)
+		})
+
+		t.Run("dynamodb-local/"+tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := newTracedSDKClient(t, setupDynamoDBLocalEndpoint(t), &traceRecorder{})
+
+			legacySetup(ctx, t, client)
+			require.Contains(t, fuzzErrString(tt.call(ctx, client)), "ValidationException: "+tt.local)
+		})
+	}
+}

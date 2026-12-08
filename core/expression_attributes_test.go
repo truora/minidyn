@@ -23,79 +23,100 @@ func requireAttrValidation(t *testing.T, err error, message string) {
 
 // DynamoDB Local quotes the offending key: Syntax error; key: "#invalid-name".
 func TestValidateExpressionKeysQuotesKey(t *testing.T) {
-	require.NoError(t, ValidateExpressionKeys(map[string]string{"#ok": "x"}, nil, "a"))
+	require.NoError(t, ValidateExpressionKeys(0, map[string]string{"#ok": "x"}, nil, "a"))
 
-	requireAttrValidation(t, ValidateExpressionKeys(map[string]string{"#ok": "x", "#invalid-name": "x"}, nil, "a"),
+	requireAttrValidation(t, ValidateExpressionKeys(0, map[string]string{"#ok": "x", "#invalid-name": "x"}, nil, "a"),
 		"ExpressionAttributeNames contains invalid key: Syntax error; key: \"#invalid-name\"")
 
-	requireAttrValidation(t, ValidateExpressionKeys(nil, []string{":invalid-value"}, "a"),
+	requireAttrValidation(t, ValidateExpressionKeys(0, nil, []string{":invalid-value"}, "a"),
 		"ExpressionAttributeValues contains invalid key: Syntax error; key: \":invalid-value\"")
 }
 
 // The empty key has DynamoDB Local's text, with the key in the detail, and comes first: it is the
 // lowest. A key over 255 bytes says its size in the names' text only (#362, #140).
 func TestValidateExpressionKeysEmptyAndTooLong(t *testing.T) {
-	requireAttrValidation(t, ValidateExpressionKeys(map[string]string{"#a-b": "x", "": "x"}, nil, "a"),
+	requireAttrValidation(t, ValidateExpressionKeys(0, map[string]string{"#a-b": "x", "": "x"}, nil, "a"),
 		"ExpressionAttributeNames contains invalid key: The expression attribute map contains an empty key; | key: \"\"")
 
-	requireAttrValidation(t, ValidateExpressionKeys(nil, []string{""}, "a"),
+	requireAttrValidation(t, ValidateExpressionKeys(0, nil, []string{""}, "a"),
 		"ExpressionAttributeValues contains invalid key: The expression attribute map contains an empty key; | key: \"\"")
 
 	longName := "#" + strings.Repeat("a", 255)
-	requireAttrValidation(t, ValidateExpressionKeys(map[string]string{longName: "x"}, nil, "a"),
+	requireAttrValidation(t, ValidateExpressionKeys(0, map[string]string{longName: "x"}, nil, "a"),
 		"ExpressionAttributeNames contains invalid key: The expression attribute map contains a key that is too long; size of key: 256 | size: 256; limit: 255")
 
 	longValue := ":" + strings.Repeat("a", 255)
-	requireAttrValidation(t, ValidateExpressionKeys(nil, []string{longValue}, "a"),
+	requireAttrValidation(t, ValidateExpressionKeys(0, nil, []string{longValue}, "a"),
 		"ExpressionAttributeValues contains invalid key: The expression attribute map contains a key that is too long; | size: 256; limit: 255")
 
-	require.NoError(t, ValidateExpressionKeys(map[string]string{"#" + strings.Repeat("a", 254): "x"}, nil, "a"))
+	require.NoError(t, ValidateExpressionKeys(0, map[string]string{"#" + strings.Repeat("a", 254): "x"}, nil, "a"))
 }
 
 func TestValidateExpressionKeysOrder(t *testing.T) {
 	names := map[string]string{"#b": "b", "#a": "a"}
 
 	// No expression: names first, then values, with the keys sorted in the detail.
-	requireAttrValidation(t, ValidateExpressionKeys(names, []string{":v"}),
+	requireAttrValidation(t, ValidateExpressionKeys(0, names, []string{":v"}),
 		"ExpressionAttributeNames can only be specified when using expressions | keys: {#a, #b}")
-	requireAttrValidation(t, ValidateExpressionKeys(nil, []string{":w", ""}),
+	requireAttrValidation(t, ValidateExpressionKeys(0, nil, []string{":w", ""}),
 		"ExpressionAttributeValues can only be specified when using expressions | keys: {\"\", :w}")
 
 	// A blank text is an expression, so the keys are checked instead.
-	requireAttrValidation(t, ValidateExpressionKeys(map[string]string{"bad": "x"}, nil, " "),
+	requireAttrValidation(t, ValidateExpressionKeys(0, map[string]string{"bad": "x"}, nil, " "),
 		"ExpressionAttributeNames contains invalid key: Syntax error; key: \"bad\"")
 
 	// Names' keys before values' keys.
-	requireAttrValidation(t, ValidateExpressionKeys(map[string]string{"bad": "x"}, []string{"bad"}, "a = :v"),
+	requireAttrValidation(t, ValidateExpressionKeys(0, map[string]string{"bad": "x"}, []string{"bad"}, "a = :v"),
 		"ExpressionAttributeNames contains invalid key: Syntax error; key: \"bad\"")
 
-	require.NoError(t, ValidateExpressionKeys(nil, nil))
-	require.NoError(t, ValidateExpressionKeys(names, []string{":v"}, "#a = :v"))
+	require.NoError(t, ValidateExpressionKeys(0, nil, nil))
+	require.NoError(t, ValidateExpressionKeys(0, names, []string{":v"}, "#a = :v"))
+}
+
+// An expression sent as "" is an expression, as a text of whitespace is: the names and values are
+// not rejected for having none, their keys are checked (#336).
+func TestValidateExpressionKeysSentEmpty(t *testing.T) {
+	names := map[string]string{"#a": "a"}
+
+	requireAttrValidation(t, ValidateExpressionKeys(0, names, nil, ""),
+		"ExpressionAttributeNames can only be specified when using expressions | keys: {#a}")
+	require.NoError(t, ValidateExpressionKeys(types.ConditionExpr, names, nil, ""))
+	requireAttrValidation(t, ValidateExpressionKeys(types.ProjectionExpr, map[string]string{"bad": "x"}, nil, ""),
+		"ExpressionAttributeNames contains invalid key: Syntax error; key: \"bad\"")
 }
 
 func TestValidateExpressionAttributesUnused(t *testing.T) {
-	require.NoError(t, ValidateExpressionAttributes(nil, nil))
-	require.NoError(t, ValidateExpressionAttributes(map[string]string{"#a": "a"}, []string{":v"}, "#a = :v"))
+	require.NoError(t, ValidateExpressionAttributes(0, nil, nil))
+	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, []string{":v"}, "#a = :v"))
 
-	requireAttrValidation(t, ValidateExpressionAttributes(map[string]string{"#z": "z", "#a": "a", "#u": "u"}, nil, "#u = b"),
+	requireAttrValidation(t, ValidateExpressionAttributes(0, map[string]string{"#z": "z", "#a": "a", "#u": "u"}, nil, "#u = b"),
 		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a, #z}")
 
 	// Names are reported before values.
-	requireAttrValidation(t, ValidateExpressionAttributes(map[string]string{"#a": "a"}, []string{":v"}, "b = c"),
+	requireAttrValidation(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, []string{":v"}, "b = c"),
 		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}")
-	requireAttrValidation(t, ValidateExpressionAttributes(nil, []string{":y", ":x"}, "b = c"),
+	requireAttrValidation(t, ValidateExpressionAttributes(0, nil, []string{":y", ":x"}, "b = c"),
 		"Value provided in ExpressionAttributeValues unused in expressions: keys: {:x, :y}")
 }
 
 // What the core reports later (an undefined placeholder, an oversized or blank text, a bad list
 // index, an empty name) comes ahead of an unused name or value, so these checks stay silent.
 func TestValidateExpressionAttributesLeavesToTheCore(t *testing.T) {
-	require.NoError(t, ValidateExpressionAttributes(nil, []string{":v"}, "b = :nope"))
-	require.NoError(t, ValidateExpressionAttributes(map[string]string{"#a": "a"}, nil, "#nope = b"))
-	require.NoError(t, ValidateExpressionAttributes(nil, []string{":v"}, "a[x] = b"))
-	require.NoError(t, ValidateExpressionAttributes(nil, []string{":v"}, " "))
-	require.NoError(t, ValidateExpressionAttributes(map[string]string{"#a": ""}, nil, "b = c"))
-	require.NoError(t, ValidateExpressionAttributes(nil, []string{":v"}, strings.Repeat("a", 4097)))
+	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, "b = :nope"))
+	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, nil, "#nope = b"))
+	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, "a[x] = b"))
+	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, " "))
+	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": ""}, nil, "b = c"))
+	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, strings.Repeat("a", 4097)))
+
+	// An expression sent as "" is reported by the core at its syntax step, like a blank one.
+	require.NoError(t, ValidateExpressionAttributes(types.ConditionExpr, nil, []string{":u"}, ""))
+	require.NoError(t, ValidateExpressionAttributes(types.ConditionExpr, map[string]string{"#u": "x"}, nil, ""))
+	require.NoError(t, ValidateProjectionAttributes(types.ProjectionExpr, map[string]string{"#u": "x"}, ""))
+
+	// Only the sent one: the same names with no expression at all are an error.
+	requireAttrValidation(t, ValidateProjectionAttributes(0, map[string]string{"#u": "x"}, ""),
+		"ExpressionAttributeNames can only be specified when using expressions | keys: {#u}")
 }
 
 // An expression over the operator limits is reported later by the core, ahead of an unused name,
@@ -114,14 +135,14 @@ func TestValidateExpressionAttributesOperatorLimitSilencesUnused(t *testing.T) {
 	inOver := "a IN (" + strings.Join(operands, ", ") + ")"
 	names := map[string]string{"#unused": "u"}
 
-	require.NoError(t, ValidateExpressionAttributes(names, values, inOver))
+	require.NoError(t, ValidateExpressionAttributes(0, names, values, inOver))
 	// 151 comparisons and 150 ANDs: 301 operators, one over the limit.
-	require.NoError(t, ValidateExpressionAttributes(names, []string{":v0"}, balancedAnd(151)))
+	require.NoError(t, ValidateExpressionAttributes(0, names, []string{":v0"}, balancedAnd(151)))
 	// 150 comparisons and 149 ANDs: 299 operators, within it, so the unused name is reported.
-	requireAttrValidation(t, ValidateExpressionAttributes(names, []string{":v0"}, balancedAnd(150)),
+	requireAttrValidation(t, ValidateExpressionAttributes(0, names, []string{":v0"}, balancedAnd(150)),
 		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#unused}")
 
-	requireAttrValidation(t, ValidateProjectionAttributes(names, "a, b"),
+	requireAttrValidation(t, ValidateProjectionAttributes(0, names, "a, b"),
 		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#unused}")
 }
 
@@ -138,13 +159,13 @@ func balancedAnd(n int) string {
 // A request with no names, values or expression costs nothing.
 func TestValidateExpressionAttributesAllocationFree(t *testing.T) {
 	allocs := testing.AllocsPerRun(100, func() {
-		_ = ValidateExpressionAttributes(nil, nil, "")
+		_ = ValidateExpressionAttributes(0, nil, nil, "")
 	})
 	require.Zero(t, allocs)
 
 	// Several empty expressions are no expression: nothing is joined for them either.
 	allocs = testing.AllocsPerRun(100, func() {
-		_ = ValidateExpressionAttributes(nil, nil, "", "")
+		_ = ValidateExpressionAttributes(0, nil, nil, "", "")
 	})
 	require.Zero(t, allocs)
 }
@@ -152,9 +173,9 @@ func TestValidateExpressionAttributesAllocationFree(t *testing.T) {
 // A projection is checked like any expression, but it has no operators, so the operator limits
 // never silence an unused name (#387).
 func TestValidateProjectionAttributes(t *testing.T) {
-	require.NoError(t, ValidateProjectionAttributes(nil, ""))
-	require.NoError(t, ValidateProjectionAttributes(map[string]string{"#a": "a"}, "#a, b"))
+	require.NoError(t, ValidateProjectionAttributes(0, nil, ""))
+	require.NoError(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "#a, b"))
 
-	requireAttrValidation(t, ValidateProjectionAttributes(map[string]string{"#a": "a"}, "b"),
+	requireAttrValidation(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "b"),
 		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}")
 }

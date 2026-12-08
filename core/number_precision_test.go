@@ -46,7 +46,7 @@ func requireNumberPrecisionItem(t *testing.T, item map[string]*types.Item) {
 func storedNumberPrecisionItem(t *testing.T, table *Table) map[string]*types.Item {
 	t.Helper()
 
-	got, err := table.GetItem(numberPrecisionKey(), "", nil)
+	got, err := table.GetItem(numberPrecisionKey(), nil, nil)
 	require.NoError(t, err)
 
 	return got.Stored
@@ -62,11 +62,11 @@ func TestProjectionKeepsNumberPrecision(t *testing.T) {
 
 	const projection = "sk, n, l, m, ns"
 
-	got, err := table.GetItem(numberPrecisionKey(), projection, nil)
+	got, err := table.GetItem(numberPrecisionKey(), new(projection), nil)
 	require.NoError(t, err)
 	requireNumberPrecisionItem(t, got.Projected)
 
-	batch, err := table.BatchGetItem([]map[string]*types.Item{numberPrecisionKey()}, projection, nil)
+	batch, err := table.BatchGetItem([]map[string]*types.Item{numberPrecisionKey()}, new(projection), nil)
 	require.NoError(t, err)
 	requireNumberPrecisionItem(t, batch[0].Projected)
 

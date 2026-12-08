@@ -434,7 +434,7 @@ func TestDeleteTable(t *testing.T) {
 	}
 
 	_, err := client.DeleteTable(context.Background(), input)
-	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table", err.Error())
+	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table | table: table-404", err.Error())
 
 	err = ensurePokemonTable(client)
 	c.NoError(err)
@@ -448,7 +448,7 @@ func TestDeleteTable(t *testing.T) {
 	c.NotEmpty(out)
 
 	_, err = client.DeleteTable(context.Background(), input)
-	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table", err.Error())
+	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table | table: "+tableName, err.Error())
 }
 
 func TestUpdateTable(t *testing.T) {
@@ -462,7 +462,7 @@ func TestUpdateTable(t *testing.T) {
 	}
 
 	_, err := client.UpdateTable(context.Background(), input)
-	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table", err.Error())
+	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table | table: 404", err.Error())
 
 	err = ensurePokemonTable(client)
 	c.NoError(err)
@@ -2137,7 +2137,7 @@ func TestDescribeTableFail(t *testing.T) {
 	err := ensurePokemonTable(client)
 	c.NoError(err)
 
-	expected := "ResourceNotFoundException: Cannot do operations on a non-existent table"
+	expected := "ResourceNotFoundException: Cannot do operations on a non-existent table | table: non_existing"
 	describeTableInput := &dynamodb.DescribeTableInput{
 		TableName: aws.String("non_existing"),
 	}
@@ -3673,14 +3673,14 @@ func TestCheckTableName(t *testing.T) {
 	fclient := NewClient()
 
 	_, err := fclient.getTable(tableName)
-	expected := "ResourceNotFoundException: Cannot do operations on a non-existent table"
+	expected := "ResourceNotFoundException: Cannot do operations on a non-existent table | table: " + tableName
 	c.Equal(expected, err.Error())
 
 	err = AddTable(context.Background(), fclient, "new-table", "partition", "range")
 	c.NoError(err)
 
 	_, err = fclient.getTable("notATable")
-	c.Equal(expected, err.Error())
+	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table | table: notATable", err.Error())
 }
 
 func TestForceFailure(t *testing.T) {

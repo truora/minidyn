@@ -79,9 +79,9 @@ func TestServerListTablesInvalidLimit(t *testing.T) {
 	cli := newTestDynamoClient(t, ts.URL)
 
 	for limit, msg := range map[int32]string{
-		0:   "Limit must be greater than or equal to 1",
-		-1:  "Limit must be greater than or equal to 1",
-		101: "Limit in ListTables must be <= 100",
+		0:   "Limit must be greater than or equal to 1 | limit: 0",
+		-1:  "Limit must be greater than or equal to 1 | limit: -1",
+		101: "Limit in ListTables must be <= 100 | limit: 101",
 	} {
 		_, err := cli.ListTables(context.Background(), &dynamodb.ListTablesInput{Limit: aws.Int32(limit)})
 

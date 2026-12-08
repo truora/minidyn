@@ -154,7 +154,7 @@ func TestServerUpdateTableNothingToUpdate(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = cli.UpdateTable(ctx, &dynamodb.UpdateTableInput{TableName: aws.String("nope"), DeletionProtectionEnabled: aws.Bool(true)})
-	requireSettingsError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
+	requireSettingsError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table | table: nope")
 }
 
 func TestServerUpdateTableIndexThroughput(t *testing.T) {

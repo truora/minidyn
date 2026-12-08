@@ -508,7 +508,7 @@ func TestServerBatchWriteItemValidatesWriteRequests(t *testing.T) {
 		var apiErr smithy.APIError
 		require.ErrorAs(t, err, &apiErr)
 		require.Equal(t, "ValidationException", apiErr.ErrorCode())
-		require.Equal(t, ambiguousWriteReqMsg, apiErr.ErrorMessage())
+		require.Equal(t, ambiguousWriteReqMsg+" | table: pokemons; request: 0", apiErr.ErrorMessage())
 	})
 
 	t.Run("put and delete in same write request", func(t *testing.T) {
@@ -534,7 +534,7 @@ func TestServerBatchWriteItemValidatesWriteRequests(t *testing.T) {
 		var apiErr smithy.APIError
 		require.ErrorAs(t, err, &apiErr)
 		require.Equal(t, "ValidationException", apiErr.ErrorCode())
-		require.Equal(t, ambiguousWriteReqMsg, apiErr.ErrorMessage())
+		require.Equal(t, ambiguousWriteReqMsg+" | table: pokemons; request: 0", apiErr.ErrorMessage())
 	})
 
 	t.Run("too many items in one batch", func(t *testing.T) {
@@ -554,7 +554,7 @@ func TestServerBatchWriteItemValidatesWriteRequests(t *testing.T) {
 		var apiErr smithy.APIError
 		require.ErrorAs(t, err, &apiErr)
 		require.Equal(t, "ValidationException", apiErr.ErrorCode())
-		require.Equal(t, "Too many items requested for the BatchWriteItem call", apiErr.ErrorMessage())
+		require.Equal(t, "Too many items requested for the BatchWriteItem call | count: 26; limit: 25", apiErr.ErrorMessage())
 	})
 }
 
@@ -706,7 +706,7 @@ func TestServerBatchGetItemValidationException(t *testing.T) {
 		var apiErr smithy.APIError
 		require.ErrorAs(t, err, &apiErr)
 		require.Equal(t, "ValidationException", apiErr.ErrorCode())
-		require.Equal(t, "Too many items requested for the BatchGetItem call", apiErr.ErrorMessage())
+		require.Equal(t, "Too many items requested for the BatchGetItem call | count: 101; limit: 100", apiErr.ErrorMessage())
 	})
 
 	t.Run("missing table", func(t *testing.T) {

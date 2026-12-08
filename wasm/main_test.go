@@ -51,7 +51,7 @@ func TestHandleReturnsDynamoDBErrors(t *testing.T) {
 
 	status, body := call(t, target+"GetItem", `{"TableName":"missing","Key":{"id":{"S":"rex"}}}`)
 	require.Equal(t, 400, status)
-	require.JSONEq(t, `{"__type":"ResourceNotFoundException","message":"Cannot do operations on a non-existent table"}`, body)
+	require.JSONEq(t, `{"__type":"ResourceNotFoundException","message":"Cannot do operations on a non-existent table | table: missing"}`, body)
 }
 
 func TestHandleRejectsUnknownOperations(t *testing.T) {

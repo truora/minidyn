@@ -124,7 +124,7 @@ func (f *fakeTransactWrite) Apply(i int) (CancellationReason, bool, error) {
 	return reason, failed, nil
 }
 
-func (f *fakeTransactWrite) Duplicate() error { return errors.New("duplicate") }
+func (f *fakeTransactWrite) Duplicate(int) error { return errors.New("duplicate") }
 
 func TestApplyTransactWrite(t *testing.T) {
 	ccf := CancellationReason{Code: CancellationReasonCodeConditionalCheckFailed}

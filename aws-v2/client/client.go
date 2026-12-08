@@ -314,7 +314,7 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	}
 
 	if _, ok := fd.tables[tableName]; ok {
-		return nil, &types.ResourceInUseException{Message: aws.String("Cannot create preexisting table")}
+		return nil, &types.ResourceInUseException{Message: aws.String(core.TableInUseMessage(tableName))}
 	}
 
 	newTable := core.NewTable(tableName)
@@ -416,7 +416,7 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 
 	table, ok := fd.tables[tableName]
 	if !ok {
-		return nil, &types.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
+		return nil, mapKnownError(core.TableNotFoundError(tableName))
 	}
 
 	desc, err := table.UpdateTable(tableName, mapDynamoToTypesUpdateTableInput(input))
@@ -1374,16 +1374,10 @@ func (fd *Client) batchGetTable(tableName string, reqs types.KeysAndAttributes, 
 	return read, nil
 }
 
-func validateWriteRequest(req types.WriteRequest) error {
-	if req.DeleteRequest != nil && req.PutRequest != nil {
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes"}
-	}
-
-	if req.DeleteRequest == nil && req.PutRequest == nil {
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes"}
-	}
-
-	return nil
+// malformedWriteRequest is the shape check of a write request: DynamoDB rejects a WriteRequest that
+// has both Put and Delete, or neither.
+func malformedWriteRequest(req types.WriteRequest) bool {
+	return (req.DeleteRequest != nil) == (req.PutRequest != nil)
 }
 
 func validateBatchWriteItemInput(input *dynamodb.BatchWriteItemInput) error {
@@ -1393,19 +1387,29 @@ func validateBatchWriteItemInput(input *dynamodb.BatchWriteItemInput) error {
 
 	count := 0
 
-	for _, reqs := range input.RequestItems {
-		for _, req := range reqs {
-			err := validateWriteRequest(req)
-			if err != nil {
-				return err
+	// The map has no order: the first malformed request by table name and position is the one named.
+	var (
+		badTable string
+		badIndex int
+		bad      bool
+	)
+
+	for table, reqs := range input.RequestItems {
+		for i, req := range reqs {
+			if malformedWriteRequest(req) && (!bad || table < badTable || (table == badTable && i < badIndex)) {
+				badTable, badIndex, bad = table, i, true
 			}
 
 			count++
 		}
 	}
 
+	if bad {
+		return mapKnownError(core.BatchWriteShapeError(badTable, badIndex))
+	}
+
 	if count > batchRequestsLimit {
-		return &smithy.GenericAPIError{Code: "ValidationException", Message: "Too many items requested for the BatchWriteItem call"}
+		return mapKnownError(core.TooManyItemsError("BatchWriteItem", count, batchRequestsLimit))
 	}
 
 	return nil
@@ -1858,10 +1862,7 @@ func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput)
 		id := tableName + "|" + key
 
 		if _, exists := seenKeys[id]; exists {
-			return nil, nil, &smithy.GenericAPIError{
-				Code:    "ValidationException",
-				Message: "Transaction request cannot include multiple operations on one item",
-			}
+			return nil, nil, mapKnownError(table.DuplicateTransactItemError(mapDynamoToTypesMapItem(get.Key)))
 		}
 
 		seenKeys[id] = struct{}{}
@@ -1968,15 +1969,14 @@ func (r *transactRun) Target(i int) (string, bool) {
 	return r.fd.tables[name].TransactTarget(mapDynamoToTypesMapItem(key))
 }
 
-func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
-	return r.fd.runTransactItem(r.items[i])
+func (r *transactRun) Duplicate(i int) error {
+	name, key, _, _ := transactWriteItemTarget(r.items[i])
+
+	return mapKnownError(r.fd.tables[name].DuplicateTransactItemError(mapDynamoToTypesMapItem(key)))
 }
 
-func (r *transactRun) Duplicate() error {
-	return &smithy.GenericAPIError{
-		Code:    "ValidationException",
-		Message: "Transaction request cannot include multiple operations on one item",
-	}
+func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
+	return r.fd.runTransactItem(r.items[i])
 }
 
 func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool, error) {
@@ -2386,7 +2386,7 @@ func checkTableName(name string) error {
 func (fd *Client) getTable(tableName string) (*core.Table, error) {
 	table, ok := fd.tables[tableName]
 	if !ok {
-		return nil, &types.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
+		return nil, mapKnownError(core.TableNotFoundError(tableName))
 	}
 
 	return table, nil

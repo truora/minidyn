@@ -18,6 +18,9 @@ func TestWithDetail(t *testing.T) {
 			"An operand in the update expression has an incorrect data type | operator: DELETE; target type: SS; operand type: NS",
 		},
 		{"dangling key gets an empty value", "boom", []string{"a", "1", "b"}, "boom | a: 1; b: "},
+		{"a value with the separator is escaped", "boom", []string{"key", "tenant | user"}, `boom | key: tenant \| user`},
+		{"every bar of a value is escaped", "boom", []string{"key", "a | | b"}, `boom | key: a \| \| b`},
+		{"a plain value is unchanged", "boom", []string{"key", "tenant-user"}, "boom | key: tenant-user"},
 	}
 
 	for _, tt := range tests {

@@ -27,11 +27,30 @@ func Detail(kv ...string) string {
 		b.WriteString(": ")
 
 		if i+1 < len(kv) {
-			b.WriteString(kv[i+1])
+			writeDetailValue(&b, kv[i+1])
 		}
 	}
 
 	return b.String()
+}
+
+// writeDetailValue writes a detail value with every "|" escaped as `\|`, so a value such as a
+// key or a table name never carries the separator that strippers cut at. A value without "|"
+// is written as is, with no allocation.
+func writeDetailValue(b *strings.Builder, v string) {
+	if !strings.Contains(v, "|") {
+		b.WriteString(v)
+
+		return
+	}
+
+	for i := range len(v) {
+		if v[i] == '|' {
+			b.WriteByte('\\')
+		}
+
+		b.WriteByte(v[i])
+	}
 }
 
 // WithDetail returns msg followed by minidyn-only debug detail (see Detail). msg must be

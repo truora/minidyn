@@ -52,34 +52,22 @@ func inOperandsError(n int) error {
 // countOperators adds the operators of e to total and returns the new total. It stops reading as
 // soon as the total is over MaxOperators, and it allocates nothing.
 func countOperators(e Expression, total int) int {
-	if total > MaxOperators {
-		return total
-	}
-
-	switch node := e.(type) {
-	case *InfixExpression:
-		return countOperators(node.Right, countOperators(node.Left, total+1))
-	case *PrefixExpression:
-		return countOperators(node.Right, total+1)
-	case *BetweenExpression:
-		return countOperators(node.Range[1], countOperators(node.Range[0], countOperators(node.Left, total+1)))
-	case *InExpression:
-		total = countOperators(node.Left, total+1)
-
-		for _, operand := range node.Range {
-			total = countOperators(operand, total)
+	// The walk does not recurse (see walkPreOrder). It reads the operands of an operator and
+	// nothing else: a path, a value and the actions of an update are not operators.
+	walkPreOrder(e, func(n Expression) walkStep {
+		switch n.(type) {
+		case *InfixExpression, *PrefixExpression, *BetweenExpression, *InExpression, *CallExpression:
+			total++
+		default:
+			return walkSkip
 		}
 
-		return total
-	case *CallExpression:
-		total++
-
-		for _, arg := range node.Arguments {
-			total = countOperators(arg, total)
+		if total > MaxOperators {
+			return walkStop
 		}
 
-		return total
-	}
+		return walkInto
+	})
 
 	return total
 }
@@ -111,12 +99,16 @@ func updateOperators(e Expression, total int) int {
 func hasLongIn(e Expression) bool {
 	long := false
 
-	walkPreOrder(e, func(n Expression) bool {
+	walkPreOrder(e, func(n Expression) walkStep {
 		if in, ok := n.(*InExpression); ok {
 			long = len(in.Range) > MaxInOperands
 		}
 
-		return !long
+		if long {
+			return walkStop
+		}
+
+		return walkInto
 	})
 
 	return long

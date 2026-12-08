@@ -8,6 +8,30 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
+// The operator count adds no allocation to the checks, for a condition of a usual depth (a longer
+// chain moves the stack of the walk to the heap) and an update.
+func TestOperatorLimitChecksDoNotAllocate(t *testing.T) {
+	cond := conditionOf(t, repeatJoin("a = :v", 12, " AND ")+" AND a IN (:v, :v, :v) AND contains(a, :v)")
+	stmt := updateOf(t, "SET a = :n + :n, b = if_not_exists(b, :n) REMOVE c ADD n :n")
+	chk := OperandChecker{Values: limitValues()}
+
+	if err := CheckConditionOperands(cond, chk); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CheckUpdateOperands(stmt, chk); err != nil {
+		t.Fatal(err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckConditionOperands(cond, chk) }); allocs != 0 {
+		t.Fatalf("condition: got %v allocations, want 0", allocs)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckUpdateOperands(stmt, chk) }); allocs != 0 {
+		t.Fatalf("update: got %v allocations, want 0", allocs)
+	}
+}
+
 // A valid update is checked without allocating: it runs up to four times per UpdateItem.
 func TestCheckUpdateOperandsDoesNotAllocate(t *testing.T) {
 	p := NewUpdateParser(NewLexer("SET a = :w + :w, b = if_not_exists(b, :v) REMOVE c ADD n :w DELETE s :ss"))

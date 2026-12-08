@@ -248,6 +248,65 @@ func TestUpdateStatement(t *testing.T) {
 	es.statementNode()
 }
 
+// The text of every kind of node, written by a loop with a stack of its own (#406), is the text
+// that each node has always had: an operator in parentheses, a path as a step in each, BETWEEN
+// without them, and an update as its actions, each with the token of its clause.
+func TestStringOfEveryKindOfNode(t *testing.T) {
+	condition := "NOT (a = :v AND size(b) > :n) OR c BETWEEN :x AND :y OR l IN (:v, :n) OR m.k[0] = :v OR contains(a, :v)"
+	wantCondition := "(((((NOT((a = :v) AND (size(b) > :n))) OR c BETWEEN :x AND :y) OR (l IN (:v, :n))) OR " +
+		"(((m[k])[0]) = :v)) OR contains(a, :v))"
+
+	cond := NewParser(NewLexer(condition)).ParseConditionalExpression()
+	if got := cond.String(); got != wantCondition {
+		t.Fatalf("condition\n got: %s\nwant: %s", got, wantCondition)
+	}
+
+	update := "SET a = :v, b = b + :n REMOVE c ADD d :x DELETE s :ss"
+	wantUpdate := "(SET (a = :v)SET (b = (b + :n))REMOVE (c)ADD (d, :x)DELETE (s, :ss))"
+
+	stmt := NewUpdateParser(NewLexer(update)).ParseUpdateExpression()
+	if got := stmt.String(); got != wantUpdate {
+		t.Fatalf("update\n got: %s\nwant: %s", got, wantUpdate)
+	}
+
+	for _, tt := range []struct {
+		node Expression
+		want string
+	}{
+		{&PrefixExpression{Operator: NOT, Right: &Identifier{Value: "a"}}, "(NOTa)"},
+		{&InfixExpression{Operator: "=", Left: &Identifier{Value: "a"}, Right: &Identifier{Value: "b"}}, "(a = b)"},
+	} {
+		if got := tt.node.String(); got != tt.want {
+			t.Errorf("got %s, want %s", got, tt.want)
+		}
+	}
+}
+
+// NOT is the only prefix operator the parser builds, so any other is a tree built by hand, and an
+// error of the evaluation.
+func TestEvalOfAnUnknownPrefixOperator(t *testing.T) {
+	env := NewEnvironment()
+	env.Set(":v", &String{Value: "x"})
+
+	got := Eval(&PrefixExpression{Operator: "-", Right: &Identifier{Token: Token{Literal: ":v"}, Value: ":v"}}, env)
+
+	if want := "unknown operator: - S"; !isError(got) || got.Inspect() != "ERROR: "+want {
+		t.Fatalf("got %v, want an error %q", got, want)
+	}
+}
+
+// A tree with a missing operand is a bug, which panics when its text is written, as the call of
+// the String method of the missing node always did.
+func TestStringOfAMissingOperandPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected a panic")
+		}
+	}()
+
+	_ = (&PrefixExpression{Operator: NOT}).String()
+}
+
 func BenchmarkCallExpression(b *testing.B) {
 	ce := CallExpression{
 		Token: Token{Type: LPAREN, Literal: "("},

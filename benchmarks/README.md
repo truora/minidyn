@@ -45,19 +45,6 @@ operation. `TestAllocationsDoNotGrow` (normal test suite) also fails when a
 point operation or one-partition query starts allocating more on a larger
 table; allocation counts are deterministic, so it is safe to run in CI.
 
-### P2 — Transactions copied every table they touched (#158)
-
-| `TransactWritePutUpdate` (2 items) | 100 items | 1,000 | 10,000 |
-|-----------|-----------|-------|--------|
-| Before | 0.13 ms | 1.2 ms | 15.8 ms |
-| After | 23 µs | 30 µs | 46 µs |
-
-Each transaction took a snapshot of every table it touched, deep-copying every
-item and index. It now watches the tables with a `core.Undo`: the first write
-to each key records the item as it was and the index entries it held, and a
-rewind puts only those keys back. The cost depends on the items the
-transaction writes, not on the table size.
-
 ### P3 — Inserting a new key re-sorts all keys
 
 | Benchmark | 100 items | 1,000 | 10,000 |
@@ -100,3 +87,16 @@ makes `Scan` and filters ~45% cheaper per item.
 | `QueryWithFilter` | 33 ms | 46 µs |
 | `QueryGSI` | 28 ms | 26 µs |
 | `ScanFilterFullTable` | 35 ms | 21 ms |
+
+### P2 — Transactions copied every table they touched (#158)
+
+| `TransactWritePutUpdate` (2 items) | 100 items | 1,000 | 10,000 |
+|-----------|-----------|-------|--------|
+| Before | 0.13 ms | 1.2 ms | 15.8 ms |
+| After | 23 µs | 30 µs | 46 µs |
+
+Each transaction took a snapshot of every table it touched, deep-copying every
+item and index. It now watches the tables with a `core.Undo`: the first write
+to each key records the item as it was and the index entries it held, and a
+rewind puts only those keys back. The cost depends on the items the
+transaction writes, not on the table size.

@@ -79,10 +79,19 @@ type AttributeDefinition struct {
 }
 
 // KeySchemaElement represents a single element of a key schema
+//
+// An empty AttributeName or KeyType means the member is missing, which is all the SDK can send.
+// Raw JSON can send an empty string too, and DynamoDB Local answers it differently (#417): the
+// server front end sets AttributeNameEmpty or KeyTypeEmpty when it read one, so core can tell.
 type KeySchemaElement struct {
 	_             struct{} `type:"structure"`
 	AttributeName string   `min:"1" type:"string" required:"true"`
 	KeyType       string   `type:"string" required:"true" enum:"KeyType"`
+
+	// AttributeNameEmpty reports that AttributeName was sent as "", not left out.
+	AttributeNameEmpty bool
+	// KeyTypeEmpty reports that KeyType was sent as "", not left out.
+	KeyTypeEmpty bool
 }
 
 // ProvisionedThroughput represents the provisioned throughput settings for a specified table or index.

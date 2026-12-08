@@ -175,6 +175,21 @@ func (t *Table) projectedNames(built map[string]*index) int {
 	return count
 }
 
+// checkKeyElementPresent rejects an element with no key type, then one with no name. One sent as an
+// empty string, which raw JSON can do (#417), is not one left out: the type is no HASH, so a range
+// one, and the name is one that no attribute definition has.
+func checkKeyElementPresent(element *types.KeySchemaElement, detail []string) error {
+	if element == nil || element.KeyType == "" && !element.KeyTypeEmpty {
+		return validationError(msgKeyNotHashOrRange, detail...)
+	}
+
+	if element.AttributeName == "" && !element.AttributeNameEmpty {
+		return validationError(msgNoKeyAttribute, detail...)
+	}
+
+	return nil
+}
+
 // validateKeySchemaShape checks the shape of a key schema in the order DynamoDB Local reports it:
 // that it has elements, that there are no more than a hash and a range key (not for a global
 // index), then each element in order (its type, then its name), that no name repeats, that there is
@@ -190,12 +205,8 @@ func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detai
 	}
 
 	for _, element := range schema {
-		if element == nil || element.KeyType == "" {
-			return validationError(msgKeyNotHashOrRange, detail...)
-		}
-
-		if element.AttributeName == "" {
-			return validationError(msgNoKeyAttribute, detail...)
+		if err := checkKeyElementPresent(element, detail); err != nil {
+			return err
 		}
 	}
 
@@ -209,6 +220,8 @@ func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detai
 
 		names[element.AttributeName] = struct{}{}
 
+		// as DynamoDB Local does for a table and a global index, any key type but HASH is a
+		// range one, an empty one (#417) too; a local index needs a RANGE one
 		if element.KeyType == keyTypeHash {
 			hashes++
 			misordered = misordered || ranges > 0

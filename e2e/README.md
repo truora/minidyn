@@ -121,10 +121,13 @@ size limits, and the syntax error of an expression parsed before it (an
 UpdateExpression before a condition, a filter before a key condition or
 projection, the items of a transaction in order). Those combinations are one
 known divergence
-(`TestE2E_EmptyExpressionAfterKeyOrSyntax`, `knownIssue: "#336"`). Not covered:
-the cases that need raw JSON (a null `TableName`, a null `NonKeyAttributes`
-entry, a missing or empty `KeyType` or `AttributeName`), which the SDK cannot
-send.
+(`TestE2E_EmptyExpressionAfterKeyOrSyntax`, `knownIssue: "#336"`). The cases
+that need raw JSON (a null `TableName`, a null `NonKeyAttributes` entry, a
+missing or empty `KeyType` or `AttributeName`), which the SDK cannot send, are
+in `TestE2E_RawJSONNullsAndMissing` (#417): the server front end tells them
+apart. A null `TableName` is `Value null at 'tableName' failed to satisfy
+constraint: Member must not be null` in every operation but CreateTable, which
+reads it as an invalid name.
 
 ### Intentional divergences
 
@@ -133,6 +136,13 @@ documented behavior of DynamoDB, minidyn follows DynamoDB. Each divergence has
 a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
+
+- **#417, a key type sent as `""`** (`TestE2E_RawJSONEmptyKeyTypeIsRange`). Local
+  reads any key type but `HASH` as a range key, so it creates a table or a
+  global index from such a key schema element, and describes the element of the
+  index with the key type `UNKNOWN_TO_SDK_VERSION`, a value DynamoDB does not
+  have (it documents `HASH` and `RANGE`). minidyn follows Local in creating it
+  and describes it as `RANGE`.
 
 - **#181, an update of a key attribute in a TransactWriteItems**
   (`TestE2E_TransactCancellationReasons_UpdateOfKeyDivergence`). Local answers

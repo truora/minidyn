@@ -1595,7 +1595,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	// the larger of the item before and after.
 	targets := fd.snapshotWriteTargets(mode, input.TransactItems)
 
-	run := &transactRun{fd: fd, items: input.TransactItems, undo: undo}
+	run := &transactRun{fd: fd, items: input.TransactItems}
 
 	// A transaction that does not apply is rolled back, whatever stopped it.
 	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run)
@@ -1604,7 +1604,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	}
 
 	if execErr != nil {
-		run.Rewind()
+		undo.Rewind()
 
 		return nil, execErr
 	}
@@ -1963,7 +1963,6 @@ func (fd *Client) runTransactItem(item types.TransactWriteItem) (core.Cancellati
 type transactRun struct {
 	fd    *Client
 	items []types.TransactWriteItem
-	undo  *core.Undo
 }
 
 func (r *transactRun) Target(i int) (string, bool) {
@@ -1972,8 +1971,6 @@ func (r *transactRun) Target(i int) (string, bool) {
 
 	return r.fd.tables[name].TransactTarget(mapDynamoToTypesMapItem(key))
 }
-
-func (r *transactRun) Rewind() { r.undo.Rewind() }
 
 func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
 	return r.fd.runTransactItem(r.items[i])

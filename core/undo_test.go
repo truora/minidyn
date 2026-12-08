@@ -175,9 +175,8 @@ func TestUndoKeyAbsentBeforeEndsAbsent(t *testing.T) {
 	c.NotContains(table.Data, encS("002")+encS("Ivysaur"))
 }
 
-// A transaction rewinds the tables when a second operation on an item shows up, keeps applying
-// items, and rewinds them once more when it ends (#181, #414). What the table does between the
-// two must be undone by the second rewind as well.
+// The tables stay watched after a rewind: what they do next is undone by the next rewind too
+// (#181, #414).
 func TestUndoRewindTwice(t *testing.T) {
 	c := require.New(t)
 	table := undoTestTable(t)

@@ -866,8 +866,11 @@ ADRs for the layers:
     second operation on one item, win over the reasons wherever they are. An
     item is judged before its target is looked up and a failed item does not
     take its target, so a failed condition on an item an earlier one took is
-    its reason, not a duplicate; such an item is judged against the tables
-    rewound to the state before the transaction.
+    its reason, not a duplicate. An item is judged against the state the
+    earlier items left, also when it repeats their target (#425): a Put or
+    an Update has created the item, a Delete has removed it. The duplicate
+    error comes only when the repeated item's condition passes. The tables
+    are never rewound in the middle of a transaction.
   - A transaction that does not apply rewinds its undo log, which puts back
     only the keys it wrote.
   - Isolation is the client mutex, not item locks (see `docs/operations.md`).

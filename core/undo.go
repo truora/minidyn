@@ -142,7 +142,7 @@ func (t *Table) restoreEntry(e undoEntry) {
 		}
 	}
 
-	// setRef moves or drops the entry and drops the ordered cache
+	// setRef moves or drops the entry and keeps the ordered cache in step
 	for name, idx := range t.Indexes {
 		idx.setRef(e.key, e.refs[name])
 	}

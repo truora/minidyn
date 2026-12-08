@@ -189,6 +189,12 @@ type syntaxChecker struct {
 	// redundant group was read in the innermost one: DynamoDB reports it when that call closes.
 	callDepth       int
 	redundantInCall bool
+	// ret, retSum and allowSum carry what a frame of run gives to the one that called it and
+	// the other way round: the kind of the operand just read, whether it was a sum, and whether
+	// the operand to read may be one.
+	ret      operandKind
+	retSum   bool
+	allowSum bool
 }
 
 // redundant records a redundant group: DynamoDB's error, unless the checker is inside a call,
@@ -283,7 +289,7 @@ func (c *syntaxChecker) atEnd() {
 }
 
 func (c *syntaxChecker) condition() {
-	kind := c.or()
+	kind := c.run(fnOr)
 	if c.failed() {
 		return
 	}
@@ -309,226 +315,7 @@ func (c *syntaxChecker) requireBool(kind operandKind) bool {
 	return true
 }
 
-func (c *syntaxChecker) or() operandKind {
-	return c.chain("OR", c.and)
-}
-
-func (c *syntaxChecker) and() operandKind {
-	return c.chain("AND", c.not)
-}
-
-// chain parses operands separated by the keyword, each of which must be a condition.
-func (c *syntaxChecker) chain(keyword string, operand func() operandKind) operandKind {
-	kind := operand()
-	if c.failed() {
-		return kind
-	}
-
-	for c.curIsKeyword(keyword) {
-		if !c.requireBool(kind) {
-			return kind
-		}
-
-		c.next()
-
-		kind = operand()
-		if c.failed() || !c.requireBool(kind) {
-			return kind
-		}
-
-		kind = operandBool
-	}
-
-	return kind
-}
-
-func (c *syntaxChecker) not() operandKind {
-	if !c.curIsKeyword("NOT") {
-		return c.comparison()
-	}
-
-	c.next()
-
-	kind := c.not()
-	if c.failed() || !c.requireBool(kind) {
-		return kind
-	}
-
-	return operandBool
-}
-
 var comparisonOperators = map[string]bool{"=": true, "<>": true, "<": true, "<=": true, ">": true, ">=": true}
-
-// comparison is an operand, or a group of conditions, that may be followed by a comparison
-// operator, BETWEEN or IN. A bare operand is returned as one: whether it is a condition depends on
-// what follows it, which the caller knows.
-func (c *syntaxChecker) comparison() operandKind {
-	left := c.operandOrGroup()
-	if c.failed() {
-		return left
-	}
-
-	t := c.cur()
-
-	if c.redundantOperand {
-		c.redundantOperand = false
-
-		if t.kind == synSymbol && comparisonOperators[t.text] || c.curIsKeyword("BETWEEN") || c.curIsKeyword("IN") {
-			c.redundant()
-
-			return left
-		}
-	}
-
-	switch {
-	case t.kind == synSymbol && comparisonOperators[t.text]:
-		return c.comparisonRest(left, func() {
-			c.next()
-			c.operand()
-		})
-	case c.curIsKeyword("BETWEEN"):
-		return c.comparisonRest(left, func() {
-			c.next()
-
-			c.operand()
-
-			if c.failed() {
-				return
-			}
-
-			if !c.curIsKeyword("AND") {
-				c.fail()
-
-				return
-			}
-
-			c.next()
-			c.operand()
-		})
-	case c.curIsKeyword("IN"):
-		return c.comparisonRest(left, func() {
-			c.next()
-
-			if c.expectSymbol("(") {
-				c.operandList()
-			}
-		})
-	}
-
-	return left
-}
-
-// comparisonRest checks that left can be compared, a group of conditions cannot, and reads the
-// rest of the comparison.
-func (c *syntaxChecker) comparisonRest(left operandKind, rest func()) operandKind {
-	if left == operandBool {
-		c.fail()
-
-		return left
-	}
-
-	rest()
-
-	return operandBool
-}
-
-// operandList reads operands separated by commas up to the closing parenthesis.
-func (c *syntaxChecker) operandList() {
-	for {
-		c.operand()
-
-		if c.failed() {
-			return
-		}
-
-		if !c.curIsSymbol(",") {
-			c.expectSymbol(")")
-
-			return
-		}
-
-		c.next()
-	}
-}
-
-// operandOrGroup is operand, or a parenthesized condition: the opening parenthesis of a condition
-// is the one that is not followed by an operand and its closing parenthesis.
-func (c *syntaxChecker) operandOrGroup() operandKind {
-	if !c.curIsSymbol("(") {
-		return c.operand()
-	}
-
-	open := c.pos
-
-	c.next()
-
-	kind := c.or()
-	if c.failed() {
-		return kind
-	}
-
-	if c.closeGroup(open) && !c.failed() {
-		if kind != operandValue {
-			c.redundant()
-		} else {
-			c.redundantOperand = true
-		}
-	}
-
-	return kind
-}
-
-// operand reads a path, a value placeholder, a function call or a parenthesized operand.
-func (c *syntaxChecker) operand() operandKind {
-	t := c.cur()
-
-	switch {
-	case t.kind == synValue:
-		c.next()
-
-		return operandValue
-	case c.curIsSymbol("("):
-		open := c.pos
-
-		c.next()
-		c.operand()
-
-		if !c.failed() {
-			c.closeOperandGroup(open)
-		}
-
-		return operandValue
-	case t.kind == synWord && c.toks[c.pos+1].kind == synSymbol && c.toks[c.pos+1].text == "(":
-		c.next()
-		c.next()
-
-		if c.curIsSymbol(")") {
-			c.fail()
-
-			return operandCall
-		}
-
-		outer := c.redundantInCall
-		c.redundantInCall = false
-		c.callDepth++
-
-		c.operandList()
-
-		c.callDepth--
-
-		if c.redundantInCall && !c.failed() {
-			c.detail = RedundantParentheses
-		}
-
-		c.redundantInCall = outer
-
-		return operandCall
-	}
-
-	c.path()
-
-	return operandValue
-}
 
 // path reads a document path: a name followed by .name and [number] steps.
 func (c *syntaxChecker) path() {
@@ -628,7 +415,7 @@ func (c *syntaxChecker) actions(clause string) {
 				return
 			}
 
-			c.setValue()
+			c.run(fnSetValue)
 		case "ADD", "DELETE":
 			if c.cur().kind != synValue {
 				c.fail()
@@ -649,59 +436,4 @@ func (c *syntaxChecker) actions(clause string) {
 
 		c.next()
 	}
-}
-
-// setValue reads an operand, or the sum or difference of two, the right side of a SET action. A
-// parenthesized sum is the whole value, as in Local: no operator follows it, and a sum is not an
-// operand after an operator.
-func (c *syntaxChecker) setValue() {
-	isSum := c.setOperand(true)
-
-	if c.failed() || !c.curIsSymbol("+") && !c.curIsSymbol("-") {
-		return
-	}
-
-	if isSum {
-		c.fail()
-
-		return
-	}
-
-	c.next()
-	c.setOperand(false)
-}
-
-// setOperand is operand, where a parenthesized operand may hold a sum when allowSum is set. It
-// reports whether it read such a sum.
-func (c *syntaxChecker) setOperand(allowSum bool) bool {
-	if !c.curIsSymbol("(") {
-		c.operand()
-
-		return false
-	}
-
-	open := c.pos
-
-	c.next()
-
-	isSum := c.setOperand(allowSum)
-
-	if !c.failed() && (c.curIsSymbol("+") || c.curIsSymbol("-")) {
-		if !allowSum || isSum {
-			c.fail()
-
-			return false
-		}
-
-		isSum = true
-
-		c.next()
-		c.setOperand(false)
-	}
-
-	if !c.failed() {
-		c.closeOperandGroup(open)
-	}
-
-	return isSum
 }

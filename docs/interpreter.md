@@ -9,6 +9,8 @@ Placeholders work like DynamoDB:
 
 The grammar below is what the lexer/parser accept; **KeyConditionExpression** uses the same conditional grammar but DynamoDB only allows a restricted subset on keys (partition/sort). Minidyn relies on table/query logic for those constraints.
 
+**Nesting depth.** An expression of 4 KB can nest about 2000 levels (parentheses, `NOT`, a chain of `AND`, a path), and DynamoDB accepts that, so no phase caps the depth. None of them grows the call stack with it either: the syntax check (`CheckSyntax`), the parser, the evaluator (`Eval`, `EvalUpdate`), the text of a tree (`String`) and the walks over a tree (static and operand checks, operator counts, paths) read the expression with a loop and a stack of their own instead of one call per level. This is what lets the 4 KB expressions run under TinyGo's WebAssembly target, whose JavaScript host has a small call stack (#406). A new walk over an expression must do the same: use `walkPreOrder` / `walkPostOrder` (`walk.go`) or a stack like the ones in `eval_tree.go` and `syntax_run.go`.
+
 ---
 
 ## Conditional expressions (Condition, Filter, Key)

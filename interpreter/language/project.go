@@ -40,16 +40,50 @@ func resolvePathName(name string, env *Environment) string {
 // ExtractPath walks a path expression AST and returns document path segments (root-first),
 // resolving expression attribute name placeholders using env.Aliases.
 func ExtractPath(n Expression, env *Environment) ([]PathElement, error) {
-	switch node := n.(type) {
-	case *Identifier:
-		key := resolvePathName(node.Value, env)
+	// The steps are read from the last to the root, which a loop does without a call per step (a
+	// path of 2000 steps is valid, see #406). The error is the one that is nearest the root, as
+	// the steps are checked root first.
+	steps := 1
+	base := n
 
-		return []PathElement{{Kind: PathKindMapKey, Key: key}}, nil
-	case *IndexExpression:
-		return extractPathFromIndex(node, env)
-	default:
-		return nil, fmt.Errorf("projection path: unsupported expression %T", n)
+	for {
+		idx, ok := base.(*IndexExpression)
+		if !ok {
+			break
+		}
+
+		steps++
+		base = idx.Left
 	}
+
+	root, ok := base.(*Identifier)
+	if !ok {
+		return nil, fmt.Errorf("projection path: unsupported expression %T", base)
+	}
+
+	path := make([]PathElement, steps)
+	path[0] = PathElement{Kind: PathKindMapKey, Key: resolvePathName(root.Value, env)}
+
+	var firstErr error
+
+	for i, node := steps-1, n; i > 0; i-- {
+		idx, _ := node.(*IndexExpression)
+
+		var err error
+
+		path[i], err = extractPathStep(idx, env)
+		if err != nil {
+			firstErr = err
+		}
+
+		node = idx.Left
+	}
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	return path, nil
 }
 
 // RootAttributes returns the top-level attribute each document path in the expressions starts
@@ -87,70 +121,85 @@ func collectUniqueRoots(aliases map[string]string, nestedOnly bool, exprs []Expr
 // collectRoots calls visit with every attribute e reads. nested is true when the attribute is
 // read through a map lookup or a list index.
 func collectRoots(e Expression, aliases map[string]string, nested bool, visit func(name string, nested bool)) {
-	switch node := e.(type) {
-	case *Identifier:
-		if !strings.HasPrefix(node.Value, ":") {
-			visit(resolvePathName(node.Value, &Environment{Aliases: aliases}), nested)
-		}
-	case *IndexExpression:
-		// Only the root of a path is an attribute of the item: the index is a segment.
-		collectRoots(node.Left, aliases, true, visit)
-	case *CallExpression:
-		for _, arg := range node.Arguments {
-			collectRoots(arg, aliases, false, visit)
-		}
-	case *PrefixExpression:
-		collectRoots(node.Right, aliases, false, visit)
-	case *InfixExpression:
-		collectRoots(node.Left, aliases, false, visit)
-		collectRoots(node.Right, aliases, false, visit)
-	case *BetweenExpression:
-		collectRoots(node.Left, aliases, false, visit)
-		collectRoots(node.Range[0], aliases, false, visit)
-		collectRoots(node.Range[1], aliases, false, visit)
-	case *InExpression:
-		collectRoots(node.Left, aliases, false, visit)
+	// The walk does not recurse (see walkEntry): the depth of the expression does not grow the call
+	// stack. Only the root of a path is an attribute of the item: the index of a step is a segment.
+	var buf [walkStackSize]rootEntry
 
-		for _, r := range node.Range {
-			collectRoots(r, aliases, false, visit)
+	stack := append(buf[:0], rootEntry{walkEntry: walkEntry{e: e}, nested: nested})
+
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+
+		if id, ok := top.e.(*Identifier); ok && !strings.HasPrefix(id.Value, ":") {
+			visit(resolvePathName(id.Value, &Environment{Aliases: aliases}), top.nested)
 		}
+
+		if child, ok := rootOperand(top.e, top.done); ok {
+			_, isPath := top.e.(*IndexExpression)
+			top.done++
+
+			stack = append(stack, rootEntry{walkEntry: walkEntry{e: child}, nested: isPath})
+
+			continue
+		}
+
+		stack = stack[:len(stack)-1]
 	}
 }
 
-func extractPathFromIndex(node *IndexExpression, env *Environment) ([]PathElement, error) {
-	prefix, err := ExtractPath(node.Left, env)
-	if err != nil {
-		return nil, err
+// rootEntry is a node of collectRoots, and whether it is the root of a path, which is nested when
+// it has steps.
+type rootEntry struct {
+	walkEntry
+	nested bool
+}
+
+// rootOperand is the i-th operand of e that can read an attribute: those of an operator or a call,
+// and the path that a step is of, and not the step.
+func rootOperand(e Expression, i int) (Expression, bool) {
+	switch e.(type) {
+	case *IndexExpression:
+		if i > 0 {
+			return nil, false
+		}
+	case *PrefixExpression, *InfixExpression, *BetweenExpression, *InExpression, *CallExpression:
+	default:
+		return nil, false
 	}
 
+	return operand(e, i)
+}
+
+// extractPathStep is the segment of a step of a path.
+func extractPathStep(node *IndexExpression, env *Environment) (PathElement, error) {
 	switch node.Type {
 	case ObjectTypeMap:
-		return appendMapKeySegment(prefix, node.Index, env)
+		return mapKeySegment(node.Index, env)
 	case ObjectTypeList:
-		return appendListIndexSegment(prefix, node.Index)
+		return listIndexSegment(node.Index)
 	default:
-		return nil, fmt.Errorf("projection path: unsupported index type")
+		return PathElement{}, fmt.Errorf("projection path: unsupported index type")
 	}
 }
 
-func appendMapKeySegment(prefix []PathElement, indexExpr Expression, env *Environment) ([]PathElement, error) {
+func mapKeySegment(indexExpr Expression, env *Environment) (PathElement, error) {
 	keyIdent, ok := indexExpr.(*Identifier)
 	if !ok {
-		return nil, fmt.Errorf("projection path: map segment must be an identifier")
+		return PathElement{}, fmt.Errorf("projection path: map segment must be an identifier")
 	}
 
 	key := resolvePathName(keyIdent.Value, env)
 
-	return append(prefix, PathElement{Kind: PathKindMapKey, Key: key}), nil
+	return PathElement{Kind: PathKindMapKey, Key: key}, nil
 }
 
-func appendListIndexSegment(prefix []PathElement, indexExpr Expression) ([]PathElement, error) {
+func listIndexSegment(indexExpr Expression) (PathElement, error) {
 	idx, err := extractPathListIndex(indexExpr)
 	if err != nil {
-		return nil, err
+		return PathElement{}, err
 	}
 
-	return append(prefix, PathElement{Kind: PathKindListIndex, Index: idx}), nil
+	return PathElement{Kind: PathKindListIndex, Index: idx}, nil
 }
 
 func extractPathListIndex(idxExpr Expression) (int64, error) {
@@ -244,43 +293,61 @@ func CompactPaddedLists(lists []*types.Item) {
 // setProjectedPathNested writes the rest of a path, which always has at least one segment: the
 // map and list setters stop at their last one.
 func setProjectedPathNested(cur *types.Item, path []PathElement, val types.Item) []*types.Item {
-	if path[0].Kind == PathKindListIndex {
-		return setNestedListSegment(cur, path, val)
-	}
+	// A loop goes down the path, not a call per segment: a path of 2000 segments is valid (#406).
+	var padded []*types.Item
 
-	return setNestedMapSegment(cur, path, val)
+	for {
+		last := len(path) == 1
+
+		var next *types.Item
+
+		if path[0].Kind == PathKindListIndex {
+			var hole bool
+
+			next, hole = setNestedListSegment(cur, int(path[0].Index), last, val)
+			if hole {
+				padded = append(padded, cur)
+			}
+		} else {
+			next = setNestedMapSegment(cur, path[0].Key, last, val)
+		}
+
+		if last {
+			return padded
+		}
+
+		cur, path = next, path[1:]
+	}
 }
 
-func setNestedMapSegment(cur *types.Item, path []PathElement, val types.Item) []*types.Item {
-	if len(path) == 1 {
-		ensureItemMap(cur)
+// setNestedMapSegment sets the key of the map cur, to val when it is the last segment of the path,
+// and returns the value of the key that the rest of the path goes into, which it creates.
+func setNestedMapSegment(cur *types.Item, key string, last bool, val types.Item) *types.Item {
+	ensureItemMap(cur)
+
+	if last {
 		copyVal := val
-		cur.M[path[0].Key] = &copyVal
+		cur.M[key] = &copyVal
 
 		return nil
 	}
 
-	ensureItemMap(cur)
-
-	child := cur.M[path[0].Key]
+	child := cur.M[key]
 	if child == nil {
 		child = &types.Item{}
-		cur.M[path[0].Key] = child
+		cur.M[key] = child
 	}
 
-	return setProjectedPathNested(child, path[1:], val)
+	return child
 }
 
-func setNestedListSegment(cur *types.Item, path []PathElement, val types.Item) []*types.Item {
+// setNestedListSegment sets the index of the list cur, to val when it is the last segment of the
+// path, and returns the element that the rest of the path goes into, which it creates. It reports
+// whether the index is past the end of the list, which it pads with nil holes.
+func setNestedListSegment(cur *types.Item, idx int, last bool, val types.Item) (*types.Item, bool) {
 	ensureItemList(cur)
 
-	idx := int(path[0].Index)
-
-	var padded []*types.Item
-
-	if idx > len(cur.L) {
-		padded = append(padded, cur)
-	}
+	padded := idx > len(cur.L)
 
 	for len(cur.L) <= idx {
 		cur.L = append(cur.L, nil)
@@ -290,14 +357,14 @@ func setNestedListSegment(cur *types.Item, path []PathElement, val types.Item) [
 		cur.L[idx] = &types.Item{}
 	}
 
-	if len(path) == 1 {
+	if last {
 		copyVal := val
 		cur.L[idx] = &copyVal
 
-		return padded
+		return nil, padded
 	}
 
-	return append(padded, setProjectedPathNested(cur.L[idx], path[1:], val)...)
+	return cur.L[idx], padded
 }
 
 func ensureItemMap(cur *types.Item) {

@@ -51,12 +51,16 @@ func findInExpression(e Expression) *OperandCountError {
 	var found *OperandCountError
 
 	// A call is judged before its operands, and the walk does not recurse (see walkPreOrder).
-	walkPreOrder(e, func(n Expression) bool {
+	walkPreOrder(e, func(n Expression) walkStep {
 		if call, ok := n.(*CallExpression); ok {
 			found = callCountError(call)
 		}
 
-		return found == nil
+		if found != nil {
+			return walkStop
+		}
+
+		return walkInto
 	})
 
 	return found

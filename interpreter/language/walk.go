@@ -3,13 +3,12 @@ package language
 // The tree walks of this package do not recurse: an expression can be 2000 levels deep inside the
 // 4 KB limit (a path, a chain of AND or NOT), and under TinyGo's wasm target a call per level
 // overflows the stack of the JavaScript host (#406). They keep their own stack, one entry per
-// level, in a fixed array big enough for any expression within MaxOperators of depth, which
-// allocates nothing; a deeper one (a path of a few hundred steps is valid) moves the stack to the
-// heap.
+// level, in a fixed array that allocates nothing for the usual expression; a deeper one (a chain
+// of a few dozen operators, or a path of as many steps) moves the stack to the heap. The array
+// is cleared on every walk, and a walk runs once for each item a scan reads, so it is small.
 
-// walkStackSize is the entries of the stack that live on the call stack: a chain of MaxOperators
-// operators, and some room for paths and parentheses.
-const walkStackSize = MaxOperators + 20
+// walkStackSize is the entries of the stack that live on the call stack.
+const walkStackSize = 32
 
 // walkEntry is a node whose operands are being read, and how many of them have been.
 type walkEntry struct {
@@ -81,9 +80,22 @@ func listOperand(e Expression, i int) (Expression, bool) {
 	return nil, false
 }
 
+// walkStep is what visit tells walkPreOrder to do after a node.
+type walkStep uint8
+
+const (
+	// walkInto goes on with the operands of the node.
+	walkInto walkStep = iota
+	// walkSkip goes on without the operands of the node.
+	walkSkip
+	// walkStop ends the walk.
+	walkStop
+)
+
 // walkPreOrder calls visit on every node under root, a node before its operands and the operands
-// in the order of the text, and stops when visit returns false.
-func walkPreOrder(root Expression, visit func(Expression) bool) {
+// in the order of the text, and stops when visit says so. A node it says to skip has no operands
+// visited.
+func walkPreOrder(root Expression, visit func(Expression) walkStep) {
 	var buf [walkStackSize]walkEntry
 
 	stack := append(buf[:0], walkEntry{e: root})
@@ -91,8 +103,15 @@ func walkPreOrder(root Expression, visit func(Expression) bool) {
 	for len(stack) > 0 {
 		top := &stack[len(stack)-1]
 
-		if top.done == 0 && !visit(top.e) {
-			return
+		if top.done == 0 {
+			switch visit(top.e) {
+			case walkStop:
+				return
+			case walkSkip:
+				stack = stack[:len(stack)-1]
+
+				continue
+			}
 		}
 
 		if child, ok := operand(top.e, top.done); ok {

@@ -19,17 +19,17 @@ func Eval(n Node, env *Environment) Object {
 	case *ConditionalExpression:
 		return evalConditional(node, env)
 	case *PrefixExpression:
-		return evalPrefixExpression(node, env)
+		return evalTree(node, env, false)
 	case *InfixExpression:
-		return evalInfixParts(node, env)
+		return evalTree(node, env, false)
+	case *BetweenExpression:
+		return evalTree(node, env, false)
+	case *InExpression:
+		return evalTree(node, env, false)
+	case *CallExpression:
+		return evalTree(node, env, false)
 	case *IndexExpression:
 		return evalIndex(node, env)
-	case *BetweenExpression:
-		return evalBetween(node, env)
-	case *InExpression:
-		return evalIn(node, env)
-	case *CallExpression:
-		return evalFunctionCall(node, env)
 	case *Identifier:
 		return evalIdentifier(node, env, true)
 	}
@@ -49,11 +49,11 @@ func EvalUpdate(n Node, env *Environment) Object {
 
 		return evalUpdateExpression(ue, env)
 	case *InfixExpression:
-		return evalInfixUpdate(node, env)
+		return evalTree(node, env, true)
 	case *IndexExpression:
 		return evalIndex(node, env)
 	case *CallExpression:
-		return evalUpdateFunctionCall(node, env)
+		return evalTree(node, env, true)
 	case *Identifier:
 		return evalIdentifier(node, env, true)
 	}
@@ -207,12 +207,7 @@ func evalConditional(n *ConditionalExpression, env *Environment) Object {
 	return obj
 }
 
-func evalPrefixExpression(node *PrefixExpression, env *Environment) Object {
-	right := Eval(node.Right, env)
-	if isError(right) {
-		return right
-	}
-
+func evalPrefixExpression(node *PrefixExpression, right Object) Object {
 	if node.Operator == NOT {
 		return evalBangOperatorExpression(right)
 	}
@@ -231,22 +226,8 @@ func evalBangOperatorExpression(right Object) Object {
 	}
 }
 
-func evalInfixParts(node *InfixExpression, env *Environment) Object {
-	syntaxObj := checkSyntaxInfixParts(node)
-	if isError(syntaxObj) {
-		return syntaxObj
-	}
-
-	left := Eval(node.Left, env)
-	if isError(left) {
-		return left
-	}
-
-	right := Eval(node.Right, env)
-	if isError(right) {
-		return right
-	}
-
+// evalInfixOperands is the result of an operator, given its operands.
+func evalInfixOperands(node *InfixExpression, left, right Object) Object {
 	if errObj := staticInfixError(node, left, right); errObj != nil {
 		return errObj
 	}
@@ -829,22 +810,8 @@ func evalMapIndexValue(node *Identifier, env *Environment) (string, Object) {
 	return name, nil
 }
 
-func evalBetween(node *BetweenExpression, env *Environment) Object {
-	val := evalOperand(node.Left, env)
-	if isError(val) {
-		return val
-	}
-
-	min := evalOperand(node.Range[0], env)
-	if isError(min) {
-		return min
-	}
-
-	max := evalOperand(node.Range[1], env)
-	if isError(max) {
-		return max
-	}
-
+// evalBetweenOperands is the result of a BETWEEN, given its operands.
+func evalBetweenOperands(node *BetweenExpression, val, min, max Object) Object {
 	// The bounds that are values have a known type: DynamoDB rejects a wrong one even when
 	// the path is missing.
 	if errObj := staticBetweenError(node, min, max); errObj != nil {
@@ -881,20 +848,11 @@ func staticBetweenError(node *BetweenExpression, min, max Object) Object {
 	return nil
 }
 
-func evalIn(node *InExpression, env *Environment) Object {
-	val := evalOperand(node.Left, env)
-	if isError(val) {
-		return val
-	}
-
+// evalInOperands is the result of an IN, given its operands: the value and the list.
+func evalInOperands(node *InExpression, val Object, list []Object) Object {
 	rangeObjects := &List{Value: make([]Object, 0, len(node.Range))}
 
-	for _, exp := range node.Range {
-		obj := evalOperand(exp, env)
-		if isError(obj) {
-			return obj
-		}
-
+	for _, obj := range list {
 		if val.Type() != obj.Type() {
 			continue
 		}
@@ -933,40 +891,28 @@ func compareRange(value, min, max Object) Object {
 	return newError("unsupported type: between do not support comparing %s", value.Type())
 }
 
-// evalOperand evaluates a path or value operand of BETWEEN and IN.
-func evalOperand(exp Expression, env *Environment) Object {
-	return Eval(exp, env)
-}
-
-func evalFunctionCall(node *CallExpression, env *Environment) Object {
-	fn := evalFunctionCallIdentifer(node, env)
+// conditionFunction is the function a call in a condition calls, or the error of a call that
+// DynamoDB rejects before it reads an operand.
+func conditionFunction(node *CallExpression) (*Function, Object) {
+	fn := evalFunctionCallIdentifer(node)
 	if isError(fn) {
-		return fn
+		return nil, fn
 	}
 
 	funcObj, ok := fn.(*Function)
 	if !ok {
-		return newInvalidFunctionCallError(node)
+		return nil, newInvalidFunctionCallError(node)
 	}
 
 	if funcObj.ForUpdate {
-		return newBareError("The function is not allowed in a condition expression; function: %s", funcObj.Name)
+		return nil, newBareError("The function is not allowed in a condition expression; function: %s", funcObj.Name)
 	}
 
 	if err := operandCountError(funcObj, len(node.Arguments)); err != nil {
-		return newError("%s", err.Error())
+		return nil, newError("%s", err.Error())
 	}
 
-	args := evalExpressions(node.Arguments, env)
-	if len(args) == 1 && isError(args[0]) {
-		return args[0]
-	}
-
-	if errObj := staticFunctionError(funcObj, node.Arguments, args); errObj != nil {
-		return errObj
-	}
-
-	return funcObj.Value(args...)
+	return funcObj, nil
 }
 
 // staticFunctionError returns the error for an operand whose type DynamoDB rejects before
@@ -997,40 +943,32 @@ func staticFunctionError(fn *Function, exprs []Expression, args []Object) Object
 	return nil
 }
 
-func evalUpdateFunctionCall(node *CallExpression, env *Environment) Object {
-	fn := evalFunctionCallIdentifer(node, env)
+// updateFunction is the function a call in an update calls, or the error of a call that DynamoDB
+// rejects before it reads an operand.
+func updateFunction(node *CallExpression, env *Environment) (*Function, Object) {
+	fn := evalFunctionCallIdentifer(node)
 	if isError(fn) {
-		return fn
+		return nil, fn
 	}
 
 	funcObj, ok := fn.(*Function)
 	if !ok {
-		return newInvalidFunctionCallError(node)
+		return nil, newInvalidFunctionCallError(node)
 	}
 
 	if !funcObj.ForUpdate {
-		return newBareError("The function is not allowed in an update expression; function: %s", funcObj.Name)
+		return nil, newBareError("The function is not allowed in an update expression; function: %s", funcObj.Name)
 	}
 
 	if err := operandCountError(funcObj, len(node.Arguments)); err != nil {
-		return newError("%s", err.Error())
+		return nil, newError("%s", err.Error())
 	}
 
 	if errObj := staticUpdateFunctionError(funcObj, node.Arguments, env); errObj != nil {
-		return errObj
+		return nil, errObj
 	}
 
-	args := evalUpdateExpressions(node.Arguments, env)
-	if len(args) == 1 && isError(args[0]) {
-		return args[0]
-	}
-
-	function, ok := fn.(*Function)
-	if !ok {
-		return newInvalidFunctionCallError(node)
-	}
-
-	return function.Value(args...)
+	return funcObj, nil
 }
 
 // staticUpdateFunctionError returns the errors DynamoDB reports for an update function call
@@ -1122,7 +1060,7 @@ func operandText(expr Expression, env *Environment) string {
 	return b.String()
 }
 
-func evalFunctionCallIdentifer(node *CallExpression, env *Environment) Object {
+func evalFunctionCallIdentifer(node *CallExpression) Object {
 	functionIdentifier, ok := node.Function.(*Identifier)
 	if !ok {
 		return newError("bad function syntax")
@@ -1513,25 +1451,38 @@ func evalAction(node *ActionExpression, env *Environment) Object {
 	return newError("unknown update action type: %s", node.Token.Literal)
 }
 
-func evalInfixUpdate(node *InfixExpression, env *Environment) Object {
-	switch node.Operator {
-	case "+":
-		augend, addend, errObj := evalArithmeticTerms(node, env)
-		if isError(errObj) {
-			return errObj
-		}
-
-		return resultOrError(sumNumbers(augend, addend))
-	case "-":
-		minuend, subtrahend, errObj := evalArithmeticTerms(node, env)
-		if isError(errObj) {
-			return errObj
-		}
-
-		return resultOrError(subtractNumbers(minuend, subtrahend))
+// arithmeticOperandsError is the error of a sum or difference that DynamoDB rejects before it
+// reads an operand, or nil.
+func arithmeticOperandsError(node *InfixExpression, env *Environment) Object {
+	if node.Operator != "+" && node.Operator != "-" {
+		return newError("unknown operator: %s", node.Operator)
 	}
 
-	return newError("unknown operator: %s", node.Operator)
+	// The values are checked first: DynamoDB knows their type before reading the item.
+	for _, operand := range []Expression{node.Left, node.Right} {
+		if !isValueOperand(operand) {
+			continue
+		}
+
+		if val := EvalUpdate(operand, env); !isError(val) && !isUndefined(val) && !isNumber(val) {
+			return newIncorrectOperandTypeError(node.Operator, val)
+		}
+	}
+
+	return nil
+}
+
+// evalArithmeticOperands is the result of a sum or a difference, given its operands.
+func evalArithmeticOperands(node *InfixExpression, left, right Object) Object {
+	// The operands are numbers: arithmeticTermError let nothing else through.
+	leftNumber, _ := left.(*Number)
+	rightNumber, _ := right.(*Number)
+
+	if node.Operator == "+" {
+		return resultOrError(sumNumbers(leftNumber, rightNumber))
+	}
+
+	return resultOrError(subtractNumbers(leftNumber, rightNumber))
 }
 
 // resultOrError turns the result of an arithmetic helper into the Object evaluation returns.
@@ -1567,48 +1518,23 @@ func evalAssignIndex(n Expression, i []int, val Object, env *Environment) Object
 	return UNDEFINED
 }
 
-func evalArithmeticTerms(node *InfixExpression, env *Environment) (*Number, *Number, Object) {
-	// The values are checked first: DynamoDB knows their type before reading the item.
-	for _, operand := range []Expression{node.Left, node.Right} {
-		if !isValueOperand(operand) {
-			continue
-		}
-
-		if val := EvalUpdate(operand, env); !isError(val) && !isUndefined(val) && !isNumber(val) {
-			return nil, nil, newIncorrectOperandTypeError(node.Operator, val)
-		}
-	}
-
-	leftNumber, errObj := evalArithmeticTerm(node.Operator, node.Left, env)
-	if isError(errObj) {
-		return nil, nil, errObj
-	}
-
-	rightNumber, errObj := evalArithmeticTerm(node.Operator, node.Right, env)
-	if isError(errObj) {
-		return nil, nil, errObj
-	}
-
-	return leftNumber, rightNumber, UNDEFINED
-}
-
-// evalArithmeticTerm evaluates one operand of + or -: it must exist and be a number.
-func evalArithmeticTerm(operator string, expr Expression, env *Environment) (*Number, Object) {
-	term := EvalUpdate(expr, env)
+// arithmeticTermError is the error of an operand of + or - that is not a number that exists, given
+// the term that evaluating expr gave, which is an error too when evaluating failed; it is nil when
+// term is a number.
+func arithmeticTermError(operator string, expr Expression, term Object, env *Environment) Object {
 	if isError(term) {
-		return nil, term
+		return term
 	}
 
 	if isUndefined(term) {
-		return nil, newMissingOperandError("operator", operator, "operand", operandText(expr, env))
+		return newMissingOperandError("operator", operator, "operand", operandText(expr, env))
 	}
 
-	number, ok := term.(*Number)
-	if !ok {
-		return nil, newOperandTypeError(term, "operator", operator, "operand", operandText(expr, env))
+	if _, ok := term.(*Number); !ok {
+		return newOperandTypeError(term, "operator", operator, "operand", operandText(expr, env))
 	}
 
-	return number, nil
+	return nil
 }
 
 // newIncorrectOperandTypeError is DynamoDB's error for a value of the wrong type used as
@@ -1618,34 +1544,4 @@ func newIncorrectOperandTypeError(operator string, operand Object) *Error {
 		"Invalid UpdateExpression: Incorrect operand type for operator or function; "+
 			"operator or function: %s, operand type: %s", operator, operand.Type(),
 	)
-}
-
-func evalExpressions(exps []Expression, env *Environment) []Object {
-	var result []Object
-
-	for _, e := range exps {
-		evaluated := Eval(e, env)
-		if isError(evaluated) {
-			return []Object{evaluated}
-		}
-
-		result = append(result, evaluated)
-	}
-
-	return result
-}
-
-func evalUpdateExpressions(exps []Expression, env *Environment) []Object {
-	var result []Object
-
-	for _, e := range exps {
-		evaluated := EvalUpdate(e, env)
-		if isError(evaluated) {
-			return []Object{evaluated}
-		}
-
-		result = append(result, evaluated)
-	}
-
-	return result
 }

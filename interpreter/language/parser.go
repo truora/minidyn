@@ -37,16 +37,36 @@ type Parser struct {
 	updateClauseHeaders map[TokenType]bool
 
 	prefixParseFns map[TokenType]prefixParseFn
-	infixParseFns  map[TokenType]infixParseFn
+
+	// infixKinds says how each token that continues an operand is read. The operators are read by
+	// parseExpression itself, without a call per level of nesting (#406), so a kind is a case of
+	// its loop and not a function.
+	infixKinds map[TokenType]infixKind
 
 	// nesting are the tokens that start an operand made of another one: NOT and an opening
-	// parenthesis. They have no prefix function; parseNested reads them without recursion.
+	// parenthesis. They have no prefix function; parseExpression reads them with the others.
 	nesting map[TokenType]bool
 }
 
-type (
-	prefixParseFn func() Expression
-	infixParseFn  func(Expression) Expression
+type prefixParseFn func() Expression
+
+// infixKind is how a token that continues an operand is read. The zero value is a token that
+// does not continue one.
+type infixKind uint8
+
+const (
+	// infixNone is a token with no infix reading.
+	infixNone infixKind = iota
+	// infixOperator is a binary operator, whose right side is an operand.
+	infixOperator
+	// infixCall is the opening parenthesis of a function call.
+	infixCall
+	// infixIndex is a list index or a map key of a path.
+	infixIndex
+	// infixBetween is BETWEEN.
+	infixBetween
+	// infixIn is IN.
+	infixIn
 )
 
 const (
@@ -93,20 +113,20 @@ func NewParser(l *Lexer) *Parser {
 	p.registerPrefix(IDENT, p.parseIdentifier)
 	p.nesting = map[TokenType]bool{NOT: true, LPAREN: true}
 
-	p.infixParseFns = make(map[TokenType]infixParseFn)
-	p.registerInfix(EQ, p.parseInfixExpression)
-	p.registerInfix(NotEQ, p.parseInfixExpression)
-	p.registerInfix(LBRACKET, p.parseIndexExpression)
-	p.registerInfix(DOT, p.parseIndexExpression)
-	p.registerInfix(BETWEEN, p.parseBetweenExpression)
-	p.registerInfix(LT, p.parseInfixExpression)
-	p.registerInfix(GT, p.parseInfixExpression)
-	p.registerInfix(LTE, p.parseInfixExpression)
-	p.registerInfix(GTE, p.parseInfixExpression)
-	p.registerInfix(AND, p.parseInfixExpression)
-	p.registerInfix(OR, p.parseInfixExpression)
-	p.registerInfix(LPAREN, p.parseCallExpression)
-	p.registerInfix(IN, p.parseInExpression)
+	p.infixKinds = make(map[TokenType]infixKind)
+	p.registerInfix(EQ, infixOperator)
+	p.registerInfix(NotEQ, infixOperator)
+	p.registerInfix(LBRACKET, infixIndex)
+	p.registerInfix(DOT, infixIndex)
+	p.registerInfix(BETWEEN, infixBetween)
+	p.registerInfix(LT, infixOperator)
+	p.registerInfix(GT, infixOperator)
+	p.registerInfix(LTE, infixOperator)
+	p.registerInfix(GTE, infixOperator)
+	p.registerInfix(AND, infixOperator)
+	p.registerInfix(OR, infixOperator)
+	p.registerInfix(LPAREN, infixCall)
+	p.registerInfix(IN, infixIn)
 
 	// Read two tokens, so curToken and peekToken are both set
 	p.nextToken()
@@ -130,13 +150,13 @@ func NewUpdateParser(l *Lexer) *Parser {
 	p.registerPrefix(REMOVE, p.parseUpdateActionExpression)
 	p.registerPrefix(DELETE, p.parseUpdateActionExpression)
 
-	p.infixParseFns = make(map[TokenType]infixParseFn)
-	p.registerInfix(LBRACKET, p.parseIndexExpression)
-	p.registerInfix(DOT, p.parseIndexExpression)
-	p.registerInfix(LPAREN, p.parseCallExpression)
+	p.infixKinds = make(map[TokenType]infixKind)
+	p.registerInfix(LBRACKET, infixIndex)
+	p.registerInfix(DOT, infixIndex)
+	p.registerInfix(LPAREN, infixCall)
 
-	p.registerInfix(PLUS, p.parseInfixExpression)
-	p.registerInfix(MINUS, p.parseInfixExpression)
+	p.registerInfix(PLUS, infixOperator)
+	p.registerInfix(MINUS, infixOperator)
 
 	// Read two tokens, so curToken and peekToken are both set
 	p.nextToken()
@@ -250,119 +270,298 @@ func (p *Parser) ParseConditionalExpression() *ConditionalExpression {
 	return stmt
 }
 
-// nestedLevel is an operand that is being read inside a NOT (not is its node) or a pair of
-// parentheses (not is nil), and the precedence of the expression it is an operand of.
-type nestedLevel struct {
-	not        *PrefixExpression
-	precedence int
-}
-
-// nestedLevelsOnStack is how many levels of NOT and parentheses in a row parseNested keeps on the
-// call stack; a deeper run moves them to the heap.
-const nestedLevelsOnStack = 16
-
-// parseNested is parseExpression for an operand that starts with NOT or an opening parenthesis.
-// The levels of a run of them, as in NOT (NOT (NOT (...))) or ((((...)))), are read with a loop
-// and a stack of its own, not with a call per level, so the depth of the text does not grow the
-// call stack (#406). Each level, as it closes, goes on with the operators that follow it at the
-// precedence of the expression it belongs to, as the call of that level would.
-func (p *Parser) parseNested(precedence int) Expression {
-	var buf [nestedLevelsOnStack]nestedLevel
-
-	levels := buf[:0]
-
-	for p.nesting[p.curToken.Type] {
-		if p.curToken.Type == NOT {
-			levels = append(levels, nestedLevel{
-				not:        &PrefixExpression{Token: p.curToken, Operator: string(p.curToken.Type)},
-				precedence: precedence,
-			})
-			precedence = precedenceValueNOT
-		} else {
-			levels = append(levels, nestedLevel{precedence: precedence})
-			precedence = precedenceValueLowset
-		}
-
-		p.nextToken()
-	}
-
-	exp := p.parseExpression(precedence)
-
-	for _, level := range slices.Backward(levels) {
-		if level.not != nil {
-			level.not.Right = exp
-			exp = level.not
-		} else if !p.expectPeek(RPAREN) {
-			exp = nil
-		}
-
-		exp = p.parseOperators(exp, level.precedence)
-	}
-
-	return exp
-}
-
 func (p *Parser) noPrefixParseFnError(t TokenType) {
 	msg := fmt.Sprintf("no prefix parse function for %s found", t)
 	p.errors = append(p.errors, msg)
 }
 
-func (p *Parser) parseExpression(precedence int) Expression {
-	if p.nesting[p.curToken.Type] {
-		return p.parseNested(precedence)
-	}
-
-	prefix, ok := p.prefixParseFns[p.curToken.Type]
-	if !ok {
-		p.noPrefixParseFnError(p.curToken.Type)
-
-		return nil
-	}
-
-	return p.parseOperators(prefix(), precedence)
+// parseFrame is an operand that is being read and waits for another one inside it: node is the
+// operator whose right side is read (an *InfixExpression), the NOT (a *PrefixExpression), the
+// call (a *CallExpression), the IN (an *InExpression) or the BETWEEN (a *BetweenExpression) that
+// owns it, or nil for a pair of parentheses. outer is the precedence of the loop of operators
+// the node was found in, which goes on when the frame closes, as it would when the call that
+// read the node returned.
+type parseFrame struct {
+	node  Expression
+	args  []Expression
+	outer int
+	// stage is the bound of a BETWEEN that is being read.
+	stage uint8
 }
 
-// parseOperators goes on reading, after the operand leftExp, the operators that bind tighter than
-// precedence.
-func (p *Parser) parseOperators(leftExp Expression, precedence int) Expression {
-	for !p.peekTokenIs(EOF) && precedence < p.peekPrecedence() {
-		infix := p.infixParseFns[p.peekToken.Type]
-		if infix == nil {
-			return leftExp
+// parsePhase is what parseExpression does next.
+type parsePhase uint8
+
+const (
+	// phaseOpen reads the start of an operand.
+	phaseOpen parsePhase = iota
+	// phaseOperators reads the operators that follow the operand in exp.
+	phaseOperators
+	// phaseClose gives exp, an operand that is complete, to the frame that waits for it.
+	phaseClose
+)
+
+// parseRun is the state of a parseExpression, besides the frames that wait: the operand just read
+// (exp), the precedence it is read at and what to do next. The frames go in and out of the
+// methods that change them as values, not in the state: a slice kept in a pointer is moved to the
+// heap with its array, and these live on the call stack.
+type parseRun struct {
+	exp   Expression
+	prec  int
+	phase parsePhase
+}
+
+// parseFramesOnStack is how many levels of nesting parseExpression keeps on the call stack; a
+// deeper expression moves its frames to the heap.
+const parseFramesOnStack = 16
+
+// parseExpression reads an expression whose operators bind tighter than precedence. An operand
+// made of another one (the right side of an operator, NOT, parentheses, the arguments of a
+// call, the bounds of BETWEEN) is read with a loop and a stack of frames of its own, not with a
+// call per level, so the depth of the text does not grow the call stack (#406).
+func (p *Parser) parseExpression(precedence int) Expression {
+	var buf [parseFramesOnStack]parseFrame
+
+	run := parseRun{prec: precedence}
+	frames := buf[:0]
+
+	for {
+		switch run.phase {
+		case phaseOpen:
+			frames = p.openOperand(&run, frames)
+		case phaseOperators:
+			frames = p.readOperators(&run, frames)
+		default:
+			if len(frames) == 0 {
+				return run.exp
+			}
+
+			frames = p.closeFrame(&run, frames)
+		}
+	}
+}
+
+// openOperand reads the start of an operand at run.prec: a NOT or an opening parenthesis opens
+// a frame and waits for the operand inside, anything else is a prefix.
+func (p *Parser) openOperand(run *parseRun, frames []parseFrame) []parseFrame {
+	tokenType := p.curToken.Type
+
+	if p.nesting[tokenType] {
+		frame := parseFrame{outer: run.prec}
+		run.prec = precedenceValueLowset
+
+		if tokenType == NOT {
+			frame.node = &PrefixExpression{Token: p.curToken, Operator: string(tokenType)}
+			run.prec = precedenceValueNOT
 		}
 
 		p.nextToken()
 
-		leftExp = infix(leftExp)
+		return append(frames, frame)
 	}
 
-	return leftExp
+	prefix, ok := p.prefixParseFns[tokenType]
+	if !ok {
+		p.noPrefixParseFnError(tokenType)
+
+		run.exp, run.phase = nil, phaseClose
+
+		return frames
+	}
+
+	run.exp, run.phase = prefix(), phaseOperators
+
+	return frames
 }
 
-func (p *Parser) parseInfixExpression(left Expression) Expression {
-	expression := &InfixExpression{
-		Token:    p.curToken,
-		Operator: string(p.curToken.Type),
-		Left:     left,
+// readOperators goes on, after the operand in run.exp, with the operators that bind tighter than
+// run.prec. An operator whose right side is another operand opens a frame for it.
+func (p *Parser) readOperators(run *parseRun, frames []parseFrame) []parseFrame {
+	if p.peekTokenIs(EOF) || run.prec >= p.peekPrecedence() {
+		run.phase = phaseClose
+
+		return frames
 	}
 
-	precedence := precedenceValueLowset
-	if p, ok := precedences[p.curToken.Type]; ok {
-		precedence = p
+	kind := p.infixKinds[p.peekToken.Type]
+	if kind == infixNone {
+		run.phase = phaseClose
+
+		return frames
 	}
 
 	p.nextToken()
-	expression.Right = p.parseExpression(precedence)
 
-	return expression
+	switch kind {
+	case infixIndex:
+		run.exp = p.parseIndexExpression(run.exp)
+	case infixOperator:
+		return p.openInfix(run, frames)
+	case infixCall:
+		return p.openArguments(run, frames, &CallExpression{Token: p.curToken, Function: run.exp})
+	case infixBetween:
+		return p.openBetween(run, frames)
+	case infixIn:
+		p.nextToken()
+
+		return p.openArguments(run, frames, &InExpression{Token: p.curToken, Left: run.exp})
+	}
+
+	return frames
 }
 
-func (p *Parser) parseCallExpression(function Expression) Expression {
-	exp := &CallExpression{Token: p.curToken, Function: function}
+// openInfix starts the right side of the operator at the current token.
+func (p *Parser) openInfix(run *parseRun, frames []parseFrame) []parseFrame {
+	node := &InfixExpression{
+		Token:    p.curToken,
+		Operator: string(p.curToken.Type),
+		Left:     run.exp,
+	}
 
-	exp.Arguments = p.parseCallArguments()
+	precedence := precedenceValueLowset
+	if found, ok := precedences[p.curToken.Type]; ok {
+		precedence = found
+	}
 
-	return exp
+	p.nextToken()
+
+	frames = append(frames, parseFrame{node: node, outer: run.prec})
+	run.prec, run.phase = precedence, phaseOpen
+
+	return frames
+}
+
+// openBetween starts the first bound of the BETWEEN at the current token. A bound is an operand,
+// a path or a call too, not an expression with an operator: the AND between the bounds ends the
+// first one.
+func (p *Parser) openBetween(run *parseRun, frames []parseFrame) []parseFrame {
+	node := &BetweenExpression{
+		Token: p.curToken,
+		Left:  run.exp,
+		Range: [2]Expression{},
+	}
+
+	p.nextToken()
+
+	frames = append(frames, parseFrame{node: node, outer: run.prec})
+	run.prec, run.phase = precedenceValueOperators, phaseOpen
+
+	return frames
+}
+
+// openArguments starts the first argument of a call or an IN, node, whose opening parenthesis is
+// the current token.
+func (p *Parser) openArguments(run *parseRun, frames []parseFrame, node Expression) []parseFrame {
+	if p.peekTokenIs(RPAREN) {
+		p.nextToken()
+		p.errors = append(p.errors, "a function call needs at least one operand")
+
+		p.setArguments(node, nil)
+
+		run.exp = node
+
+		return frames
+	}
+
+	p.nextToken()
+
+	frames = append(frames, parseFrame{node: node, outer: run.prec, args: []Expression{}})
+	run.prec, run.phase = precedenceValueLowset, phaseOpen
+
+	return frames
+}
+
+// setArguments gives the arguments to the call or the values to the IN. The token of an IN is the
+// one where its arguments ended, as the parser has always built it.
+func (p *Parser) setArguments(node Expression, args []Expression) {
+	switch n := node.(type) {
+	case *CallExpression:
+		n.Arguments = args
+	case *InExpression:
+		n.Token = p.curToken
+		n.Range = args
+	}
+}
+
+// closeFrame gives the operand in run.exp, which is complete, to the innermost frame.
+func (p *Parser) closeFrame(run *parseRun, frames []parseFrame) []parseFrame {
+	frame := &frames[len(frames)-1]
+
+	switch node := frame.node.(type) {
+	case *InfixExpression:
+		node.Right = run.exp
+		run.exp = node
+	case *PrefixExpression:
+		node.Right = run.exp
+		run.exp = node
+	case *BetweenExpression:
+		if !p.closeBound(run, frame, node) {
+			return frames
+		}
+	case nil:
+		if !p.expectPeek(RPAREN) {
+			run.exp = nil
+		}
+	default:
+		if !p.closeArgument(run, frame) {
+			return frames
+		}
+	}
+
+	run.prec, run.phase = frame.outer, phaseOperators
+
+	return frames[:len(frames)-1]
+}
+
+// closeBound takes the bound of the BETWEEN in run.exp, and reports whether the BETWEEN is
+// complete: after the first bound it reads the AND and opens the second.
+func (p *Parser) closeBound(run *parseRun, frame *parseFrame, node *BetweenExpression) bool {
+	node.Range[frame.stage] = run.exp
+
+	if frame.stage == 1 {
+		run.exp = node
+
+		return true
+	}
+
+	if !p.expectPeek(AND) {
+		run.exp = nil
+
+		return true
+	}
+
+	p.nextToken()
+
+	frame.stage = 1
+	run.prec, run.phase = precedenceValueOperators, phaseOpen
+
+	return false
+}
+
+// closeArgument takes the argument of a call or an IN in run.exp, and reports whether its list
+// is complete: after an argument a comma opens the next one, and a closing parenthesis ends it.
+func (p *Parser) closeArgument(run *parseRun, frame *parseFrame) bool {
+	frame.args = append(frame.args, run.exp)
+
+	if p.peekTokenIs(COMMA) {
+		p.nextToken()
+		p.nextToken()
+
+		run.prec, run.phase = precedenceValueLowset, phaseOpen
+
+		return false
+	}
+
+	args := frame.args
+	if !p.expectPeek(RPAREN) {
+		args = nil
+	}
+
+	p.setArguments(frame.node, args)
+
+	run.exp = frame.node
+
+	return true
 }
 
 func (p *Parser) parseIndexExpression(left Expression) Expression {
@@ -390,64 +589,6 @@ func (p *Parser) parseIndexExpression(left Expression) Expression {
 	}
 
 	return expression
-}
-
-func (p *Parser) parseBetweenExpression(left Expression) Expression {
-	expression := &BetweenExpression{
-		Token: p.curToken,
-		Left:  left,
-		Range: [2]Expression{},
-	}
-
-	// A bound is an operand, a path or a call too, not an expression with an operator: the AND
-	// between the bounds ends the first one.
-	p.nextToken()
-	expression.Range[0] = p.parseExpression(precedenceValueOperators)
-
-	if !p.expectPeek(AND) {
-		return nil
-	}
-
-	p.nextToken()
-	expression.Range[1] = p.parseExpression(precedenceValueOperators)
-
-	return expression
-}
-
-func (p *Parser) parseInExpression(left Expression) Expression {
-	p.nextToken()
-
-	return &InExpression{
-		Token: p.curToken,
-		Left:  left,
-		Range: p.parseCallArguments(),
-	}
-}
-
-func (p *Parser) parseCallArguments() []Expression {
-	args := []Expression{}
-
-	if p.peekTokenIs(RPAREN) {
-		p.nextToken()
-		p.errors = append(p.errors, "a function call needs at least one operand")
-
-		return nil
-	}
-
-	p.nextToken()
-	args = append(args, p.parseExpression(precedenceValueLowset))
-
-	for p.peekTokenIs(COMMA) {
-		p.nextToken()
-		p.nextToken()
-		args = append(args, p.parseExpression(precedenceValueLowset))
-	}
-
-	if !p.expectPeek(RPAREN) {
-		return nil
-	}
-
-	return args
 }
 
 // ParseUpdateExpression it tokenizes the update expression and returns an UpdateStatement
@@ -479,13 +620,115 @@ func (p *Parser) parseUnsupportedExpression() Expression {
 	return nil
 }
 
+// clauseLevel is an update clause (SET, REMOVE, ADD or DELETE) whose actions are being read, and
+// that is followed by another clause, which the text nests in it.
+type clauseLevel struct {
+	token    Token
+	repeated bool
+	actions  []Expression
+}
+
+// clauseLevelsOnStack is how many clauses of an update parseUpdateActionExpression keeps on the
+// call stack: the four there can be without a repeated one. More move to the heap.
+const clauseLevelsOnStack = 4
+
+// parseUpdateActionExpression reads the clause at the current token, and the clauses that follow
+// it, each of which ends the one before it. They are read with a loop and a stack of their own,
+// not with a call per clause, so a text that repeats clauses (which is a syntax error that is
+// only reported once the whole text is read) does not grow the call stack (#406).
 func (p *Parser) parseUpdateActionExpression() Expression {
-	expression := &UpdateExpression{
-		Token:       p.curToken,
-		Expressions: p.parseActions(p.curToken),
+	var buf [clauseLevelsOnStack]clauseLevel
+
+	run := p.openClause(p.curToken, buf[:0])
+
+	for len(run.levels) > 0 {
+		if !run.opened {
+			// The clause that just ended is nested in the one before it, which gets its actions.
+			parent := &run.levels[len(run.levels)-1]
+			parent.actions = append(parent.actions, run.actions...)
+		}
+
+		run = p.readClauseActions(run.levels)
 	}
 
-	return expression
+	return &UpdateExpression{Token: p.curToken, Expressions: run.actions}
+}
+
+// clauseRun is where the reading of the clauses of an update is: the clauses that are open, and
+// what the last step gave: the actions of a clause that ended, or the fact that it opened one. It
+// goes in and out of the steps as a value, because a slice kept in a pointer is moved to the heap
+// with its array, and the levels live on the call stack.
+type clauseRun struct {
+	levels  []clauseLevel
+	actions []Expression
+	opened  bool
+}
+
+// readClauseActions reads what follows the actions read so far of the innermost clause: more
+// actions, which it reads, the end of the clause, which it closes, and a clause that is nested in
+// it, which it opens.
+func (p *Parser) readClauseActions(levels []clauseLevel) clauseRun {
+	level := &levels[len(levels)-1]
+	updateTokens := []TokenType{SET, ADD, REMOVE, DELETE}
+
+	for p.peekTokenIs(COMMA) || p.tokenIsOneOf(updateTokens) {
+		if p.peekTokenIs(COMMA) {
+			p.nextToken()
+			p.nextToken()
+
+			level.actions = append(level.actions, p.parseAction(level.token))
+
+			continue
+		}
+
+		p.endClause(level.repeated)
+
+		p.nextToken()
+
+		return p.openClause(p.curToken, levels)
+	}
+
+	p.endClause(level.repeated)
+
+	actions := level.actions
+	if !p.expectPeek(EOF) {
+		actions = nil
+	}
+
+	return clauseRun{levels: levels[:len(levels)-1], actions: actions}
+}
+
+// openClause starts the clause that begins with token, which is the current one: it notes that it
+// has been seen and, when it has actions, reads the first and puts the clause on levels. A clause
+// with none is complete, and its actions are the result.
+func (p *Parser) openClause(token Token, levels []clauseLevel) clauseRun {
+	if p.updateClauseHeaders == nil {
+		p.updateClauseHeaders = make(map[TokenType]bool)
+	}
+
+	// A clause that repeats is parsed like any other, so that what it holds is read too: DynamoDB
+	// reports the repetition when the clause ends, after the problems of the text up to there.
+	repeated := p.updateClauseHeaders[token.Type]
+	if repeated && p.duplicateClause == "" {
+		p.errors = append(p.errors, fmt.Sprintf("duplicate update clause keyword: %s", token.Literal))
+		p.duplicateClause = fmt.Sprintf("The %q section can only be used once in an update expression;",
+			strings.ToUpper(token.Literal))
+		p.duplicateActions = -1
+	}
+
+	p.updateClauseHeaders[token.Type] = true
+
+	if p.peekTokenIs(EOF) {
+		p.endClause(repeated)
+
+		return clauseRun{levels: levels, actions: []Expression{}}
+	}
+
+	p.nextToken()
+
+	actions := []Expression{p.parseAction(token)}
+
+	return clauseRun{levels: append(levels, clauseLevel{token: token, repeated: repeated, actions: actions}), opened: true}
 }
 
 func (p *Parser) parseAction(token Token) *ActionExpression {
@@ -507,65 +750,6 @@ func (p *Parser) parseAction(token Token) *ActionExpression {
 	}
 
 	return action
-}
-
-func (p *Parser) parseActions(token Token) []Expression {
-	actions := []Expression{}
-
-	if p.updateClauseHeaders == nil {
-		p.updateClauseHeaders = make(map[TokenType]bool)
-	}
-
-	// A clause that repeats is parsed like any other, so that what it holds is read too: DynamoDB
-	// reports the repetition when the clause ends, after the problems of the text up to there.
-	repeated := p.updateClauseHeaders[token.Type]
-	if repeated && p.duplicateClause == "" {
-		p.errors = append(p.errors, fmt.Sprintf("duplicate update clause keyword: %s", token.Literal))
-		p.duplicateClause = fmt.Sprintf("The %q section can only be used once in an update expression;",
-			strings.ToUpper(token.Literal))
-		p.duplicateActions = -1
-	}
-
-	p.updateClauseHeaders[token.Type] = true
-
-	if p.peekTokenIs(EOF) {
-		p.endClause(repeated)
-
-		return actions
-	}
-
-	p.nextToken()
-
-	actions = append(actions, p.parseAction(token))
-	updateTokens := []TokenType{SET, ADD, REMOVE, DELETE}
-
-	for p.peekTokenIs(COMMA) || p.tokenIsOneOf(updateTokens) {
-		if p.peekTokenIs(COMMA) {
-			p.nextToken()
-			p.nextToken()
-
-			actions = append(actions, p.parseAction(token))
-
-			continue
-		}
-
-		p.endClause(repeated)
-
-		p.nextToken()
-
-		otherUpdate := p.parseUpdateActionExpression()
-		if updateExpression, ok := otherUpdate.(*UpdateExpression); ok {
-			actions = append(actions, updateExpression.Expressions...)
-		}
-	}
-
-	p.endClause(repeated)
-
-	if !p.expectPeek(EOF) {
-		return nil
-	}
-
-	return actions
 }
 
 // helpers
@@ -600,8 +784,8 @@ func (p *Parser) registerPrefix(tokenType TokenType, fn prefixParseFn) {
 	p.prefixParseFns[tokenType] = fn
 }
 
-func (p *Parser) registerInfix(tokenType TokenType, fn infixParseFn) {
-	p.infixParseFns[tokenType] = fn
+func (p *Parser) registerInfix(tokenType TokenType, kind infixKind) {
+	p.infixKinds[tokenType] = kind
 }
 
 func (p *Parser) peekPrecedence() int {

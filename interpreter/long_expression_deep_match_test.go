@@ -1,5 +1,3 @@
-//go:build !tinygo
-
 package interpreter
 
 import (
@@ -8,9 +6,10 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-// The syntax check and the evaluator still call themselves once per level of nesting, which
-// overflows the JavaScript host's call stack under TinyGo's wasm target on the 4 KB expressions of
-// deepExpressions even with a large -stack-size, so this runs only with the gc toolchain (#406).
+// Every phase a condition goes through (the syntax check, the parser, the walks and the
+// evaluator) keeps its own stack and does not call itself once per level of nesting, so the 4 KB
+// expressions of deepExpressions run under TinyGo's wasm target, whose JavaScript host has a small
+// call stack, as they do with the gc toolchain (#406).
 func TestDeepExpressionsThroughMatch(t *testing.T) {
 	input := MatchInput{
 		TableName:  "test",

@@ -9,10 +9,9 @@ import (
 )
 
 // Expressions sized to minidyn's own 4 KB limit (ExpressionSizeLimit): about 2000 nested
-// parentheses, 680 NOT levels or 450 AND clauses. The parser and the tree walks do not recurse
-// per level (#406), so they run under TinyGo too. The syntax check and the evaluator still do:
-// TestDeepExpressionsThroughMatch, in long_expression_deep_match_test.go, runs with the gc
-// toolchain only.
+// parentheses, 680 NOT levels or 450 AND clauses. No phase recurses per level (#406), so they run
+// under TinyGo too: the parser and the tree walks here, and the whole path of a request in
+// TestDeepExpressionsThroughMatch, in long_expression_deep_match_test.go.
 
 func deepExpressions(t *testing.T) map[string]string {
 	t.Helper()
@@ -23,10 +22,17 @@ func deepExpressions(t *testing.T) map[string]string {
 	parenDepth := (ExpressionSizeLimit - len(body)) / len("()")
 	ands := (ExpressionSizeLimit + len(" AND ")) / (len("a=:v") + len(" AND "))
 
+	rightDepth := (ExpressionSizeLimit - len(body)) / len("a=:v AND ()")
+	rightNotDepth := (ExpressionSizeLimit - len(body)) / len("a=:v AND NOT ")
+	callDepth := (ExpressionSizeLimit - len("a > :n")) / len("size()")
+
 	exprs := map[string]string{
-		"AND chain":          andChain(ands),
-		"NOT chain":          notChain(notDepth),
-		"nested parentheses": strings.Repeat("(", parenDepth) + body + strings.Repeat(")", parenDepth),
+		"AND chain":                        andChain(ands),
+		"NOT chain":                        notChain(notDepth),
+		"nested parentheses":               strings.Repeat("(", parenDepth) + body + strings.Repeat(")", parenDepth),
+		"parentheses in the right operand": strings.Repeat("a=:v AND (", rightDepth) + body + strings.Repeat(")", rightDepth),
+		"NOT in the right operand":         strings.Repeat("a=:v AND NOT ", rightNotDepth) + body,
+		"nested function calls":            strings.Repeat("size(", callDepth) + "a" + strings.Repeat(")", callDepth) + " > :n",
 	}
 
 	for name, expr := range exprs {

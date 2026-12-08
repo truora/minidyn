@@ -1737,7 +1737,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	// the larger of the item before and after.
 	targets := c.snapshotWriteTargets(mode, input.TransactItems)
 
-	run := &transactRun{c: c, items: input.TransactItems, undo: undo}
+	run := &transactRun{c: c, items: input.TransactItems}
 
 	// A transaction that does not apply is rolled back, whatever stopped it.
 	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run)
@@ -1746,7 +1746,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	}
 
 	if execErr != nil {
-		run.Rewind()
+		undo.Rewind()
 
 		return nil, execErr
 	}
@@ -2191,7 +2191,6 @@ func (c *Client) runTransactItem(item TransactWriteItem) (core.CancellationReaso
 type transactRun struct {
 	c     *Client
 	items []TransactWriteItem
-	undo  *core.Undo
 }
 
 func (r *transactRun) Target(i int) (string, bool) {
@@ -2200,8 +2199,6 @@ func (r *transactRun) Target(i int) (string, bool) {
 
 	return r.c.tables[name].TransactTarget(mapAttributeValueMapToTypes(key))
 }
-
-func (r *transactRun) Rewind() { r.undo.Rewind() }
 
 func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
 	return r.c.runTransactItem(r.items[i])

@@ -8,10 +8,11 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-// The recursive walkers (parser, StaticError, the operand walk and the evaluator) use one stack
-// frame set per level of a long chain. TinyGo's wasm target gives each goroutine a fixed stack
-// (64 KiB unless -stack-size says more), so a long chain ends its process with "stack overflow"
-// when the stack is too small (#406). These expressions are the longest DynamoDB accepts once
+// A phase that called itself for each level of a long chain (the parser, StaticError, the operand
+// walk, the syntax check, the evaluator) used one set of stack frames per level. TinyGo's wasm
+// target gives each goroutine a fixed stack (64 KiB unless -stack-size says more), so a long chain
+// ended its process with "stack overflow" when the stack was too small (#406); none does now, and
+// these tests keep it that way. These expressions are the longest DynamoDB accepts once
 // the operator limit (language.MaxOperators, 300) applies: an AND chain of 150 clauses (299
 // operators) and a NOT chain of 299 levels around one comparison (300 operators). They have no
 // !tinygo tag: `make test-tinygo` runs them, and so does go test, where the stack grows. Each

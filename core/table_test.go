@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 
@@ -1727,10 +1728,32 @@ func TestGSIOrderedCacheSurvivesWritesWithoutIndexKey(t *testing.T) {
 	put(map[string]*types.Item{"id": {S: new("2")}})
 	c.NotNil(idx.ordered)
 
-	// Changing an indexed key invalidates it.
+	// Changing an indexed key moves the entry in the cache instead of dropping it.
 	put(map[string]*types.Item{"id": {S: new("1")}, "seg": {S: new("beta")}})
-	c.Nil(idx.ordered)
+	c.NotNil(idx.ordered)
+	c.Len(idx.ordered, 1)
 	c.Len(query("beta"), 1)
+	c.Len(query("alpha"), 0)
+
+	// More items and a delete keep the cache sorted by (index key, primary key).
+	put(map[string]*types.Item{"id": {S: new("0")}, "seg": {S: new("beta")}})
+	put(map[string]*types.Item{"id": {S: new("3")}, "seg": {S: new("alpha")}})
+	c.Len(idx.ordered, 3)
+	c.True(sort.SliceIsSorted(idx.ordered, func(x, y int) bool {
+		if idx.ordered[x][1] != idx.ordered[y][1] {
+			return idx.ordered[x][1] < idx.ordered[y][1]
+		}
+
+		return idx.ordered[x][0] < idx.ordered[y][0]
+	}))
+	c.Len(query("beta"), 2)
+	_, err := table.Delete(&types.DeleteItemInput{
+		TableName: aws.String(table.Name),
+		Key:       map[string]*types.Item{"id": {S: new("0")}},
+	})
+	c.NoError(err)
+	c.Len(query("beta"), 1)
+	c.Len(idx.ordered, 2)
 }
 
 func TestGSIPutWithoutKeyDropsSecondaryIndexEntry(t *testing.T) {

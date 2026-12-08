@@ -263,7 +263,8 @@ type index struct {
 	sortedKeys []string
 	sortedRefs [][2]string // used for searching
 	// ordered is every (primary key, index key) pair sorted by index key then primary key,
-	// rebuilt lazily after a write (nil means stale) so queries can binary-search it.
+	// built lazily by the first query (nil until then) and kept in step by setRef, so queries
+	// can binary-search it and a write does not discard it.
 	ordered    [][2]string
 	typ        indexType
 	projection *types.Projection
@@ -479,9 +480,8 @@ func (i *index) setRef(key, indexKey string) {
 		return
 	}
 
-	i.ordered = nil
-
 	if exists {
+		i.removeOrdered(key, old)
 		delete(i.refs, key)
 
 		pos := sort.SearchStrings(i.sortedKeys, old)
@@ -497,6 +497,34 @@ func (i *index) setRef(key, indexKey string) {
 	i.refs[key] = indexKey
 	pos := sort.SearchStrings(i.sortedKeys, indexKey)
 	i.sortedKeys = slices.Insert(i.sortedKeys, pos, indexKey)
+
+	if i.ordered != nil {
+		at := i.orderedPos(key, indexKey)
+		i.ordered = slices.Insert(i.ordered, at, [2]string{key, indexKey})
+	}
+}
+
+// orderedPos is where the pair (key, indexKey) is, or would go, in i.ordered.
+func (i *index) orderedPos(key, indexKey string) int {
+	return sort.Search(len(i.ordered), func(x int) bool {
+		if i.ordered[x][1] != indexKey {
+			return i.ordered[x][1] > indexKey
+		}
+
+		return i.ordered[x][0] >= key
+	})
+}
+
+// removeOrdered drops the pair (key, indexKey) from i.ordered when it is built.
+func (i *index) removeOrdered(key, indexKey string) {
+	if i.ordered == nil {
+		return
+	}
+
+	at := i.orderedPos(key, indexKey)
+	if at < len(i.ordered) && i.ordered[at] == [2]string{key, indexKey} {
+		i.ordered = slices.Delete(i.ordered, at, at+1)
+	}
 }
 
 // orderedRefs returns every (primary key, index key) pair sorted by index key, then primary

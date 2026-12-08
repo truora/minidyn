@@ -156,20 +156,23 @@ func updateBytes(expr Expression, aliases map[string]string, values map[string]*
 
 // pathBytes is the bytes of the attribute names of a document path.
 func pathBytes(expr Expression, aliases map[string]string) int64 {
-	switch n := expr.(type) {
-	case *Identifier:
-		return int64(len(resolveAlias(n.Value, aliases)))
-	case *IndexExpression:
-		total := pathBytes(n.Left, aliases)
+	var total int64
 
-		if key, ok := n.Index.(*Identifier); ok && n.Type == ObjectTypeMap {
-			total += int64(len(resolveAlias(key.Value, aliases)))
+	// A loop goes down the steps, not a call per step: a path of 2000 steps is valid (#406).
+	for {
+		switch n := expr.(type) {
+		case *Identifier:
+			return total + int64(len(resolveAlias(n.Value, aliases)))
+		case *IndexExpression:
+			if key, ok := n.Index.(*Identifier); ok && n.Type == ObjectTypeMap {
+				total += int64(len(resolveAlias(key.Value, aliases)))
+			}
+
+			expr = n.Left
+		default:
+			return total
 		}
-
-		return total
 	}
-
-	return 0
 }
 
 func resolveAlias(name string, aliases map[string]string) string {
@@ -184,24 +187,22 @@ func resolveAlias(name string, aliases map[string]string) string {
 
 // operandBytes is the size of the value placeholders of an operand, one per occurrence.
 func operandBytes(expr Expression, values map[string]*types.Item, size func(*types.Item) int) int64 {
-	switch n := expr.(type) {
-	case *Identifier:
-		if strings.HasPrefix(n.Value, ":") {
-			return int64(size(values[n.Value]))
+	var total int64
+
+	// The walk does not recurse (see walkPreOrder). It reads the operands of a call and of an
+	// operator, and nothing else.
+	walkPreOrder(expr, func(n Expression) walkStep {
+		switch node := n.(type) {
+		case *Identifier:
+			if strings.HasPrefix(node.Value, ":") {
+				total += int64(size(values[node.Value]))
+			}
+		case *CallExpression, *InfixExpression, *PrefixExpression:
+			return walkInto
 		}
-	case *CallExpression:
-		var total int64
 
-		for _, arg := range n.Arguments {
-			total += operandBytes(arg, values, size)
-		}
+		return walkSkip
+	})
 
-		return total
-	case *InfixExpression:
-		return operandBytes(n.Left, values, size) + operandBytes(n.Right, values, size)
-	case *PrefixExpression:
-		return operandBytes(n.Right, values, size)
-	}
-
-	return 0
+	return total
 }

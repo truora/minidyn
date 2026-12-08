@@ -1,6 +1,7 @@
 package language
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -62,20 +63,30 @@ func appendActions(dst []*ActionExpression, expr Expression) []*ActionExpression
 
 // undeclaredTargetName is the first #name of a path, from its root, that aliases does not declare, or "".
 func undeclaredTargetName(path Expression, aliases map[string]string) string {
-	switch n := path.(type) {
-	case *Identifier:
-		return undeclaredTargetAlias(n.Value, aliases)
-	case *IndexExpression:
-		if name := undeclaredTargetName(n.Left, aliases); name != "" {
-			return name
-		}
+	// The walk goes from the last step to the root, so the name that is nearest the root is the
+	// last one it finds.
+	found := ""
 
-		if step, ok := n.Index.(*Identifier); ok && n.Token.Type == DOT {
-			return undeclaredTargetAlias(step.Value, aliases)
+	for {
+		switch n := path.(type) {
+		case *Identifier:
+			if name := undeclaredTargetAlias(n.Value, aliases); name != "" {
+				return name
+			}
+
+			return found
+		case *IndexExpression:
+			if step, ok := n.Index.(*Identifier); ok && n.Token.Type == DOT {
+				if name := undeclaredTargetAlias(step.Value, aliases); name != "" {
+					found = name
+				}
+			}
+
+			path = n.Left
+		default:
+			return found
 		}
 	}
-
-	return ""
 }
 
 func undeclaredTargetAlias(name string, aliases map[string]string) string {
@@ -176,18 +187,34 @@ func pathText(path Expression, aliases map[string]string) string {
 }
 
 func writePathText(sb *strings.Builder, path Expression, aliases map[string]string) {
-	switch n := path.(type) {
-	case *Identifier:
-		sb.WriteString(resolveAlias(n.Value, aliases))
-	case *IndexExpression:
-		writePathText(sb, n.Left, aliases)
+	// The steps are found from the last to the root and written from the root, which a loop does
+	// without a call per step (a path of 2000 steps is valid, see #406).
+	var buf [32]*IndexExpression
+
+	steps := buf[:0]
+
+	for {
+		idx, ok := path.(*IndexExpression)
+		if !ok {
+			break
+		}
+
+		steps = append(steps, idx)
+		path = idx.Left
+	}
+
+	if root, ok := path.(*Identifier); ok {
+		sb.WriteString(resolveAlias(root.Value, aliases))
+	}
+
+	for _, n := range slices.Backward(steps) {
 		sb.WriteString(", ")
 
 		step, ok := n.Index.(*Identifier)
 		if !ok {
 			sb.WriteString(strconv.Quote(n.Index.String()))
 
-			return
+			continue
 		}
 
 		if n.Token.Type == DOT {

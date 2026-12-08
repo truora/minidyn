@@ -58,11 +58,24 @@ type OperandChecker struct {
 //
 // The static walk (StaticError) comes before it, and the syntax before that.
 func CheckConditionOperands(e Expression, chk OperandChecker) error {
-	if err := (operandWalker{chk: chk}).walk(e); err != nil {
+	// The operators are counted by the walk of the operands, which runs once per item of a scan:
+	// a second walk to count them would cost as much again.
+	w := operandWalker{chk: chk}
+	operators := 0
+
+	err := walkPostOrder(e, func(n Expression) error {
+		switch n.(type) {
+		case *InfixExpression, *PrefixExpression, *BetweenExpression, *InExpression, *CallExpression:
+			operators++
+		}
+
+		return w.finish(n)
+	})
+	if err != nil {
 		return err
 	}
 
-	return operatorCountError(countOperators(e, 0))
+	return operatorCountError(operators)
 }
 
 // CheckUpdateOperands is CheckConditionOperands for an update expression, with its + and - and
@@ -431,14 +444,16 @@ func (w operandWalker) attributeType(name Expression) error {
 // isDocumentPath reports whether e is a path: an attribute name, a #placeholder or a path indexed
 // with a step. A value, and the result of a function, are not.
 func isDocumentPath(e Expression) bool {
-	switch node := e.(type) {
-	case *Identifier:
-		return !strings.HasPrefix(node.Value, ":")
-	case *IndexExpression:
-		return isDocumentPath(node.Left)
+	for {
+		switch node := e.(type) {
+		case *Identifier:
+			return !strings.HasPrefix(node.Value, ":")
+		case *IndexExpression:
+			e = node.Left
+		default:
+			return false
+		}
 	}
-
-	return false
 }
 
 // action is the check of one action of an update: its operand, then the type of the operand ADD

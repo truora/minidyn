@@ -1,10 +1,5 @@
 package language
 
-import (
-	"bytes"
-	"strings"
-)
-
 // Node the AST node type
 type Node interface {
 	TokenLiteral() string
@@ -51,13 +46,7 @@ func (ce *ConditionalExpression) statementNode() {
 // TokenLiteral returns the literal token of the node
 func (ce *ConditionalExpression) TokenLiteral() string { return ce.Token.Literal }
 
-func (ce *ConditionalExpression) String() string {
-	if ce.Expression != nil {
-		return ce.Expression.String()
-	}
-
-	return ""
-}
+func (ce *ConditionalExpression) String() string { return render(ce) }
 
 // PrefixExpression prefix operator expression
 type PrefixExpression struct {
@@ -75,16 +64,7 @@ func (pe *PrefixExpression) TokenLiteral() string {
 	return pe.Token.Literal
 }
 
-func (pe *PrefixExpression) String() string {
-	var out bytes.Buffer
-
-	out.WriteString("(")
-	out.WriteString(pe.Operator)
-	out.WriteString(pe.Right.String())
-	out.WriteString(")")
-
-	return out.String()
-}
+func (pe *PrefixExpression) String() string { return render(pe) }
 
 // InfixExpression infix operator expression
 type InfixExpression struct {
@@ -103,17 +83,7 @@ func (oe *InfixExpression) TokenLiteral() string {
 	return oe.Token.Literal
 }
 
-func (oe *InfixExpression) String() string {
-	var out bytes.Buffer
-
-	out.WriteString("(")
-	out.WriteString(oe.Left.String())
-	out.WriteString(" " + oe.Operator + " ")
-	out.WriteString(oe.Right.String())
-	out.WriteString(")")
-
-	return out.String()
-}
+func (oe *InfixExpression) String() string { return render(oe) }
 
 // CallExpression function call expression
 type CallExpression struct {
@@ -132,21 +102,7 @@ func (ce *CallExpression) TokenLiteral() string {
 	return ce.Token.Literal
 }
 
-func (ce *CallExpression) String() string {
-	var out bytes.Buffer
-
-	args := []string{}
-	for _, a := range ce.Arguments {
-		args = append(args, a.String())
-	}
-
-	out.WriteString(ce.Function.String())
-	out.WriteString("(")
-	out.WriteString(strings.Join(args, ", "))
-	out.WriteString(")")
-
-	return out.String()
-}
+func (ce *CallExpression) String() string { return render(ce) }
 
 // IndexExpression access list index expression
 type IndexExpression struct {
@@ -163,16 +119,7 @@ func (ie *IndexExpression) expressionNode() {
 // TokenLiteral returns Token Literal from IndexExpression
 func (ie *IndexExpression) TokenLiteral() string { return ie.Token.Literal }
 
-func (ie *IndexExpression) String() string {
-	var out bytes.Buffer
-	out.WriteString("(")
-	out.WriteString(ie.Left.String())
-	out.WriteString("[")
-	out.WriteString(ie.Index.String())
-	out.WriteString("])")
-
-	return out.String()
-}
+func (ie *IndexExpression) String() string { return render(ie) }
 
 // BetweenExpression function between expression
 type BetweenExpression struct {
@@ -191,17 +138,7 @@ func (ce *BetweenExpression) TokenLiteral() string {
 	return ce.Token.Literal
 }
 
-func (ce *BetweenExpression) String() string {
-	var out bytes.Buffer
-
-	out.WriteString(ce.Left.String())
-	out.WriteString(" BETWEEN ")
-	out.WriteString(ce.Range[0].String())
-	out.WriteString(" AND ")
-	out.WriteString(ce.Range[1].String())
-
-	return out.String()
-}
+func (ce *BetweenExpression) String() string { return render(ce) }
 
 // UpdateStatement is the update expression root node
 type UpdateStatement struct {
@@ -216,13 +153,7 @@ func (us *UpdateStatement) statementNode() {
 // TokenLiteral returns the literal token of the node
 func (us *UpdateStatement) TokenLiteral() string { return us.Token.Literal }
 
-func (us *UpdateStatement) String() string {
-	if us.Expression != nil {
-		return us.Expression.String()
-	}
-
-	return ""
-}
+func (us *UpdateStatement) String() string { return render(us) }
 
 // UpdateExpression is the update expression
 type UpdateExpression struct {
@@ -237,19 +168,7 @@ func (ue *UpdateExpression) expressionNode() {
 // TokenLiteral returns the literal token of the node
 func (ue *UpdateExpression) TokenLiteral() string { return ue.Token.Literal }
 
-func (ue *UpdateExpression) String() string {
-	var out bytes.Buffer
-
-	out.WriteString("(")
-
-	for _, exp := range ue.Expressions {
-		out.WriteString(exp.String())
-	}
-
-	out.WriteString(")")
-
-	return out.String()
-}
+func (ue *UpdateExpression) String() string { return render(ue) }
 
 // ActionExpression is the action expression of an update expression
 type ActionExpression struct {
@@ -265,34 +184,7 @@ func (st *ActionExpression) expressionNode() {
 // TokenLiteral returns the literal token of the node
 func (st *ActionExpression) TokenLiteral() string { return st.Token.Literal }
 
-func (st *ActionExpression) String() string {
-	var out bytes.Buffer
-
-	out.WriteString(st.TokenLiteral())
-
-	out.WriteString(" (")
-
-	out.WriteString(st.Left.String())
-
-	if st.Token.Type == REMOVE {
-		out.WriteString(")")
-
-		return out.String()
-	}
-
-	sep := ", "
-	if st.Token.Type == SET {
-		sep = " = "
-	}
-
-	out.WriteString(sep)
-
-	out.WriteString(st.Right.String())
-
-	out.WriteString(")")
-
-	return out.String()
-}
+func (st *ActionExpression) String() string { return render(st) }
 
 // InExpression function in expression
 type InExpression struct {
@@ -309,23 +201,4 @@ func (ine *InExpression) expressionNode() {
 // TokenLiteral returns the literal token of the node
 func (ine *InExpression) TokenLiteral() string { return ine.Token.Literal }
 
-func (ine *InExpression) String() string {
-	var out bytes.Buffer
-
-	out.WriteString("(")
-	out.WriteString(ine.Left.String())
-
-	out.WriteString(" IN (")
-
-	for i, e := range ine.Range {
-		out.WriteString(e.TokenLiteral())
-
-		if i < len(ine.Range)-1 {
-			out.WriteString(", ")
-		}
-	}
-
-	out.WriteString("))")
-
-	return out.String()
-}
+func (ine *InExpression) String() string { return render(ine) }

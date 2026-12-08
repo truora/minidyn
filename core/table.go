@@ -2783,8 +2783,8 @@ func (t *Table) setItem(key string, item map[string]*types.Item) {
 	t.Data[key] = item
 
 	if !exists {
-		t.SortedKeys = append(t.SortedKeys, key)
-		sort.Strings(t.SortedKeys)
+		pos := sort.SearchStrings(t.SortedKeys, key)
+		t.SortedKeys = slices.Insert(t.SortedKeys, pos, key)
 	}
 }
 

@@ -1,7 +1,3 @@
-//go:build !tinygo
-
-// Long expressions overflow TinyGo's fixed stack in the recursive walkers (#406).
-
 package interpreter
 
 import (

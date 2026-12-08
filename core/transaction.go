@@ -148,8 +148,6 @@ type TransactWrite interface {
 	// Target identifies the item that item i operates on, as table and primary key. It reports
 	// false for an item whose key cannot be read, which no other item can repeat.
 	Target(i int) (id string, ok bool)
-	// Rewind puts every table back to the state before the transaction.
-	Rewind()
 	// Apply runs item i. It reports the reason the item failed, or an error of the whole request.
 	Apply(i int) (reason CancellationReason, failed bool, err error)
 	// Duplicate is the error of a transaction with two operations on one item.
@@ -163,9 +161,10 @@ type TransactWrite interface {
 //
 // An item that failed does not take its target, and an item is judged before its target is looked
 // up: a failed condition on an item an earlier one already took is its reason, not a second
-// operation. The judging is against the state before the transaction, which is why the first
-// time a target repeats the tables are rewound; the transaction cannot succeed then, so the
-// caller rolls back whatever the answer is.
+// operation. An item is judged against the state the earlier items left, also when it repeats
+// their target (#425): a Put or an Update has created the item, a Delete has removed it. The
+// transaction cannot succeed once a target repeats, so the caller rolls back whatever the answer
+// is.
 func ApplyTransactWrite(n int, w TransactWrite) (TransactCancellation, error) {
 	cancel := NewTransactCancellation(n)
 	taken := make(map[string]struct{}, n)
@@ -175,10 +174,6 @@ func ApplyTransactWrite(n int, w TransactWrite) (TransactCancellation, error) {
 
 		_, repeated := taken[id]
 		repeated = repeated && hasTarget
-
-		if repeated {
-			w.Rewind()
-		}
 
 		reason, failed, err := w.Apply(i)
 		if err != nil {

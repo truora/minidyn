@@ -108,12 +108,9 @@ type fakeTransactWrite struct {
 	failures map[int]CancellationReason
 	errs     map[int]error
 	applied  []int
-	rewinds  []int // the number of items applied when the state was rewound
 }
 
 func (f *fakeTransactWrite) Target(i int) (string, bool) { return f.targets[i], f.targets[i] != "" }
-
-func (f *fakeTransactWrite) Rewind() { f.rewinds = append(f.rewinds, len(f.applied)) }
 
 func (f *fakeTransactWrite) Apply(i int) (CancellationReason, bool, error) {
 	f.applied = append(f.applied, i)
@@ -139,7 +136,7 @@ func TestApplyTransactWrite(t *testing.T) {
 		fake    fakeTransactWrite
 		reasons []string // nil: the transaction is not cancelled
 		err     string
-		rewinds []int
+		applied []int // the items judged, in order; nil: not checked
 	}{
 		{name: "every item applies", fake: fakeTransactWrite{targets: []string{"a", "b"}}},
 		{
@@ -165,17 +162,18 @@ func TestApplyTransactWrite(t *testing.T) {
 		{
 			name: "a second operation on a target",
 			fake: fakeTransactWrite{targets: []string{"a", "b", "a"}},
-			err:  "duplicate", rewinds: []int{2},
+			err:  "duplicate", applied: []int{0, 1, 2},
 		},
 		{
 			name: "a second operation on a target wins over the reasons before it",
 			fake: fakeTransactWrite{targets: []string{"a", "b", "b"}, failures: map[int]CancellationReason{0: ccf}},
-			err:  "duplicate", rewinds: []int{2},
+			err:  "duplicate",
 		},
 		{
-			name:    "the second operation is judged by the state before the first",
+			// the item is judged where the first one left the state, with nothing put back before it
+			name:    "the second operation is judged by the state the first left (#425)",
 			fake:    fakeTransactWrite{targets: []string{"a", "a"}, failures: map[int]CancellationReason{1: ccf}},
-			reasons: []string{"None", "ConditionalCheckFailed"}, rewinds: []int{1},
+			reasons: []string{"None", "ConditionalCheckFailed"}, applied: []int{0, 1},
 		},
 		{
 			name: "an item without a target is never a second operation",
@@ -187,16 +185,17 @@ func TestApplyTransactWrite(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cancel, err := ApplyTransactWrite(len(tt.fake.targets), &tt.fake)
 
+			if tt.applied != nil {
+				require.Equal(t, tt.applied, tt.fake.applied)
+			}
+
 			if tt.err != "" {
 				require.EqualError(t, err, tt.err)
-				require.Equal(t, tt.rewinds, tt.fake.rewinds)
 
 				return
 			}
 
 			require.NoError(t, err)
-
-			require.Equal(t, tt.rewinds, tt.fake.rewinds)
 
 			if tt.reasons == nil {
 				require.False(t, cancel.Failed())

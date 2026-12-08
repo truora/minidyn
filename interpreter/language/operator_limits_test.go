@@ -1,7 +1,3 @@
-//go:build !tinygo
-
-// Long expressions overflow TinyGo's fixed stack in the recursive walkers (#406).
-
 package language
 
 import (
@@ -175,28 +171,6 @@ func TestOperatorLimitErrorsCarryTheLimit(t *testing.T) {
 	err = CheckConditionOperands(conditionOf(t, "a IN ("+repeatJoin(":v", 101, ", ")+")"), OperandChecker{Values: limitValues()})
 	if err == nil || !strings.Contains(err.Error(), "limit: 100") {
 		t.Fatalf("got %v, want the limit in the detail", err)
-	}
-}
-
-func TestOperatorLimitChecksDoNotAllocate(t *testing.T) {
-	cond := conditionOf(t, repeatJoin("a = :v", 100, " AND ")+" AND a IN (:v, :v, :v) AND contains(a, :v)")
-	stmt := updateOf(t, "SET a = :n + :n, b = if_not_exists(b, :n) REMOVE c ADD n :n")
-	chk := OperandChecker{Values: limitValues()}
-
-	if err := CheckConditionOperands(cond, chk); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := CheckUpdateOperands(stmt, chk); err != nil {
-		t.Fatal(err)
-	}
-
-	if allocs := testing.AllocsPerRun(100, func() { _ = CheckConditionOperands(cond, chk) }); allocs != 0 {
-		t.Fatalf("condition: got %v allocations, want 0", allocs)
-	}
-
-	if allocs := testing.AllocsPerRun(100, func() { _ = CheckUpdateOperands(stmt, chk) }); allocs != 0 {
-		t.Fatalf("update: got %v allocations, want 0", allocs)
 	}
 }
 

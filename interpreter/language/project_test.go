@@ -96,7 +96,7 @@ func TestSetProjectedPath_listIndex(t *testing.T) {
 	}
 }
 
-func TestExtractPathFromIndex_unsupportedIndexType(t *testing.T) {
+func TestExtractPath_unsupportedIndexType(t *testing.T) {
 	t.Parallel()
 
 	ie := &IndexExpression{
@@ -105,7 +105,7 @@ func TestExtractPathFromIndex_unsupportedIndexType(t *testing.T) {
 		Index: &Identifier{Value: "y"},
 	}
 
-	_, err := extractPathFromIndex(ie, nil)
+	_, err := ExtractPath(ie, nil)
 	if err == nil {
 		t.Fatal("expected error for unsupported index type")
 	}
@@ -135,10 +135,10 @@ func TestSetProjectedPath_threeMapSegments(t *testing.T) {
 	}
 }
 
-func TestAppendListIndexSegment_invalidIndexExpression(t *testing.T) {
+func TestListIndexSegment_invalidIndexExpression(t *testing.T) {
 	t.Parallel()
 
-	_, err := appendListIndexSegment([]PathElement{{Kind: PathKindMapKey, Key: "L"}}, &PrefixExpression{})
+	_, err := listIndexSegment(&PrefixExpression{})
 	if err == nil {
 		t.Fatal("expected error when list index is not an identifier")
 	}

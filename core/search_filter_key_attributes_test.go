@@ -181,7 +181,7 @@ func TestSearchDataQueryFilterRejectsGSIRangeKey(t *testing.T) {
 			for _, withItem := range []bool{true, false} {
 				table := NewTable("projr")
 				table.AttributesDef = map[string]string{"id": "S", "name": "S", "g": "S", "gr": "S"}
-				table.KeySchema = keySchema{"id", "name", false}
+				table.KeySchema = newKeySchema("id", "name")
 
 				require.NoError(t, table.AddIndexes([]*types.GlobalSecondaryIndex{{
 					IndexName: new("gkr"),

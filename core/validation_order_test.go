@@ -109,7 +109,7 @@ func TestUpdateDelete_keyBeforeExpressions(t *testing.T) {
 func betweenTable(attrType string) *Table {
 	table := NewTable("between")
 	table.AttributesDef = map[string]string{"id": "S", "r": attrType}
-	table.KeySchema = keySchema{"id", "r", false}
+	table.KeySchema = newKeySchema("id", "r")
 
 	return table
 }

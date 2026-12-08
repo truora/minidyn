@@ -43,7 +43,7 @@ func TestConditionalCheckFailedDetail(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			table := NewTable(tableName)
 			table.AttributesDef = map[string]string{"id": "S"}
-			table.KeySchema = keySchema{HashKey: "id"}
+			table.KeySchema = newKeySchema("id", "")
 
 			_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: key})
 			require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestConditionalCheckFailedDetailStaysOutOfTransactionReasons(t *testing.T) 
 
 func duplicateTable(hash, rng string) *Table {
 	table := NewTable("pokemons")
-	table.KeySchema = keySchema{HashKey: hash, RangeKey: rng}
+	table.KeySchema = newKeySchema(hash, rng)
 
 	return table
 }
@@ -80,7 +80,7 @@ func TestDetailValuesWithTheSeparatorKeepTheTextIntact(t *testing.T) {
 	const text = "Transaction request cannot include multiple operations on one item"
 
 	table := NewTable("a | b")
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 
 	dup := table.DuplicateTransactItemError(map[string]*types.Item{"id": {S: new("tenant | user")}})
 	require.Equal(t, text+` | table: a \| b; key: id=tenant \| user`, dup.Message())

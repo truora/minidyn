@@ -25,7 +25,7 @@ func segmentTestTable(t *testing.T) *Table {
 
 	table := NewTable("segments")
 	table.AttributesDef = map[string]string{"pk": "S", "sk": "S", "g": "S", "n": "N"}
-	table.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	all := "ALL"
 	require.NoError(t, table.AddIndexes(
@@ -517,7 +517,7 @@ func TestSearchData_scanSegmentGSIStartKeyOfAnotherSegment(t *testing.T) {
 func TestSearchData_scanSegmentNumberPartitionKeySpellings(t *testing.T) {
 	table := NewTable("numbers")
 	table.AttributesDef = map[string]string{"id": "N"}
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 
 	for _, total := range []int64{2, 3, 7, 50} {
 		a, ok := table.segmentOf(total, map[string]*types.Item{"id": {N: aws.String("1")}})

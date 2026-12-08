@@ -12,9 +12,9 @@ func TestPartitionPrefix(t *testing.T) {
 	table := NewTable("partition")
 	table.AttributesDef = map[string]string{"pk": "S", "sk": "S", "n": "N"}
 
-	composite := keySchema{HashKey: "pk", RangeKey: "sk"}
-	hashOnly := keySchema{HashKey: "pk"}
-	numeric := keySchema{HashKey: "n"}
+	composite := newKeySchema("pk", "sk")
+	hashOnly := newKeySchema("pk", "")
+	numeric := newKeySchema("n", "")
 
 	values := map[string]*types.Item{
 		":p": {S: aws.String("alice")},
@@ -67,10 +67,10 @@ func seekTestTable(t *testing.T, withRange bool, items ...map[string]*types.Item
 
 	table := NewTable("seek")
 	table.AttributesDef = map[string]string{"pk": "S", "sk": "S"}
-	table.KeySchema = keySchema{HashKey: "pk"}
+	table.KeySchema = newKeySchema("pk", "")
 
 	if withRange {
-		table.KeySchema.RangeKey = "sk"
+		table.KeySchema.Range = []string{"sk"}
 	}
 
 	for _, it := range items {

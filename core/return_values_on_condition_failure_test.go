@@ -51,7 +51,7 @@ func TestPutDeleteReturnValuesOnConditionCheckFailure(t *testing.T) {
 			newTable := func(seed bool) *Table {
 				table := NewTable(tableName)
 				table.AttributesDef = map[string]string{"id": "S"}
-				table.KeySchema = keySchema{HashKey: "id"}
+				table.KeySchema = newKeySchema("id", "")
 
 				if seed {
 					_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: existing})
@@ -128,7 +128,7 @@ func TestValidateTransactItemReturnValuesOnConditionCheckFailure(t *testing.T) {
 func TestWriteOperationsRejectInvalidReturnValuesOnConditionCheckFailure(t *testing.T) {
 	table := NewTable(tableName)
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 	key := map[string]*types.Item{"id": {S: new("025")}}
 	bogus := new("BOGUS")
 

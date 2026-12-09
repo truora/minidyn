@@ -282,10 +282,10 @@ func TestUpdateTableAttributeNameLimits(t *testing.T) {
 	}
 }
 
-// ValidatePrimaryKeyMap, which the front ends call for an UpdateItem before the rest of the
-// request, reads the names of a key as the other operations do: an empty one is reported ahead of
-// the shape of the key, at any depth (#344).
-func TestValidatePrimaryKeyMapAttributeNames(t *testing.T) {
+// CheckedKeyOf, which an UpdateItem calls before the rest of the request, reads the names of a key
+// as the other operations do: an empty one is reported ahead of the shape of the key, at any
+// depth (#344).
+func TestCheckedKeyOfAttributeNames(t *testing.T) {
 	table := ikTable(t)
 	pk := &types.Item{S: new("a")}
 	sk := &types.Item{S: new("n")}
@@ -304,7 +304,7 @@ func TestValidatePrimaryKeyMapAttributeNames(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := table.ValidatePrimaryKeyMap(tt.key)
+			_, err := table.CheckedKeyOf(tt.key)
 			if tt.want == "" {
 				require.NoError(t, err)
 
@@ -356,6 +356,8 @@ func TestUpdateLiteralAttributeNameLength(t *testing.T) {
 			if strings.Contains(tt.expr, "#x") {
 				in.ExpressionAttributeNames = map[string]string{"#x": "ok"}
 			}
+
+			in.ExpressionAttributeNames, in.ExpressionAttributeValues = usedOnly(in.ExpressionAttributeNames, vals, tt.expr)
 
 			before := deepCopyItemMap(table.Data[mustKey(t, table)])
 			_, err = table.Update(in)

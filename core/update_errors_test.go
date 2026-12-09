@@ -249,15 +249,19 @@ func TestTableUpdateLiteralListIndex(t *testing.T) {
 	for _, expression := range []string{
 		"SET l[1] = :v", "SET l[0] = :v, l[2] = :v", "REMOVE l[2]", "REMOVE l[2147483647]", "SET l[0] = :v REMOVE l[2147483647]",
 	} {
+		_, used := usedOnly(nil, values, expression)
+
 		_, err := table.Update(&types.UpdateItemInput{
-			TableName: &table.Name, Key: key, UpdateExpression: expression, ExpressionAttributeValues: values,
+			TableName: &table.Name, Key: key, UpdateExpression: expression, ExpressionAttributeValues: used,
 		})
 		require.NoError(t, err, expression)
 	}
 
+	_, used := usedOnly(nil, values, "SET n = :one", "attribute_not_exists(l[2147483647])")
+
 	_, err := table.Update(&types.UpdateItemInput{
 		TableName: &table.Name, Key: key, UpdateExpression: "SET n = :one", ConditionExpression: new("attribute_not_exists(l[2147483647])"),
-		ExpressionAttributeValues: values,
+		ExpressionAttributeValues: used,
 	})
 	require.NoError(t, err)
 }

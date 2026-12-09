@@ -77,7 +77,7 @@ The divergence above remains.
 
 **Update 2026-12-02 (#377):** the divergence no longer remains. The first check of
 Local's update is reproduced (`validateUpdateOperandsSize`, called by
-`Table.ValidateUpdateLimits` and by `ValidateWriteValues`), after probing the rule
+`Table.validateUpdateLimits` and by `ValidateWriteValues`), after probing the rule
 that the Decision called unknown: it adds up, for each SET and ADD action, the UTF-8
 bytes of the names of the target path (each name once, a list index nothing) and the
 size of every value placeholder of the operand, each time it appears, with the item

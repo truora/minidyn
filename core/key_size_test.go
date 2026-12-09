@@ -261,7 +261,6 @@ func TestKeyMapSizeLimits(t *testing.T) {
 			table := ikTable(t)
 
 			checks := map[string]func() error{
-				"ValidatePrimaryKeyMap": func() error { return table.ValidatePrimaryKeyMap(tt.key) },
 				"GetItem": func() error {
 					_, err := table.GetItem(tt.key, nil, nil)
 

@@ -770,7 +770,8 @@ func TestUpdate_duplicateExpressionAttributeValues(t *testing.T) {
 
 	a, b := "p", "p"
 	_, err = newTable.Update(&types.UpdateItemInput{
-		Key: primaryKeyFromPokemonItem(item),
+		Key:              primaryKeyFromPokemonItem(item),
+		UpdateExpression: "SET s = :s",
 		ExpressionAttributeValues: map[string]*types.Item{
 			":s": {SS: []*string{&a, &b}},
 		},
@@ -817,9 +818,13 @@ func TestUpdate(t *testing.T) {
 		Key: primaryKeyFromPokemonItem(item),
 	}
 
+	// DynamoDB reports names and values sent with no expression to use them (#243).
 	_, err = newTable.Update(updateInput)
-	c.Contains(err.Error(), "invalid update expression")
+	c.Contains(err.Error(), "ExpressionAttributeNames can only be specified when using expressions")
 
+	// The condition uses the name, not the value.
+	values := updateInput.ExpressionAttributeValues
+	updateInput.ExpressionAttributeValues = nil
 	updateInput.ConditionExpression = new("attribute_not_exists(#id)")
 	updateInput.ReturnValuesOnConditionCheckFailure = aws.String("ALL_OLD")
 
@@ -834,6 +839,8 @@ func TestUpdate(t *testing.T) {
 	c.Equal("Bulbasaur", types.StringValue(checkErr.Item["name"].S))
 
 	updateInput.ConditionExpression = new("attribute_exists(id)")
+	updateInput.ExpressionAttributeNames = nil
+	updateInput.ExpressionAttributeValues = values
 	updateInput.UpdateExpression = "SET id = :id"
 	updateInput.ReturnValues = aws.String("ALL_NEW")
 
@@ -1466,18 +1473,18 @@ func TestMatchKey(t *testing.T) {
 	c.NotNil(expresionType)
 }
 
-func TestValidatePrimaryKeyMap_TableMethod(t *testing.T) {
+func TestCheckedKeyOf_TableMethod(t *testing.T) {
 	c := require.New(t)
 
 	table := NewTable("pk_test")
 	table.AttributesDef = map[string]string{"id": "S"}
 	table.KeySchema = newKeySchema("id", "")
 
-	err := table.ValidatePrimaryKeyMap(map[string]*types.Item{})
+	_, err := table.CheckedKeyOf(map[string]*types.Item{})
 	c.Error(err)
 	c.Contains(err.Error(), "invalid")
 
-	err = table.ValidatePrimaryKeyMap(map[string]*types.Item{"id": {S: aws.String("1")}})
+	_, err = table.CheckedKeyOf(map[string]*types.Item{"id": {S: aws.String("1")}})
 	c.NoError(err)
 }
 

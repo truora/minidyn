@@ -49,6 +49,9 @@ func updatedValuesRun(t *testing.T, base map[string]*types.Item, expr string, na
 		require.NoError(t, err)
 	}
 
+	// The tests share one set of values: an update declares only those it uses.
+	names, values = usedOnly(names, values, expr)
+
 	out, err := table.Update(&types.UpdateItemInput{
 		TableName:                 &table.Name,
 		Key:                       map[string]*types.Item{"id": {S: aws.String("a")}, "name": {S: aws.String("b")}},

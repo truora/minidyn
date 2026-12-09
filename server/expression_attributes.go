@@ -13,7 +13,7 @@ func validateEmptyMaps(names map[string]string, values map[string]*AttributeValu
 }
 
 // validateExpressionKeys is core.ValidateExpressionKeys with the keys of the values of a request
-// (see there for the order, UpdateItem and TransactGetItems). empty is the expressions the request
+// (see there for the order, TransactGetItems). empty is the expressions the request
 // sent as "".
 func validateExpressionKeys(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
 	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, exprValueKeys, genericExpressions...))

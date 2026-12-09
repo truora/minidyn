@@ -181,11 +181,13 @@ func checkExpressionAttributes(projection bool, empty types.ExpressionSet, exprN
 	// An empty or too long name is reported by the core, ahead of an unused one (#344).
 	undeclared = undeclared || ValidateExpressionNames(exprNames) != nil
 
-	// An expression over the operator limits is reported by the core, ahead of an unused name or
-	// value (#387). Parsing it is only worth it when something is unused, so the cheap checks
-	// come first and it is parsed once.
 	reportsUnused := !invalidListIndex && !undeclared && !oversized
-	if reportsUnused && (len(missingNames) > 0 || len(missingValues) > 0) && !projection && interpreter.HasOperatorLimitExceeded(genericExpressions...) {
+
+	// An expression over the operator limits (#387), or an update whose targets overlap or conflict
+	// (#435), is reported by the core, ahead of an unused name or value. The expression comes from
+	// the parse cache, and the parse is only reached when something is unused (the error path), so
+	// the cheap checks come first.
+	if reportsUnused && !projection && len(missingNames)+len(missingValues) > 0 && expressionFailsInCore(exprNames, genericExpressions) {
 		return nil
 	}
 
@@ -211,6 +213,13 @@ func checkExpressionAttributes(projection bool, empty types.ExpressionSet, exprN
 	}
 
 	return nil
+}
+
+// expressionFailsInCore reports whether the expressions go over the operator limits (#387) or an
+// update's targets overlap or conflict (#435): the core reports either ahead of an unused name or
+// value. It parses, so callers ask it only when something is unused.
+func expressionFailsInCore(aliases map[string]string, expressions []string) bool {
+	return interpreter.HasOperatorLimitExceeded(expressions...) || interpreter.HasUpdateTargetProblem(aliases, expressions...)
 }
 
 // projectionFails reports whether the check of the projection (interpreter.CheckProjection, the one

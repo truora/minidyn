@@ -730,8 +730,12 @@ engine's behavior separately:
   as a map and once as a list (`a[0], a.b`) are rejected the same way with
   `Two document paths conflict with each other`, in a projection and in the
   targets of an update (`TestE2E_UpdateTargetConflict`), where the same walk
-  applies. The update cases leave out the unused names and values, which
-  UpdateItem still reports before any problem of its expression (#243).
+  applies. An overlap or a conflict comes before an unused name or value, on
+  UpdateItem and on the Update of a TransactWriteItems alike
+  (`TestE2E_UpdateTargetConflictNamesValues`). Known divergence #444: for the
+  Update of a TransactWriteItems Local reports the overlap before the table and
+  the key, and minidyn after them (UpdateItem matches); the cases are
+  `TestE2E_UpdateTargetConflictTransactOrder/Transact*`.
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

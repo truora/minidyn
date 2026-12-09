@@ -138,6 +138,24 @@ func PlaceholderKeyDetail(key string) string {
 	return ""
 }
 
+// HasUpdateTargetProblem reports whether any of the expression texts is an update that parses and
+// whose targets overlap or conflict (language.CheckUpdateTargets, #435). The core reports it ahead
+// of an unused name or value, so front ends use it, as they do HasOperatorLimitExceeded, to leave
+// it to the core. It parses, through the caches the core uses next.
+func HasUpdateTargetProblem(aliases map[string]string, expressions ...string) bool {
+	for _, e := range expressions {
+		if e == "" || !isUpdateText(e) {
+			continue
+		}
+
+		if pu := parseUpdate(e); len(pu.errs) == 0 && pu.staticErr == "" && language.CheckUpdateTargets(pu.stmt, aliases) != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
 // HasOperatorLimitExceeded reports whether any of the expression texts parses and has more than
 // language.MaxOperators operators, or an IN with more than language.MaxInOperands operands.
 // Front ends use it to let that error win over their pre-check of unused placeholders, as it does

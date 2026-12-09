@@ -721,7 +721,8 @@ ADRs for the layers:
 
   Still open: the transaction items and a BatchGetItem keep the front-end
   pre-check (`core.ValidateExpressionAttributes`, with its skips for a list
-  index, an undefined value and the operator limits;
+  index, an undefined value, the operator limits, update targets that
+  overlap or conflict (#435) and the problems of a projection (#441);
   `core.ValidateProjectionAttributes` for a BatchGetItem, before the table
   lookup), so a transaction item with an
   unused name or value and a problem of its own reports the unused one; a bad

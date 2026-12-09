@@ -16,8 +16,8 @@ import (
 // placeholder keys) is checked where DynamoDB checks it, one request with two problems at a
 // time. Every case sends two problems and asserts the one DynamoDB Local reports first.
 //
-// PutItem, DeleteItem and GetItem answer in Local's order. The cases that still differ (UpdateItem,
-// the transaction items, and ReturnConsumedCapacity, which Local checks last on every operation)
+// PutItem, DeleteItem, GetItem and UpdateItem answer in Local's order. The cases that still differ
+// (the transaction items, and ReturnConsumedCapacity, which Local checks last on every operation)
 // are in validationOrderCoreKnown and run as known issues.
 func TestE2E_ValidationOrderCore(t *testing.T) { //nolint:gocognit // one table of independent parity cases
 	tbl := aws.String(emptyKeyTable)
@@ -325,20 +325,10 @@ func TestE2E_ValidationOrderCore(t *testing.T) { //nolint:gocognit // one table 
 }
 
 // validationOrderCoreKnown are the cases above where minidyn still answers in another order than
-// DynamoDB Local (#243): the front ends check them ahead of core. Each moves out of this set when
+// DynamoDB Local (#243): ReturnConsumedCapacity is checked ahead of everything, and a
+// TransactWriteItems with an empty item reports the shape first. Each moves out of this set when
 // the check moves into core.
 var validationOrderCoreKnown = map[string]struct{}{
-	// UpdateItem, still checked ahead of core by its front ends: the unused names and values,
-	// before the problems of the update, RVOCCF after the table and the expression's problems, and
-	// the keys of the maps after the table
-	"UpdateSyntaxErrorUnusedValue": {}, "UpdateStaticErrorUnusedValue": {}, "UpdateUnusedNameOperandError": {},
-	"UpdateUnusedNameOverlap": {}, "UpdateUnusedNameParentheses": {}, "UpdateUnusedNameTwoClauses": {},
-	"UpdateUnusedValueConditionSyntax": {}, "UpdateUnusedValueOperandError": {}, "UpdateUnusedValueOverlap": {},
-	"UpdateUnusedValueParentheses": {}, "UpdateUnusedValueTwoClauses": {},
-	"UpdateRVOCCFMissingTable": {}, "UpdateRVOCCFSyntaxError": {}, "UpdateRVOCCFUndefinedValue": {},
-	"UpdateRVOCCFUnusedName": {}, "UpdateRVOCCFUnusedValue": {},
-	"UpdateBadPlaceholderNameKeyMissingTable": {}, "UpdateBadPlaceholderValueKeyMissingTable": {},
-	"UpdateLongNameKeyMissingTable": {}, "UpdateValuesWithoutExpressionMissingTable": {},
 	// ReturnConsumedCapacity, the last check of every operation
 	"PutBadCapacityMissingTable": {}, "UpdateBadCapacityMissingTable": {}, "DeleteBadCapacityMissingTable": {},
 	"GetBadCapacityMissingTable": {}, "QueryBadCapacityMissingTable": {}, "ScanBadCapacityMissingTable": {},

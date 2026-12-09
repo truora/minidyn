@@ -142,24 +142,6 @@ func NewTable(name string) *Table {
 	}
 }
 
-// ValidatePrimaryKeyMap checks the Key map of an UpdateItem (the front ends call it before the rest
-// of the request): first that its attribute names are not empty (#344) and its numbers are ones
-// DynamoDB stores, then that it contains exactly the table's primary key attribute names (hash and
-// range when defined) with values. GetItem and DeleteItem go through CheckedKeyOf, which makes the
-// same checks.
-func (t *Table) ValidatePrimaryKeyMap(key map[string]*types.Item) error {
-	if err := validateItemValues(key); err != nil {
-		return err
-	}
-
-	// every error leaves as a ValidationException, so a front end maps it without wrapping it again
-	if err := t.KeySchema.validatePrimaryKeyMap(t.AttributesDef, key); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
-	}
-
-	return nil
-}
-
 // IndexKind classifies a secondary index by name: "GSI" for a global secondary index,
 // "LSI" for a local one. It returns "" for the primary index or an unknown name. Used to
 // place per-index entries when reporting ConsumedCapacity at the INDEXES level.
@@ -759,8 +741,10 @@ const noLimit int64 = -1
 
 // UpdateTable applies the changes of an UpdateTable request. DynamoDB Local reads it in this order:
 // the entries of the index changes, then, when an index changes, the attribute definitions of the
-// request, then each index to create (its capacity, name, projection, key schema and key
-// attributes), and last the settings of the table. Nothing changes when a check fails.
+// request, then, when the table goes back to provisioned and the request changes indexes, the
+// indexes it keeps without capacity (#434), then each index to create (its capacity, name,
+// projection, key schema and key attributes), and last the settings of the table. Nothing changes
+// when a check fails.
 func (t *Table) UpdateTable(name string, in *types.UpdateTableInput) (*types.TableDescription, error) {
 	return t.updateTable(name, in, true)
 }
@@ -774,6 +758,11 @@ func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinit
 	}
 
 	definitions, err := t.updatedDefinitions(in, needDefinitions)
+	if err != nil {
+		return t.Description(name), err
+	}
+
+	err = t.validateIndexSet(in, onDemand)
 	if err != nil {
 		return t.Description(name), err
 	}
@@ -962,7 +951,9 @@ func (t *Table) validateTableUpdate(in *types.UpdateTableInput) (bool, error) {
 }
 
 // validateTableSettings checks the capacity and the limits of an UpdateTable request, which
-// DynamoDB reads after the indexes to create.
+// DynamoDB reads after the indexes to create. When the request changes indexes, the indexes the
+// table keeps without capacity were read before (see validateKeptIndexes); without index changes
+// they come last, as minidyn's own check.
 func (t *Table) validateTableSettings(in *types.UpdateTableInput, onDemand bool) error {
 	if err := t.validateTableThroughput(in, onDemand); err != nil {
 		return err
@@ -990,33 +981,46 @@ func (t *Table) validateTableThroughput(in *types.UpdateTableInput, onDemand boo
 		return validationError(msgNoTableThroughput)
 	}
 
+	// with index changes the kept indexes were read before the table's capacity (see
+	// validateKeptIndexes)
+	if len(in.GlobalSecondaryIndexUpdates) > 0 {
+		return nil
+	}
+
+	return t.validateKeptIndexes(in, onDemand)
+}
+
+// validateKeptIndexes checks, when the table goes back to provisioned, that every global index
+// that stays has capacity. DynamoDB Local reads it when the request changes indexes, after the
+// capacity the index updates give, the attribute definitions and the limit of global indexes,
+// and before the one of an index to create and the one of the table: it answers with the
+// missing-capacity text of CreateTable. Without index changes Local goes straight to the table
+// (and answers a 500 when that is fine), so minidyn's check, with the same text and a reason,
+// comes last. The index named is the smallest name, so it does not vary.
+func (t *Table) validateKeptIndexes(in *types.UpdateTableInput, onDemand bool) error {
 	if onDemand || !t.isOnDemand() {
 		return nil
 	}
 
-	// back to provisioned: every index that stays needs capacity. Local answers with a 500, so
-	// the text is borrowed from CreateTable and the reason says what happened here. The indexes
-	// are checked in name order so the one named does not vary.
-	names := make([]string, 0, len(t.Indexes))
-	for indexName := range t.Indexes {
-		names = append(names, indexName)
-	}
+	// only the smallest offending name is kept, so a valid switch allocates nothing
+	offending := ""
 
-	sort.Strings(names)
-
-	for _, indexName := range names {
-		idx := t.Indexes[indexName]
+	for indexName, idx := range t.Indexes {
 		if idx.typ != indexTypeGlobal || idx.provisionedThroughput != nil {
 			continue
 		}
 
-		if !gainsThroughput(indexName, in.GlobalSecondaryIndexUpdates) {
-			return validationError(msgNoGSIThroughput, "reason", "the table goes back to provisioned and the index has no capacity",
-				"index", indexName, "table", t.Name)
+		if (offending == "" || indexName < offending) && !gainsThroughput(indexName, in.GlobalSecondaryIndexUpdates) {
+			offending = indexName
 		}
 	}
 
-	return nil
+	if offending == "" {
+		return nil
+	}
+
+	return validationError(msgNoGSIThroughput, "reason", "the table goes back to provisioned and the index has no capacity",
+		"index", offending, "table", t.Name)
 }
 
 // gainsThroughput reports whether the changes give the index capacity, or drop it.
@@ -1333,14 +1337,26 @@ func (t *Table) validateGlobalIndexCount(changes []*types.GlobalSecondaryIndexUp
 	return nil
 }
 
+// validateIndexSet checks the indexes of the table as the request leaves them, once the attribute
+// definitions are read and before any index to create: the number of global indexes, then, when
+// the table goes back to provisioned and the request changes indexes, the ones it keeps without
+// capacity (#434).
+func (t *Table) validateIndexSet(in *types.UpdateTableInput, onDemand bool) error {
+	if err := t.validateGlobalIndexCount(in.GlobalSecondaryIndexUpdates); err != nil {
+		return err
+	}
+
+	if len(in.GlobalSecondaryIndexUpdates) == 0 {
+		return nil
+	}
+
+	return t.validateKeptIndexes(in, onDemand)
+}
+
 // buildCreatedIndexes builds, without registering them, the indexes the changes create, checking
 // each one against the attribute definitions the table has once the request applies.
 func (t *Table) buildCreatedIndexes(changes []*types.GlobalSecondaryIndexUpdate, definitions map[string]string, onDemand bool) (map[string]*index, error) {
 	created := map[string]*index{}
-
-	if err := t.validateGlobalIndexCount(changes); err != nil {
-		return nil, err
-	}
 
 	for _, change := range changes {
 		if change.Create == nil {
@@ -3840,16 +3856,21 @@ func buildUpdateItemReturnAttributes(rv *string, paths [][]language.PathElement,
 
 // Update updates an item in the table based on the input
 func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional writes, interpreter update, GSI updates
-	// minidyn reports ReturnValues, then the Key, then the numbers of the expression values, then
-	// RVOCCF, then the placeholders. DynamoDB Local reports ReturnValues, the Key and the
-	// numbers first too, but puts RVOCCF after the unused names and values and the undefined
-	// placeholders; see #243.
+	// DynamoDB Local reports ReturnValues, the legacy parameters (#156), the names or values sent
+	// with no expression to use them, the key, the keys of the placeholders, the numbers and sizes
+	// of the values, the update expression in full, the condition, the names and values no
+	// expression uses, and only then RVOCCF (#243).
 	if err := ValidateUpdateItemReturnValues(input.ReturnValues); err != nil {
 		return nil, err
 	}
 
-	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
 	if err := ValidateLegacyParameters(input.Legacy); err != nil {
+		return nil, err
+	}
+
+	// The update's text is "" when it was not sent, which EmptyExpressions tells from one sent as "".
+	if err := validateMapsNeedExpression(input.EmptyExpressions|types.EmptyOf(input.ConditionExpression, types.ConditionExpr),
+		input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
 		return nil, err
 	}
 
@@ -3858,14 +3879,13 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, keyErr
 	}
 
-	// DynamoDB reports the numbers and sizes of the values, the entries of ExpressionAttributeNames
-	// and the size of the SET and ADD operands before RVOCCF, the unused names and values and the
-	// condition.
-	if err := t.ValidateUpdateLimits(input); err != nil {
+	if err := validatePlaceholderKeys(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
 		return nil, err
 	}
 
-	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
+	// The numbers and sizes of the values, the entries of ExpressionAttributeNames and the size of
+	// the SET and ADD operands come before the expressions' own problems.
+	if err := t.validateUpdateLimits(input); err != nil {
 		return nil, err
 	}
 
@@ -3882,9 +3902,19 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
-	// DynamoDB Local reports a nested key path of the condition first, then a target on the
-	// table's key, then a nested key path of the update (#322).
+	// DynamoDB Local reports, after the expressions' own problems: a name or a value no expression
+	// uses, a nested key path of the condition, RVOCCF, a target on the table's key, then a nested
+	// key path of the update (#243, #322).
+	expressions := []string{input.UpdateExpression, derefString(input.ConditionExpression)}
+	if err := validateUnusedPlaceholders(input.ExpressionAttributeNames, input.ExpressionAttributeValues, expressions, expressions); err != nil {
+		return nil, err
+	}
+
 	if err := t.validateNestedKeyPathsInCondition(input.ExpressionAttributeNames, input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
+	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
 		return nil, err
 	}
 

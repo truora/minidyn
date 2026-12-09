@@ -140,12 +140,14 @@ func TestConditionComparesNumbersExactly(t *testing.T) {
 	other := "12345678901234567890123456789012345679"
 
 	for cond, want := range map[string]bool{"n = :same": true, "n = :other": false, "n < :other": true, "n >= :other": false} {
+		_, used := usedOnly(nil, map[string]*types.Item{":s": {S: new("v")}, ":same": {N: new(digits38)}, ":other": {N: new(other)}}, "SET s = :s", cond)
+
 		_, err := table.Update(&types.UpdateItemInput{
 			TableName:                 &table.Name,
 			Key:                       numberPrecisionKey(),
 			ConditionExpression:       &cond,
 			UpdateExpression:          "SET s = :s",
-			ExpressionAttributeValues: map[string]*types.Item{":s": {S: new("v")}, ":same": {N: new(digits38)}, ":other": {N: new(other)}},
+			ExpressionAttributeValues: used,
 		})
 		if want {
 			require.NoError(t, err, cond)

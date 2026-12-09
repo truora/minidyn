@@ -24,10 +24,9 @@ const (
 
 // ValidateExpressionKeys is the part of ValidateExpressionAttributes that DynamoDB Local runs
 // before the numbers, the sizes and the expressions of a request: names, then values, sent with
-// no expression to use them, then the keys of the names and of the values. UpdateItem calls it
-// directly, ahead of the limits it checks itself, TransactGetItems calls it for each item, and
-// GetItem calls it before its projection. PutItem and DeleteItem run the two parts at their own
-// places in DynamoDB's order (#243). A TransactWriteItems gets the same order from
+// no expression to use them, then the keys of the names and of the values. TransactGetItems calls
+// it for each item, and GetItem calls it before its projection. PutItem, DeleteItem and UpdateItem
+// run the two parts at their own places in DynamoDB's order (#243). A TransactWriteItems gets the same order from
 // ValidateWriteValues, whose validateWriteItemKeys checks the keys of each item, so it does not
 // call it (#140).
 //
@@ -50,9 +49,12 @@ func ValidateExpressionKeys(empty types.ExpressionSet, exprNames map[string]stri
 }
 
 // validateMapsNeedExpression is the first part of ValidateExpressionKeys, for a write whose values
-// are the core's: names, then values, sent with no expression to use them. PutItem and DeleteItem
-// run it ahead of ReturnValuesOnConditionCheckFailure, and the keys of the maps after it and after
-// the key of the item (#243).
+// are the core's: names, then values, sent with no expression to use them. PutItem, DeleteItem and
+// UpdateItem run it ahead of the key. Then, as Local does (#243): PutItem checks the key,
+// ReturnValuesOnConditionCheckFailure and the keys of the placeholders; DeleteItem checks
+// ReturnValuesOnConditionCheckFailure, the key and the keys of the placeholders; UpdateItem
+// checks the key and the keys of the placeholders, and ReturnValuesOnConditionCheckFailure near
+// the end, after the nested key path of the condition.
 func validateMapsNeedExpression(empty types.ExpressionSet, exprNames map[string]string, exprValues map[string]*types.Item, genericExpressions ...string) error {
 	if !mapsWithoutExpression(empty, exprNames, len(exprValues), genericExpressions) {
 		return nil

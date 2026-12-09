@@ -8,8 +8,10 @@ const (
 	msgEmptyValues = "ExpressionAttributeValues must not be empty"
 )
 
-// ValidateEmptyAttributeMaps is the first check DynamoDB Local runs on the expressions of a
-// request, ahead of the key, the limits, the legacy parameters and the placeholders (#336): an
+// ValidateEmptyAttributeMaps is the check DynamoDB Local runs first on the expressions of a
+// request, ahead of the limits and the placeholders (#336); an UpdateItem with a map sent as {}
+// shows that Local looks at the table, ReturnValues, the legacy parameters and the key before it
+// (known cases of #243, still checked by the front ends ahead of the table): an
 // ExpressionAttributeNames or an ExpressionAttributeValues that is sent and empty ({}, not null)
 // next to an expression is an error, the names first. namesEmpty and valuesEmpty are that (a front
 // end passes EmptyMap of the map, or false for an operation without it), and sent says the request

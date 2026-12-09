@@ -50,7 +50,7 @@ types     (internal item form types.Item, errors, types.WithDetail)
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the shared pre-check (`core.ValidateExpressionAttributes`)</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the shared pre-checks of a transaction's items and of a BatchGetItem (`core.ValidateExpressionAttributes`, `core.ValidateProjectionAttributes`); PutItem, UpdateItem, DeleteItem and GetItem check their placeholders in `core`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -114,8 +114,12 @@ ADRs for the layers:
 
 - **Decision:** anything both front ends need goes in `core` (or `capacity`).
   - A front-end-only change is allowed only for SDK or JSON mapping. The
-    placeholder pre-check that runs before the rest of `core` is
-    `core.ValidateExpressionAttributes`, shared by both (#399).
+    placeholder pre-check that runs before the rest of `core` is left only for
+    the items of a transaction: `core.ValidateExpressionAttributes`, shared by
+    both (#399), and for a BatchGetItem, whose front ends still run
+    `core.ValidateProjectionAttributes` (unused names) before the table lookup.
+    PutItem, UpdateItem, DeleteItem and GetItem check their placeholders in
+    `core` (#243).
   - A change in one front end needs the same change, and the same test, in the
     other.
   - A new request-level check belongs in `core`, unless it is about the shape
@@ -139,7 +143,9 @@ ADRs for the layers:
   - an `ExpressionAttributeNames` or `ExpressionAttributeValues` sent as `{}`
     next to an expression, whatever its text (#336,
     `core.ValidateEmptyAttributeMaps`): names first, right after the table name
-    for a Get, Put, Update and Delete; for a BatchGet per table, in
+    for a Get, Put, Update and Delete (for an UpdateItem Local looks at the
+    table, ReturnValues, the legacy parameters and the key first: known cases
+    of #243, left for the step that moves this check into `core`); for a BatchGet per table, in
     `batchGetTable`; after the table lookup, the Limit (Query) and the index
     for a Query or Scan (`Table.ValidateSearchPresent`); per item for a
     transaction, in `ValidateWriteValues`;
@@ -231,9 +237,9 @@ ADRs for the layers:
     `expression size: N`, an update and a projection do not). A placeholder
     key is rejected when empty (`The expression attribute map contains an empty
     key;`), over 255 bytes or not `#`/`:` and letters, digits and `_`
-    (`interpreter.PlaceholderKeyProblem`), by `core` for a Query or Scan and by
-    the front ends' pre-check for the rest, which runs it before the unused
-    names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
+    (`interpreter.PlaceholderKeyProblem`), by `core` for every operation but
+    the items of a transaction and a BatchGetItem, which the front ends'
+    pre-check checks before the unused names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
     over 2 MiB each, a key counted with its value
     (`core.validateExpressionAttributesSize`), come after the keys and the
     numbers and before every expression. A string counts by its bytes and a number
@@ -242,7 +248,7 @@ ADRs for the layers:
     plus one, and one more if negative, up to 21; zero is one byte), as Local does, a
     number set by the sum of its members
     (`TestE2E_ExpressionValuesNumberSetSize`). An UpdateItem checks its keys
-    (`core.ValidateExpressionKeys`, called by each front end) before `ValidateUpdateLimits`,
+    (`validatePlaceholderKeys`, in `core.Table.Update`) before `validateUpdateLimits`,
     and `ValidateWriteValues` checks those of each transaction item right after
     its operation count and before its numbers. A GetItem checks them and its
     projection before its key, a BatchGetItem after its keys, and a
@@ -258,9 +264,7 @@ ADRs for the layers:
     the mixed-parameter error ("Can not use both expression and non-expression
     parameters in the same request") and so where it first looks at them: right after
     `ReturnValues` in a `PutItem`, `UpdateItem` and `DeleteItem` (after the table
-    lookup, and ahead of the placeholders, which the front ends otherwise check before the
-    table lookup; an `UpdateItem` with a legacy parameter looks the table up first, so a
-    missing table is `ResourceNotFoundException` ahead of RVOCCF and the placeholders), after the format of the table name in a `GetItem`,
+    lookup, and ahead of the placeholders), after the format of the table name in a `GetItem`,
     before everything in a `BatchGetItem` (`ReturnConsumedCapacity` and the emulated
     failure included: Local ignores an invalid `ReturnConsumedCapacity` there, and D13
     puts the emulated failure after the validation of the input), after the index in a `Query` (`Limit` is first) and after the
@@ -597,8 +601,13 @@ ADRs for the layers:
     accepted, and the last entry wins. Then, when it creates an index, the
     number of global indexes (#342): a table that has 20 can't take another
     (`LimitExceededException`, "Number of global secondary indexes exceeds
-    per-table limit"; the one-index-per-request check came before). Then each
-    index to create: its capacity (on a provisioned table), name (3 to 255
+    per-table limit"; the one-index-per-request check came before). Then, when
+    the table goes back to provisioned and the request changes indexes, the
+    indexes it keeps without capacity (#434, `validateKeptIndexes`: "No
+    provisioned throughput specified for the global secondary index"); with no
+    index changes Local goes straight to the table, and a kept index with a
+    fine table capacity is a Local 500, so minidyn's own check stays last
+    there. Then each index to create: its capacity (on a provisioned table), name (3 to 255
     letters, digits, `_`, `-`, `.`), projection (as below), key schema shape and
     key attributes. Then the settings of the table (capacity, then the
     on-demand limits). A problem with an index change is reported ahead of one
@@ -672,10 +681,11 @@ ADRs for the layers:
   pre-check of unused names and values, ReturnValuesOnConditionCheckFailure
   and ReturnConsumedCapacity before `core`, in an order Local does not use.
   Query and Scan have no pre-check any more (#242): `SearchData` orders every
-  check. Step 1 moved PutItem, DeleteItem and GetItem: the checks live in
-  `core.Table.Put`, `Delete` and `GetItem` (`validateMapsNeedExpression`,
-  `validatePlaceholderKeys`, `validateUnusedPlaceholders`), shared by both
-  front ends, in the order Local answers them:
+  check. Step 1 moved PutItem, DeleteItem and GetItem, and step 2 UpdateItem:
+  the checks live in `core.Table.Put`, `Delete`, `GetItem` and `Update`
+  (`validateMapsNeedExpression`, `validatePlaceholderKeys`,
+  `validateUnusedPlaceholders`), shared by both front ends, in the order Local
+  answers them:
   - PutItem: the table, ReturnValues, names or values sent with no condition,
     the item's numbers and size, its key values and missing key, RVOCCF, the
     keys of the placeholders, the numbers of the condition values, the
@@ -683,6 +693,14 @@ ADRs for the layers:
   - DeleteItem: the table, ReturnValues, names or values sent with no
     condition, RVOCCF, the key, the keys of the placeholders, the numbers, the
     condition's own problems, then the unused names and values.
+  - UpdateItem: the table, ReturnValues, the legacy parameters, names or
+    values sent with no expression (before the key), the key, the keys of the
+    placeholders, the numbers, sizes and name entries (`validateUpdateLimits`),
+    the update expression's own problems (syntax, static errors, operands,
+    overlapping paths, redundant parentheses, a clause used twice), then the
+    condition's, the names and values it and the update do not use, a nested
+    key path of the condition, RVOCCF, a target on the table's key and a
+    nested key path of the update.
   - GetItem: names sent with no projection (before the table; a front end
     calls `core.ValidateReadNamesNeedProjection`), the table, the keys of the
     names, the projection's own problems, the unused names, then the key. The
@@ -705,13 +723,19 @@ ADRs for the layers:
   (`interpreter.UnusedPlaceholders`, shared with Query and Scan): `#aa` does
   not use `#a`.
 
-  Still open: UpdateItem and the transaction items keep the front-end
+  Still open: the transaction items and a BatchGetItem keep the front-end
   pre-check (`core.ValidateExpressionAttributes`, with its skips for a list
-  index, an undefined value and the operator limits), so an update with an
-  unused name or value and a problem of its own reports the unused one, and
-  RVOCCF and the bad placeholder keys come before the table (step 2); a bad
+  index, an undefined value and the operator limits;
+  `core.ValidateProjectionAttributes` for a BatchGetItem, before the table
+  lookup), so a transaction item with an
+  unused name or value and a problem of its own reports the unused one; a bad
   ReturnConsumedCapacity is still reported first by every operation, where
-  Local reports it after every other check, even the table (step 3).
+  Local reports it after every other check, even the table (step 3). The
+  names or values map sent as `{}` (`core.ValidateEmptyAttributeMaps`) is
+  still checked by both front ends ahead of the table, so an UpdateItem with
+  one reports it before a missing table, a bad ReturnValues, a wrong key and a
+  legacy `Expected`, where Local reports those first (known cases of
+  `TestE2E_ValidationOrderUpdateSteps`, for step 3).
   `TestE2E_ValidationOrderCore` keeps the open cases as known issues.
 - **Why:** with per-item checks, the same bad request passes on an empty table
   and fails on a full one, and the error depends on the data.

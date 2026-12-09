@@ -133,43 +133,34 @@ func TestDeleteItemConditionMatchingOtherItemFails(t *testing.T) {
 	require.NotEmpty(t, out.Item, "B must not be deleted")
 }
 
-// UpdateItem, the one operation whose front end still checks the mode ahead of the table lookup
-// (#243): with several invalid inputs at once the mode enum message wins over an undeclared
-// expression name, and also on a missing table (pinned current behavior, which DynamoDB Local does
-// not share). It does not send an invalid ReturnValues here: it reports that first (see
-// TestUpdateItemInvalidReturnValues). PutItem and DeleteItem answer in Local's order and have
-// their own tests (#226, #243).
-func TestReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) {
+// UpdateItem reports the table, then ReturnValues, then the problems of its expressions, and the
+// mode last, as DynamoDB Local does (#243): a missing table and an undeclared expression name
+// come before an invalid ReturnValuesOnConditionCheckFailure.
+func TestUpdateItemReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) {
 	ctx := context.Background()
-	key := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: "001"}}
-	cond := aws.String("#undeclared = :v")
-	vals := map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberS{Value: "x"}}
+	cli := setupClient(tableName)
 
-	ops := map[string]func(cli FakeClient, table string) error{
-		"UpdateItem": func(cli FakeClient, table string) error {
-			_, err := cli.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-				TableName: aws.String(table), Key: key, ConditionExpression: cond,
-				UpdateExpression:                    aws.String("SET #n = :v"),
-				ExpressionAttributeNames:            map[string]string{"#n": "name"},
-				ExpressionAttributeValues:           vals,
-				ReturnValuesOnConditionCheckFailure: "BOGUS",
-			})
+	require.NoError(t, ensurePokemonTable(cli))
+	putPokemon(t, cli, "001", "Bulbasaur")
 
-			return err
-		},
-	}
-
-	for name, op := range ops {
-		t.Run(name, func(t *testing.T) {
-			cli := setupClient(tableName)
-
-			require.NoError(t, ensurePokemonTable(cli))
-			putPokemon(t, cli, "001", "Bulbasaur")
-
-			require.ErrorContains(t, op(cli, tableName), bogusModeMessage)
-			require.ErrorContains(t, op(cli, "missing"), bogusModeMessage)
+	update := func(table, cond string, returnValues dynamodbtypes.ReturnValue) error {
+		_, err := cli.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName: aws.String(table), Key: map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: "001"}},
+			ConditionExpression:                 aws.String(cond),
+			UpdateExpression:                    aws.String("SET #n = :v"),
+			ExpressionAttributeNames:            map[string]string{"#n": "name"},
+			ExpressionAttributeValues:           map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberS{Value: "x"}},
+			ReturnValues:                        returnValues,
+			ReturnValuesOnConditionCheckFailure: "BOGUS",
 		})
+
+		return err
 	}
+
+	require.ErrorContains(t, update(tableName, "#undeclared = :v", ""), "An expression attribute name used in the document path is not defined")
+	require.ErrorContains(t, update(tableName, "#n = :v", ""), bogusModeMessage)
+	require.ErrorContains(t, update(tableName, "#n = :v", "BOGUS"), "Return values set to invalid value")
+	require.ErrorContains(t, update("missing", "#n = :v", ""), "Cannot do operations on a non-existent table")
 }
 
 // DeleteItem reports the table, then ReturnValues, then the mode, as DynamoDB Local does, and the

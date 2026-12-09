@@ -42,11 +42,13 @@ func ValidateLegacyParameters(legacy types.LegacyParameters) error {
 	return nil
 }
 
-// validateUpdateLegacyParameters is ValidateLegacyParameters for an UpdateItem, which DynamoDB Local
-// answers in two ways (#243). A legacy parameter next to an expression (a non-empty UpdateExpression
-// or ConditionExpression: one sent as "" is read at its syntax step) is Local's own error, "Can not
-// use both expression and non-expression parameters in the same request", which lists the legacy
-// parameters and the expressions present, the legacy ones by name order. Local accepts one with no
+// validateWriteLegacyParameters is ValidateLegacyParameters for an UpdateItem, a PutItem or a
+// DeleteItem, which DynamoDB Local answers in two ways (#243, #447; a Put and a Delete pass no
+// update expression: update is "" and updateSentEmpty false). A legacy parameter next to an
+// expression (a non-empty UpdateExpression or ConditionExpression: one sent as "" is read at its
+// syntax step) is Local's own error, "Can not use both expression and non-expression parameters in
+// the same request", which lists the legacy parameters and the expressions present, the legacy ones
+// as AttributeUpdates, Expected, ConditionalOperator (probed). Local accepts one with no
 // expression, so minidyn's rejection of it (ValidateLegacyParameters) stands, and it stays behind
 // the names and values sent with no expression to use them, which Local reports for such a request.
 // An expression sent as "" is no expression for the mixed-parameter error: with a legacy parameter
@@ -55,7 +57,7 @@ func ValidateLegacyParameters(legacy types.LegacyParameters) error {
 // sent as ""). With a non-empty expression beside it, the mixed-parameter error lists only the
 // non-empty ones: an UpdateExpression "" next to a ConditionExpression is still the mixed error,
 // with {ConditionExpression} (probed, TestE2E_UpdateLegacyParameterWithEmptyExpression).
-func validateUpdateLegacyParameters(legacy types.LegacyParameters, update string, updateSentEmpty bool, condition *string) error {
+func validateWriteLegacyParameters(legacy types.LegacyParameters, update string, updateSentEmpty bool, condition *string) error {
 	if !legacy.AttributeUpdates && !legacy.ConditionalOperator && !legacy.Expected {
 		return ValidateLegacyParameters(legacy)
 	}
@@ -84,12 +86,12 @@ func validateUpdateLegacyParameters(legacy types.LegacyParameters, update string
 		present = append(present, "AttributeUpdates")
 	}
 
-	if legacy.ConditionalOperator {
-		present = append(present, "ConditionalOperator")
-	}
-
 	if legacy.Expected {
 		present = append(present, "Expected")
+	}
+
+	if legacy.ConditionalOperator {
+		present = append(present, "ConditionalOperator")
 	}
 
 	return validationError("Can not use both expression and non-expression parameters in the same request: "+

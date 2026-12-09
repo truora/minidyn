@@ -145,8 +145,8 @@ func TestE2E_UpdateLegacyParameterWithEmptyExpression(t *testing.T) {
 	}
 }
 
-// The same on PutItem and DeleteItem, which keep minidyn's own text for a legacy parameter next to an
-// expression: Local reports the empty ConditionExpression, minidyn its rejection of Expected (#447).
+// The same on PutItem and DeleteItem: Local reports the empty ConditionExpression, and so does minidyn
+// (#447).
 func TestE2E_PutDeleteLegacyParameterWithEmptyExpression(t *testing.T) {
 	key := capacityKey("k1")
 	tbl := aws.String(parityPokemonTable)
@@ -170,6 +170,6 @@ func TestE2E_PutDeleteLegacyParameterWithEmptyExpression(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2EKnown(t, "#447", wclRun(true, tt.call)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, wclRun(true, tt.call)) })
 	}
 }

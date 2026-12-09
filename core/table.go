@@ -3790,14 +3790,13 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
-	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
-	if err := ValidateLegacyParameters(input.Legacy); err != nil {
+	// Names or values with no condition to use them come right after ReturnValues, ahead of the
+	// legacy parameters (#243), which come ahead of the item (#156, #447).
+	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), input.ExpressionAttributeNames, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
 		return nil, err
 	}
 
-	// Names or values with no condition to use them come right after the legacy parameters, ahead
-	// of the item (#243).
-	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), input.ExpressionAttributeNames, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
+	if err := validateWriteLegacyParameters(input.Legacy, "", false, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 
@@ -4017,7 +4016,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
-	if err := validateUpdateLegacyParameters(input.Legacy, input.UpdateExpression, input.EmptyExpressions.Has(types.UpdateExpr), input.ConditionExpression); err != nil {
+	if err := validateWriteLegacyParameters(input.Legacy, input.UpdateExpression, input.EmptyExpressions.Has(types.UpdateExpr), input.ConditionExpression); err != nil {
 		return nil, err
 	}
 
@@ -4202,16 +4201,15 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
-	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
-	if err := ValidateLegacyParameters(input.Legacy); err != nil {
+	aliases := deleteAliases(input.ExpressionAttributeNames)
+
+	// DeleteItem reports names or values with no condition to use them, then the legacy parameters
+	// (#156, #447), then RVOCCF, then the key, and then the keys of the placeholders (#243).
+	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), aliases, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
 		return nil, err
 	}
 
-	aliases := deleteAliases(input.ExpressionAttributeNames)
-
-	// DeleteItem reports names or values with no condition to use them, then RVOCCF, then the key,
-	// and then the keys of the placeholders (#243).
-	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), aliases, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
+	if err := validateWriteLegacyParameters(input.Legacy, "", false, input.ConditionExpression); err != nil {
 		return nil, err
 	}
 

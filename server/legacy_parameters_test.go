@@ -12,7 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const legacyMessage = "minidyn does not support the legacy parameter "
+const (
+	legacyMessage = "minidyn does not support the legacy parameter "
+	// mixedMessage is DynamoDB Local's answer to a legacy parameter next to a ConditionExpression (#447).
+	mixedMessage = "Can not use both expression and non-expression parameters in the same request: " +
+		"Non-expression parameters: {Expected} Expression parameters: {ConditionExpression}"
+	namesWithoutExpressionMessage = "ExpressionAttributeNames can only be specified when using expressions"
+)
 
 func legacyCondition(value string) ddbtypes.Condition {
 	return ddbtypes.Condition{
@@ -283,9 +289,15 @@ func TestServerLegacyParametersComeBeforeThePlaceholders(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"PutUndeclaredName", puts("orders", func(in *dynamodb.PutItemInput) { in.ConditionExpression = undeclared }), legacyMessage + "Expected"},
-		{"PutUnusedName", puts("orders", func(in *dynamodb.PutItemInput) { in.ExpressionAttributeNames = unused }), legacyMessage + "Expected"},
-		{"PutBadNameKey", puts("orders", func(in *dynamodb.PutItemInput) { in.ExpressionAttributeNames = badKey }), legacyMessage + "Expected"},
+		// Local reports names sent with no condition ahead of the legacy parameter, which it accepts
+		// alone, and the mixed-parameter error ahead of the placeholders of a condition (#447).
+		{"PutUndeclaredName", puts("orders", func(in *dynamodb.PutItemInput) { in.ConditionExpression = undeclared }), mixedMessage},
+		{"PutUnusedName", puts("orders", func(in *dynamodb.PutItemInput) { in.ExpressionAttributeNames = unused }), namesWithoutExpressionMessage},
+		{"PutBadNameKey", puts("orders", func(in *dynamodb.PutItemInput) { in.ExpressionAttributeNames = badKey }), namesWithoutExpressionMessage},
+		// An expression sent as "" is no expression for the mixed-parameter error: Local reports its
+		// own error, not the legacy parameter's.
+		{"PutEmptyCondition", puts("orders", func(in *dynamodb.PutItemInput) { in.ConditionExpression = aws.String("") }), "Invalid ConditionExpression: The expression can not be empty"},
+		{"DeleteEmptyCondition", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ConditionExpression = aws.String("") }), "Invalid ConditionExpression: The expression can not be empty"},
 		{"PutUnusedNameMissingTable", puts("missing", func(in *dynamodb.PutItemInput) { in.ExpressionAttributeNames = unused }), "ResourceNotFoundException"},
 		{"PutBadNameKeyMissingTable", puts("missing", func(in *dynamodb.PutItemInput) { in.ExpressionAttributeNames = badKey }), "ResourceNotFoundException"},
 		{"PutUnusedNameBadReturnValues", puts("orders", func(in *dynamodb.PutItemInput) {
@@ -303,10 +315,10 @@ func TestServerLegacyParametersComeBeforeThePlaceholders(t *testing.T) {
 		{"UpdateBadReturnValuesMissingTable", updates("missing", func(in *dynamodb.UpdateItemInput) { in.ReturnValues = "FOO" }), "ResourceNotFoundException"},
 		// Local reports names sent with no expression ahead of the legacy parameter, which it accepts
 		// when no expression is next to it (#243).
-		{"UpdateUnusedName", updates("orders", func(in *dynamodb.UpdateItemInput) { in.ExpressionAttributeNames = unused }), "ExpressionAttributeNames can only be specified when using expressions"},
-		{"DeleteUndeclaredName", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ConditionExpression = undeclared }), legacyMessage + "Expected"},
-		{"DeleteUnusedName", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = unused }), legacyMessage + "Expected"},
-		{"DeleteBadNameKey", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = badKey }), legacyMessage + "Expected"},
+		{"UpdateUnusedName", updates("orders", func(in *dynamodb.UpdateItemInput) { in.ExpressionAttributeNames = unused }), namesWithoutExpressionMessage},
+		{"DeleteUndeclaredName", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ConditionExpression = undeclared }), mixedMessage},
+		{"DeleteUnusedName", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = unused }), namesWithoutExpressionMessage},
+		{"DeleteBadNameKey", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = badKey }), namesWithoutExpressionMessage},
 		{"DeleteUnusedNameMissingTable", deletes("missing", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = unused }), "ResourceNotFoundException"},
 		{"DeleteBadNameKeyMissingTable", deletes("missing", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = badKey }), "ResourceNotFoundException"},
 		{"DeleteUnusedNameBadReturnValues", deletes("orders", func(in *dynamodb.DeleteItemInput) {

@@ -2,7 +2,6 @@ package core
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -85,33 +84,16 @@ func TestValidateExpressionKeysSentEmpty(t *testing.T) {
 		"ExpressionAttributeNames contains invalid key: Syntax error; key: \"bad\"")
 }
 
-func TestValidateExpressionAttributesUnused(t *testing.T) {
-	require.NoError(t, ValidateExpressionAttributes(0, nil, nil))
-	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, []string{":v"}, "#a = :v"))
-
-	requireAttrValidation(t, ValidateExpressionAttributes(0, map[string]string{"#z": "z", "#a": "a", "#u": "u"}, nil, "#u = b"),
-		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a, #z}")
-
-	// Names are reported before values.
-	requireAttrValidation(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, []string{":v"}, "b = c"),
-		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}")
-	requireAttrValidation(t, ValidateExpressionAttributes(0, nil, []string{":y", ":x"}, "b = c"),
-		"Value provided in ExpressionAttributeValues unused in expressions: keys: {:x, :y}")
-}
-
-// What the core reports later (an undefined placeholder, an oversized or blank text, a bad list
-// index, an empty name) comes ahead of an unused name or value, so these checks stay silent.
-func TestValidateExpressionAttributesLeavesToTheCore(t *testing.T) {
-	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, "b = :nope"))
-	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, nil, "#nope = b"))
-	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, "a[x] = b"))
-	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, " "))
-	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": ""}, nil, "b = c"))
-	require.NoError(t, ValidateExpressionAttributes(0, nil, []string{":v"}, strings.Repeat("a", 4097)))
+// What the core reports later (an undeclared name, an oversized or blank text, a bad list index, an
+// empty name) comes ahead of an unused name, so this check stays silent.
+func TestValidateProjectionAttributesLeavesToTheCore(t *testing.T) {
+	require.NoError(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "#nope, b"))
+	require.NoError(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "a[x]"))
+	require.NoError(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, " "))
+	require.NoError(t, ValidateProjectionAttributes(0, map[string]string{"#a": ""}, "b"))
+	require.NoError(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, strings.Repeat("a", 4097)))
 
 	// An expression sent as "" is reported by the core at its syntax step, like a blank one.
-	require.NoError(t, ValidateExpressionAttributes(types.ConditionExpr, nil, []string{":u"}, ""))
-	require.NoError(t, ValidateExpressionAttributes(types.ConditionExpr, map[string]string{"#u": "x"}, nil, ""))
 	require.NoError(t, ValidateProjectionAttributes(types.ProjectionExpr, map[string]string{"#u": "x"}, ""))
 
 	// Only the sent one: the same names with no expression at all are an error.
@@ -119,68 +101,18 @@ func TestValidateExpressionAttributesLeavesToTheCore(t *testing.T) {
 		"ExpressionAttributeNames can only be specified when using expressions | keys: {#u}")
 }
 
-// Two targets of an update that overlap or conflict are reported by the core ahead of an unused
-// name or value (#435), so the pre-check stays silent for them, and still reports an unused one
-// for targets that are fine.
-func TestValidateExpressionAttributesUpdateTargetsSilenceUnused(t *testing.T) {
-	names, values := map[string]string{"#u": "u"}, []string{":v", ":u"}
-
-	require.NoError(t, ValidateExpressionAttributes(0, names, []string{":v"}, "SET a = :v, a.b = :v"))
-	require.NoError(t, ValidateExpressionAttributes(0, nil, values, "SET a[0] = :v, a.b = :v"))
-	require.NoError(t, ValidateExpressionAttributes(0, names, values, "REMOVE a, a.b", "c = :v"))
-	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, []string{":v", ":u"}, "SET #a = :v, a.b = :v"))
-
-	requireAttrValidation(t, ValidateExpressionAttributes(0, names, []string{":v"}, "SET a = :v, b = :v"),
-		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}")
-	requireAttrValidation(t, ValidateExpressionAttributes(0, nil, values, "SET a = :v, b = :v"),
-		"Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}")
-}
-
-// An expression over the operator limits is reported later by the core, ahead of an unused name,
-// so the pre-check stays silent for it (#387). A projection has no operators to count, so the same
-// unused name is reported.
-func TestValidateExpressionAttributesOperatorLimitSilencesUnused(t *testing.T) {
-	values := make([]string, 0, 101)
-	operands := make([]string, 0, 101)
-
-	for i := range 101 {
-		key := fmt.Sprintf(":v%d", i)
-		values = append(values, key)
-		operands = append(operands, key)
-	}
-
-	inOver := "a IN (" + strings.Join(operands, ", ") + ")"
-	names := map[string]string{"#unused": "u"}
-
-	require.NoError(t, ValidateExpressionAttributes(0, names, values, inOver))
-	// 151 comparisons and 150 ANDs: 301 operators, one over the limit.
-	require.NoError(t, ValidateExpressionAttributes(0, names, []string{":v0"}, balancedAnd(151)))
-	// 150 comparisons and 149 ANDs: 299 operators, within it, so the unused name is reported.
-	requireAttrValidation(t, ValidateExpressionAttributes(0, names, []string{":v0"}, balancedAnd(150)),
-		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#unused}")
-
-	requireAttrValidation(t, ValidateProjectionAttributes(0, names, "a, b"),
-		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#unused}")
-}
-
-// balancedAnd joins n comparisons with AND as a balanced tree. Parentheses are not operators, so
-// it has 2n-1 operators while nesting only about log2(n) deep, which fits TinyGo's stack.
-func balancedAnd(n int) string {
-	if n == 1 {
-		return "a = :v0"
-	}
-
-	return "(" + balancedAnd(n/2) + ") AND (" + balancedAnd(n-n/2) + ")"
-}
-
-// A projection is checked like any expression, but it has no operators, so the operator limits
-// never silence an unused name (#387).
+// A ProjectionExpression has no operators, so the operator limits never silence an unused name
+// (#387), and the names are reported in order of the lowest key.
 func TestValidateProjectionAttributes(t *testing.T) {
 	require.NoError(t, ValidateProjectionAttributes(0, nil, ""))
 	require.NoError(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "#a, b"))
 
 	requireAttrValidation(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "b"),
 		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}")
+	requireAttrValidation(t, ValidateProjectionAttributes(0, map[string]string{"#z": "z", "#a": "a", "#u": "u"}, "#u, b"),
+		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a, #z}")
+	requireAttrValidation(t, ValidateProjectionAttributes(0, map[string]string{"#unused": "u"}, "a, b"),
+		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#unused}")
 }
 
 // A projection the core rejects (its syntax, a reserved word, an undeclared name, paths that overlap

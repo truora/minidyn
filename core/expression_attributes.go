@@ -22,13 +22,12 @@ const (
 	MsgInvalidValueKey           = "ExpressionAttributeValues contains invalid key"
 )
 
-// ValidateExpressionKeys is the part of ValidateExpressionAttributes that DynamoDB Local runs
-// before the numbers, the sizes and the expressions of a request: names, then values, sent with
-// no expression to use them, then the keys of the names and of the values. TransactGetItems calls
-// it for each item, and GetItem calls it before its projection. PutItem, DeleteItem and UpdateItem
-// run the two parts at their own places in DynamoDB's order (#243). A TransactWriteItems gets the same order from
-// ValidateWriteValues, whose validateWriteItemKeys checks the keys of each item, so it does not
-// call it (#140).
+// ValidateExpressionKeys is the check DynamoDB Local runs before the numbers, the sizes and the
+// expressions of a request: names, then values, sent with no expression to use them, then the keys
+// of the names and of the values. TransactGetItems calls it for each item, and GetItem calls it
+// before its projection. PutItem, DeleteItem and UpdateItem run the two parts at their own places
+// in DynamoDB's order (#243). A TransactWriteItems gets the same order from ValidateWriteValues,
+// whose validateWriteItemKeys checks the keys of each item once, so no front end calls it (#140).
 //
 // empty holds the expressions of the request that were sent as "", whose texts are "" here: the
 // request did send them, so they are expressions, as a text of whitespace is (#336).
@@ -130,71 +129,46 @@ func unusedPlaceholdersError(names, values []string) error {
 	return nil
 }
 
-// ValidateExpressionAttributes checks that every ExpressionAttributeNames / ExpressionAttributeValues
-// key appears in the concatenated expression strings, and that placeholder keys match DynamoDB syntax.
-// exprValueKeys are the map keys of ExpressionAttributeValues (e.g. ":x"); pass nil when unused.
+// ValidateProjectionAttributes is the check of the names of a BatchGetItem's ProjectionExpression
+// that its front ends run before the table lookup: an unused name, once the projection's own
+// problems have been left to the core. Every other expression is checked in its operation's own
+// order, by the core (#243): PutItem, UpdateItem, DeleteItem and GetItem in `Table.Put`, `Update`,
+// `Delete` and `GetItem`, a TransactWriteItems item in `ValidateWriteValues`.
 //
 // empty is the expressions the request sent as "" (see ValidateExpressionKeys): one that is sent
 // and empty is reported by the core at its syntax step, so, like a text of whitespace, it comes
-// ahead of an unused name or value (#336).
-func ValidateExpressionAttributes(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
-	return checkExpressionAttributes(false, empty, exprNames, exprValueKeys, genericExpressions...)
-}
-
-// ValidateProjectionAttributes is ValidateExpressionAttributes for a ProjectionExpression, which
-// has no operators to count.
+// ahead of an unused name (#336).
 func ValidateProjectionAttributes(empty types.ExpressionSet, exprNames map[string]string, projection string) error {
-	return checkExpressionAttributes(true, empty, exprNames, nil, projection)
-}
+	expressions := [1]string{projection}
 
-func checkExpressionAttributes(projection bool, empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
 	// An expression over 4096 bytes is reported by the core, first among the checks of that
-	// expression and so before an unused name or value (#140).
-	// A text of whitespace, or an expression sent as "", is reported the same way: its size or its
-	// syntax comes first.
-	oversized := reportsFirst(empty, genericExpressions)
+	// expression and so before an unused name (#140). A text of whitespace, or an expression sent
+	// as "", is reported the same way: its size or its syntax comes first.
+	oversized := reportsFirst(empty, expressions[:])
 
-	if err := ValidateExpressionKeys(empty, exprNames, exprValueKeys, genericExpressions...); err != nil {
+	if err := ValidateExpressionKeys(empty, exprNames, nil, expressions[:]...); err != nil {
 		return err
 	}
 
-	if !hasExpression(empty, genericExpressions) && len(exprNames) == 0 && len(exprValueKeys) == 0 {
+	if !hasExpression(empty, expressions[:]) && len(exprNames) == 0 {
 		return nil
 	}
 
-	genericExpression := strings.TrimSpace(strings.Join(genericExpressions, " "))
-
+	expression := strings.TrimSpace(projection)
 	flattenNames := keysFromStringMap(exprNames)
-
-	missingNames := getMissingSubstrs(genericExpression, flattenNames)
-	missingValues := getMissingSubstrs(genericExpression, exprValueKeys)
+	missingNames := getMissingSubstrs(expression, flattenNames)
 
 	// DynamoDB parses before it compares the placeholders with the declared ones, so a list index
-	// that is not a literal, or is above DynamoDB's range, is reported ahead of an unused name or
-	// value. The core reports it, with the label of the expression it is in (#164).
-	invalidListIndex := interpreter.HasInvalidListIndex(genericExpression)
-
-	// An undeclared name or an undefined value is reported by the core, ahead of an unused one,
-	// as DynamoDB does (#296).
-	undeclared := hasUndeclaredName(genericExpression, flattenNames) || hasUndefinedValue(genericExpression, exprValueKeys)
-
-	// An empty or too long name is reported by the core, ahead of an unused one (#344).
-	undeclared = undeclared || ValidateExpressionNames(exprNames) != nil
-
-	reportsUnused := !invalidListIndex && !undeclared && !oversized
-
-	// An expression over the operator limits (#387), or an update whose targets overlap or conflict
-	// (#435), is reported by the core, ahead of an unused name or value. The expression comes from
-	// the parse cache, and the parse is only reached when something is unused (the error path), so
-	// the cheap checks come first.
-	if reportsUnused && !projection && len(missingNames)+len(missingValues) > 0 && expressionFailsInCore(exprNames, genericExpressions) {
-		return nil
-	}
+	// that is not a literal, or is above DynamoDB's range, is reported ahead of an unused name. An
+	// undeclared name is reported by the core too, ahead of an unused one (#296), and so is an empty
+	// or too long name (#344). The core reports them with the label of the expression (#164).
+	reportsUnused := !oversized && !interpreter.HasInvalidListIndex(expression) &&
+		!hasUndeclaredName(expression, flattenNames) && ValidateExpressionNames(exprNames) == nil
 
 	// Any other problem of a projection is the core's too, in the check of the projection (#435): its
-	// syntax, its reserved words, an undeclared name, paths that overlap or conflict. It comes before
-	// an unused name, so the front end leaves it to the core.
-	if reportsUnused && projectionFails(projection, missingNames, genericExpressions, exprNames) {
+	// syntax, its reserved words, paths that overlap or conflict. It comes before an unused name, so
+	// the front end leaves it to the core.
+	if reportsUnused && projectionFails(missingNames, projection, exprNames) {
 		return nil
 	}
 
@@ -204,33 +178,18 @@ func checkExpressionAttributes(projection bool, empty types.ExpressionSet, exprN
 		return validationError(fmt.Sprintf("%s: keys: {%s}", MsgUnusedNames, strings.Join(missingNames, ", ")))
 	}
 
-	// An undefined placeholder is reported by the core, with its expression label, ahead of
-	// an unused value, as DynamoDB does.
-	if len(missingValues) > 0 && reportsUnused {
-		sort.Strings(missingValues)
-
-		return validationError(fmt.Sprintf("%s: keys: {%s}", MsgUnusedValues, strings.Join(missingValues, ", ")))
-	}
-
 	return nil
-}
-
-// expressionFailsInCore reports whether the expressions go over the operator limits (#387) or an
-// update's targets overlap or conflict (#435): the core reports either ahead of an unused name or
-// value. It parses, so callers ask it only when something is unused.
-func expressionFailsInCore(aliases map[string]string, expressions []string) bool {
-	return interpreter.HasOperatorLimitExceeded(expressions...) || interpreter.HasUpdateTargetProblem(aliases, expressions...)
 }
 
 // projectionFails reports whether the check of the projection (interpreter.CheckProjection, the one
 // the core runs) rejects it, which the core reports ahead of an unused name (#435). It checks the
 // raw text, so it shares the parse of that check, and only when a name is unused.
-func projectionFails(projection bool, unusedNames, expressions []string, aliases map[string]string) bool {
-	if !projection || len(unusedNames) == 0 || len(expressions) == 0 {
+func projectionFails(unusedNames []string, projection string, aliases map[string]string) bool {
+	if len(unusedNames) == 0 {
 		return false
 	}
 
-	_, err := interpreter.CheckProjection(expressions[0], aliases)
+	_, err := interpreter.CheckProjection(projection, aliases)
 
 	return err != nil
 }
@@ -283,14 +242,6 @@ func getMissingSubstrs(s string, substrs []string) []string {
 	}
 
 	return missingSubstrs
-}
-
-// hasUndefinedValue reports whether the expressions use a value placeholder that is not among
-// the declared ExpressionAttributeValues keys.
-func hasUndefinedValue(expression string, declared []string) bool {
-	return interpreter.HasUndeclaredExpressionAttributeValues(expression, func(name string) bool {
-		return slices.Contains(declared, name)
-	})
 }
 
 // hasUndeclaredName reports whether the expressions use a name placeholder that is not among the

@@ -23,9 +23,9 @@ import (
 // is ever evaluated, and on a table that holds an item, to each operation that reads the kind of
 // expression. The comparison is of the whole message, the label of the expression included.
 //
-// Not compared here: the unused names and values of a write (Local reports the expression's
-// problem first, minidyn's front ends report the unused ones first, as they do for a syntax
-// error: #243), a function with the wrong number of operands relative to an undefined placeholder
+// The unused names and values of a PutItem, an UpdateItem and a DeleteItem come after the
+// expression's problem on both engines (TestE2E_StaticExpressionChecksBeforeUnusedPlaceholders,
+// #243). Not compared here: a function with the wrong number of operands relative to an undefined placeholder
 // (Local reads them in text order in a condition and from the last action in an update: #338
 // finding), and the type of an operand (`size(size(a))`, `attribute_exists(size(a))`).
 
@@ -116,6 +116,75 @@ var staticKeyConditions = []string{
 	"name = :v", "pk = :v AND begins_with(name, :v)", "pk = :v AND begins_with(sk, foo(a))", "pk = :v AND begins_with(sk, contains(a, :v))",
 	"pk = :v AND foo(a) AND a[2147483648] = :v", "pk = :v AND a[2147483648] = :v AND foo(a)", "pk = :v AND size(sk, sk) = :v AND name = :v",
 	"pk = :v AND contains(sk, :v)", "pk = :v AND attribute_exists(sk)", "pk = :v AND size(sk) = :v", "pk = :v AND sk = :v AND a.status = :v",
+}
+
+// withUnusedPlaceholders adds a name and a value that no expression uses to what the text needs.
+func withUnusedPlaceholders(text string) (map[string]string, map[string]dynamodbtypes.AttributeValue) {
+	names := map[string]string{"#zz": "zz"}
+	for k, v := range syntaxNames(text) {
+		names[k] = v
+	}
+
+	values := map[string]dynamodbtypes.AttributeValue{":zz": fzS("zz")}
+	for k, v := range syntaxValues(text) {
+		values[k] = v
+	}
+
+	return names, values
+}
+
+// A write with a static problem in its expression (a function that is not one, one used where it
+// is not allowed, a reserved word) and a name and a value no expression uses reports the problem of
+// the expression, as DynamoDB does (#243).
+func TestE2E_StaticExpressionChecksBeforeUnusedPlaceholders(t *testing.T) {
+	table, key := fuzzTable, fuzzKey("a", "1")
+	optional := func(s string) *string { return &s }
+
+	conditionLists := [][]string{staticConditions, staticConditionOrder}
+
+	conditions := map[string]func(ctx context.Context, client *dynamodb.Client, text string) error{
+		"PutItemCondition": func(ctx context.Context, client *dynamodb.Client, text string) error {
+			names, values := withUnusedPlaceholders(text)
+			_, err := client.PutItem(ctx, &dynamodb.PutItemInput{
+				TableName: &table, Item: key, ConditionExpression: optional(text), ExpressionAttributeValues: values, ExpressionAttributeNames: names,
+			})
+
+			return err
+		},
+		"DeleteItemCondition": func(ctx context.Context, client *dynamodb.Client, text string) error {
+			names, values := withUnusedPlaceholders(text)
+			_, err := client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+				TableName: &table, Key: key, ConditionExpression: optional(text), ExpressionAttributeValues: values, ExpressionAttributeNames: names,
+			})
+
+			return err
+		},
+		"UpdateItemCondition": func(ctx context.Context, client *dynamodb.Client, text string) error {
+			names, values := withUnusedPlaceholders(text)
+			_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+				TableName: &table, Key: key, UpdateExpression: optional("REMOVE zz"), ConditionExpression: optional(text),
+				ExpressionAttributeValues: values, ExpressionAttributeNames: names,
+			})
+
+			return err
+		},
+	}
+
+	for name, send := range conditions {
+		t.Run(name, func(t *testing.T) { RunE2E(t, staticTexts(false, conditionLists, send)) })
+	}
+
+	t.Run("UpdateItem", func(t *testing.T) {
+		RunE2E(t, staticTexts(false, [][]string{staticUpdates, staticUpdateOrder},
+			func(ctx context.Context, client *dynamodb.Client, text string) error {
+				names, values := withUnusedPlaceholders(text)
+				_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+					TableName: &table, Key: key, UpdateExpression: optional(text), ExpressionAttributeValues: values, ExpressionAttributeNames: names,
+				})
+
+				return err
+			}))
+	})
 }
 
 // staticTexts runs every text of the lists with send, on a table with or without an item, and

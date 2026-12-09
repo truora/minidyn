@@ -53,8 +53,7 @@ type OperandChecker struct {
 // After the walk it counts the operators: more than MaxOperators (300) is an error, and an IN with
 // more than MaxInOperands (100) operands is one as soon as the walk has passed its operands, so an
 // operand problem before it wins and one after it does not. Local reports the operator count as 301
-// however many there are. interpreter.HasOperatorLimitExceeded tells the front ends of an expression
-// over either limit, so that error wins over their pre-check of unused names and values.
+// however many there are. The core reports it before an unused name or value.
 //
 // The static walk (StaticError) comes before it, and the syntax before that.
 func CheckConditionOperands(e Expression, chk OperandChecker) error {

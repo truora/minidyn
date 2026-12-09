@@ -1,7 +1,6 @@
 package capacity
 
 import (
-	"fmt"
 	"math"
 	"sort"
 
@@ -28,19 +27,21 @@ const (
 
 // ParseMode maps a ReturnConsumedCapacity string ("", "NONE", "TOTAL", "INDEXES") to a Mode. An
 // unset value is NONE. Like DynamoDB it matches case sensitively and rejects anything else with
-// a ValidationException, so callers validate before doing any work.
+// a ValidationException (core.ValidateReturnConsumedCapacity). DynamoDB Local never checks it, so
+// minidyn rejects it only when nothing else in the request would fail: a front end reports it once
+// the read has answered, and core does for a Put, Update and Delete, right before the write.
 func ParseMode(s string) (Mode, error) {
+	if err := core.ValidateReturnConsumedCapacity(&s); err != nil {
+		return ModeNone, err
+	}
+
 	switch s {
-	case "", string(ModeNone):
-		return ModeNone, nil
 	case string(ModeTotal):
 		return ModeTotal, nil
 	case string(ModeIndexes):
 		return ModeIndexes, nil
 	default:
-		return ModeNone, types.NewError("ValidationException", fmt.Sprintf(
-			"1 validation error detected: Value '%s' at 'returnConsumedCapacity' failed to satisfy constraint: "+
-				"Member must satisfy enum value set: [INDEXES, TOTAL, NONE]", s), nil)
+		return ModeNone, nil
 	}
 }
 

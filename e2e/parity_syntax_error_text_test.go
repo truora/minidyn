@@ -179,8 +179,8 @@ func syntaxNames(text string) map[string]string {
 	return nil
 }
 
-// syntaxValues declares the :v placeholder of a text that uses it: Local reports a syntax error
-// before an unused value, but not every front end of minidyn does yet.
+// syntaxValues declares the :v placeholder of a text that uses it, so no value is left unused
+// (Local reports a syntax error before an unused value, and so does minidyn).
 func syntaxValues(text string) map[string]dynamodbtypes.AttributeValue {
 	values := map[string]dynamodbtypes.AttributeValue{}
 

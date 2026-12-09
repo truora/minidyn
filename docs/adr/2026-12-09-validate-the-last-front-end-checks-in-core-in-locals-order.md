@@ -1,0 +1,86 @@
+# Validate the last front-end checks in core, in DynamoDB Local's order
+
+**Status:** Accepted
+
+## Context
+
+Four checks still ran in the front ends, ahead of `core`, in an order DynamoDB Local does not use
+(D3, D12; #243): the names and values an expression does not use, the placeholder keys of a
+transaction's items, `ReturnConsumedCapacity`, and, for UpdateItem, the legacy parameters. Probing
+Local with the parity cases of `e2e/parity_validation_order_test.go` and
+`e2e/parity_transact_expression_turn_test.go` showed:
+
+- Local walks the items of a TransactWriteItems in request order, and for each one checks the
+  operation count, the empty maps, the placeholder keys, the numbers and values, then the item's own
+  expressions (syntax, static checks, undefined placeholders, update targets that overlap or
+  conflict), then the names and values it does not use. The tables, the keys and
+  `ReturnValuesOnConditionCheckFailure` come after the whole walk.
+- Local does not look at `ReturnConsumedCapacity` at all, on any operation, and does the work.
+- An UpdateItem with `AttributeUpdates` and an expression sent as `""` fails with that expression's
+  "can not be empty" error; minidyn answered its own legacy rejection.
+- #438: an UpdateItem with no `UpdateExpression` is valid in Local (a condition only, or a key
+  only) and was rejected by minidyn.
+
+## Decision
+
+1. The unused names and values are checked in `core`, after the expression's own problem. A
+   transaction item's expressions and then its unused names and values are checked in
+   `core.ValidateWriteValues`, in the item's turn, as one error (`inItemTurn`,
+   `core.IsInItemTurn`). The front ends report it after the `ClientRequestToken` lookup, so a
+   repeated token with other parameters is still an `IdempotentParameterMismatchException` first,
+   as the API reference says (D1;
+   `TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`). A native matcher or updater
+   is a Go function, not DynamoDB syntax, so `core.LabeledWriteExpressionsFor` marks it and the walk
+   does not parse its text.
+2. The walk of a transaction checks each item's placeholder keys once, at Local's position. The
+   front ends' per-item `validateExpressionKeys` calls were removed. The core operations
+   (`Put`, `Update`, `Delete`) check the keys again when the item is applied, which cannot fail by
+   then because the walk already accepted them. `core.ValidateExpressionAttributes` is gone: a
+   BatchGetItem's front ends keep `core.ValidateProjectionAttributes` (#446).
+3. `ReturnConsumedCapacity` outside `INDEXES`, `TOTAL` and `NONE` stays rejected, as the docs say
+   (D1; documented in `e2e/README.md`), "but only when nothing else in the request would fail".
+   Local never checks it. PutItem, UpdateItem and DeleteItem check it right before the write, after
+   the condition and the evaluation of the update; reads report it after the read answered;
+   BatchWriteItem and TransactWriteItems still read it before the items (#448). D12 changes
+   accordingly: the value is no longer the first or the last check of every operation.
+4. In UpdateItem an expression sent as `""` is that expression's error and wins over the legacy
+   parameters. A legacy parameter next to a non-empty expression is Local's own "Can not use both
+   expression and non-expression parameters" error, which lists only the non-empty expressions, and
+   a legacy parameter alone stays minidyn's rejection. PutItem and DeleteItem with `Expected` next
+   to a `ConditionExpression` keep minidyn's text (#447).
+5. An UpdateItem with no `UpdateExpression` is accepted (#438): `Table.Update` skips the
+   interpreter, so the item is created with its key or left as it is, and ReturnValues, the
+   condition and the capacity work as for any update. An expression sent as `""` is still an error.
+
+The alternatives were considered and rejected:
+
+- **Accept an invalid `ReturnConsumedCapacity` like Local.** It contradicts the API reference
+  (D1).
+- **Keep the unused check in the front ends.** Two copies, and the order depends on the front end
+  (D2).
+- **Report an item's unused names before the `ClientRequestToken` lookup.** It matches Local, but
+  the API reference says a token that was used with other parameters is rejected.
+
+## Consequences
+
+**Positive.** One implementation, in Local's order for the single-item writes and the transaction
+walk; a valid request allocates nothing for any of it (D6,
+`TestValidateWriteValuesAllocationFree`).
+
+**Negative.** An invalid `ReturnConsumedCapacity` on a write is rejected after the condition ran,
+so a rejected Put or Update does the work up to the write and rolls the update back. Open
+divergences: #444 is fixed here (its cases pass); #446 (BatchGetItem pre-check), #447 (`Expected`
+next to a `ConditionExpression` on Put and Delete), #448 (`ReturnConsumedCapacity` on batch and
+transaction writes).
+
+**Neutral.** `core.ValidateExpressionAttributes` is removed from the exported surface of `core`,
+which is not a supported public API.
+
+## References
+
+- `core/table.go` — `ValidateWriteValues`, `inItemTurn`, `LabeledWriteExpressionsFor`, the
+  `ReturnConsumedCapacity` check of `Put`, `Update`, `Delete`
+- `core/legacy_parameters.go` — `validateUpdateLegacyParameters`
+- `e2e/parity_transact_expression_turn_test.go`, `e2e/parity_write_capacity_after_failures_test.go`
+- `docs/architecture.md` — D3, D12, D13
+- #243, #438, #444, #446, #447, #448

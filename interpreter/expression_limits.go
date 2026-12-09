@@ -2,11 +2,9 @@ package interpreter
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
-	"github.com/truora/minidyn/interpreter/language"
 	"github.com/truora/minidyn/types"
 )
 
@@ -27,11 +25,6 @@ const (
 	labelConditionExpression = "ConditionExpression"
 	labelFilterExpression    = "FilterExpression"
 	labelKeyConditionExpr    = "KeyConditionExpression"
-)
-
-var (
-	namePlaceholderPattern  = regexp.MustCompile(`^#[A-Za-z0-9_]+$`)
-	valuePlaceholderPattern = regexp.MustCompile(`^:[A-Za-z0-9_]+$`)
 )
 
 // CheckExpressionSize rejects an expression over ExpressionSizeLimit bytes. DynamoDB Local makes
@@ -111,16 +104,33 @@ func PlaceholderKeyProblem(isName bool, key string) string {
 		return msgLongPlaceholderKey
 	}
 
-	pattern := valuePlaceholderPattern
+	prefix := byte(':')
 	if isName {
-		pattern = namePlaceholderPattern
+		prefix = '#'
 	}
 
-	if !pattern.MatchString(key) {
+	if !isPlaceholderKey(key, prefix) {
 		return msgSyntaxPlaceholderKey + strconv.Quote(key)
 	}
 
 	return ""
+}
+
+// isPlaceholderKey reports whether key is the prefix followed by one or more ASCII letters, digits
+// or underscores. It is a byte loop, not a regular expression, so it allocates nothing.
+func isPlaceholderKey(key string, prefix byte) bool {
+	if len(key) < 2 || key[0] != prefix {
+		return false
+	}
+
+	for i := 1; i < len(key); i++ {
+		c := key[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // PlaceholderKeyDetail is the minidyn-only detail of a bad placeholder key, the one shape every
@@ -136,63 +146,4 @@ func PlaceholderKeyDetail(key string) string {
 	}
 
 	return ""
-}
-
-// HasUpdateTargetProblem reports whether any of the expression texts is an update that parses and
-// whose targets overlap or conflict (language.CheckUpdateTargets, #435). The core reports it ahead
-// of an unused name or value, so front ends use it, as they do HasOperatorLimitExceeded, to leave
-// it to the core. It parses, through the caches the core uses next.
-func HasUpdateTargetProblem(aliases map[string]string, expressions ...string) bool {
-	for _, e := range expressions {
-		if e == "" || !isUpdateText(e) {
-			continue
-		}
-
-		if pu := parseUpdate(e); len(pu.errs) == 0 && pu.staticErr == "" && language.CheckUpdateTargets(pu.stmt, aliases) != nil {
-			return true
-		}
-	}
-
-	return false
-}
-
-// HasOperatorLimitExceeded reports whether any of the expression texts parses and has more than
-// language.MaxOperators operators, or an IN with more than language.MaxInOperands operands.
-// Front ends use it to let that error win over their pre-check of unused placeholders, as it does
-// in DynamoDB. An update is told from a condition by its first keyword. It parses, through the
-// caches the core uses next, so front ends call it only when they are about to reject a request.
-func HasOperatorLimitExceeded(expressions ...string) bool {
-	for _, e := range expressions {
-		if e == "" {
-			continue
-		}
-
-		if isUpdateText(e) {
-			if pu := parseUpdate(e); len(pu.errs) == 0 && pu.stmt != nil && language.OperatorLimitExceeded(pu.stmt.Expression) {
-				return true
-			}
-
-			continue
-		}
-
-		if pc := parseCondition(e); len(pc.errs) == 0 && pc.conditional != nil && language.OperatorLimitExceeded(pc.conditional.Expression) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// isUpdateText reports whether the text starts with an update clause keyword, which no other
-// expression can.
-func isUpdateText(e string) bool {
-	e = strings.TrimLeft(e, " \t\r\n")
-
-	for _, kw := range [...]string{"SET", "REMOVE", "ADD", "DELETE"} {
-		if len(e) > len(kw) && strings.EqualFold(e[:len(kw)], kw) && (e[len(kw)] == ' ' || e[len(kw)] == '\t' || e[len(kw)] == '\n' || e[len(kw)] == '\r') {
-			return true
-		}
-	}
-
-	return false
 }

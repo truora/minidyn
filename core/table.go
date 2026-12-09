@@ -3200,6 +3200,29 @@ func LabeledWriteExpressions(update, condition *string) []interpreter.LabeledExp
 	return exprs
 }
 
+// LabeledWriteExpressionsFor is LabeledWriteExpressions for an item whose table the front end looked
+// up (nil when it does not exist): the text of a matcher or an updater registered in the native
+// interpreter of the table is a Go function, not DynamoDB syntax, so its syntax is left unchecked,
+// as it is when the item is applied.
+func LabeledWriteExpressionsFor(t *Table, update, condition *string) []interpreter.LabeledExpression {
+	exprs := LabeledWriteExpressions(update, condition)
+	if t == nil {
+		return exprs
+	}
+
+	for i := range exprs {
+		if exprs[i].Label == "UpdateExpression" {
+			exprs[i].SkipSyntax = t.nativeHasUpdater(exprs[i].Expression)
+
+			continue
+		}
+
+		exprs[i].SkipSyntax = t.nativeHasMatcher(exprs[i].Expression, interpreter.ExpressionTypeConditional)
+	}
+
+	return exprs
+}
+
 // ValidateTransactWriteCount rejects a TransactWriteItems request whose item list is null (null
 // is true), empty, or over 100 items. DynamoDB checks it before any item.
 func ValidateTransactWriteCount(count int, null bool) error {
@@ -3295,9 +3318,72 @@ func ValidateWriteValues(ops []WriteValues) error {
 		if err := validateWriteItemValues(op); err != nil {
 			return err
 		}
+
+		// The item's own expressions, then the names and values they do not use, are checked in the
+		// item's turn, ahead of the shape and the numbers of the items after it, of the tables and of
+		// RVOCCF (#243, #444). The walk stops there.
+		if err := op.expressionProblems(); err != nil {
+			return inItemTurn{err}
+		}
 	}
 
 	return nil
+}
+
+// inItemTurn is the error of the expressions of an item of a TransactWriteItems, or of the names
+// and values they do not use. It ends the walk of ValidateWriteValues, and a front end reports it
+// after the ClientRequestToken lookup, not before: a repeated token with other parameters is an
+// IdempotentParameterMismatch first, as the API reference says (D1), which Local does not do.
+type inItemTurn struct{ err error }
+
+func (e inItemTurn) Error() string { return e.err.Error() }
+
+func (e inItemTurn) Unwrap() error { return e.err }
+
+// IsInItemTurn reports whether err, an error of ValidateWriteValues, is a problem of the
+// expressions of an item, or of its unused names or values, which the caller reports after the
+// ClientRequestToken lookup (#345).
+func IsInItemTurn(err error) bool {
+	_, ok := errors.AsType[inItemTurn](err)
+
+	return ok
+}
+
+// expressionProblems is what DynamoDB Local finds in an item's own expressions in the item's turn:
+// the problems of the expressions themselves (their syntax, the functions and reserved words, the
+// placeholders they use that are not declared, the targets of an update that overlap), then the
+// names and values no expression uses. An item with no expression is skipped, as for its keys: its
+// names and values are rejected for that, after the numbers of every item. A matcher or an updater
+// of the native interpreter is not DynamoDB syntax: the front end marks it in Sized
+// (LabeledWriteExpressionsFor). It allocates only to build an error.
+func (op WriteValues) expressionProblems() error {
+	if !op.hasExpression() {
+		return nil
+	}
+
+	if err := validateWriteExpressions(op.Names, op.Expression, op.Sized...); err != nil {
+		return err
+	}
+
+	if len(op.Names) == 0 && len(op.Expression) == 0 {
+		return nil
+	}
+
+	// An item has at most an UpdateExpression and a ConditionExpression. An Update of a caller that
+	// lists only Expressions has them there.
+	var buf [2]string
+
+	texts := buf[:0]
+
+	for _, e := range op.Sized {
+		texts = append(texts, e.Expression)
+	}
+
+	if len(texts) == 0 {
+		texts = append(texts, op.Expressions...)
+	}
+
+	return validateUnusedPlaceholders(op.Names, op.Expression, texts, texts)
 }
 
 // validateWriteItemKeys rejects the lowest bad key of the names of an item, then of its values.
@@ -3778,6 +3864,13 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
+	// DynamoDB Local does not report an invalid ReturnConsumedCapacity at all, so the value is
+	// rejected, as the docs say, only when nothing else in the request fails: right before the write,
+	// after the condition (#243, D1).
+	if err := ValidateReturnConsumedCapacity(input.ReturnConsumedCapacity); err != nil {
+		return nil, err
+	}
+
 	old := t.Data[key]
 
 	t.writeItem(key, item, indexKeys)
@@ -3890,15 +3983,12 @@ func buildUpdateItemReturnAttributes(rv *string, paths [][]language.PathElement,
 
 // Update updates an item in the table based on the input
 func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional writes, interpreter update, GSI updates
-	// DynamoDB Local reports ReturnValues, the legacy parameters (#156), the names or values sent
-	// with no expression to use them, the key, the keys of the placeholders, the numbers and sizes
-	// of the values, the update expression in full, the condition, the names and values no
-	// expression uses, and only then RVOCCF (#243).
+	// DynamoDB Local reports ReturnValues, the names or values sent with no expression to use them,
+	// the legacy parameters (#156), the key, the names or values sent as {} next to an expression,
+	// the keys of the placeholders, the numbers and sizes of the values, the update expression in
+	// full, the condition, the names and values no expression uses, RVOCCF, and ReturnConsumedCapacity
+	// last (#243).
 	if err := ValidateUpdateItemReturnValues(input.ReturnValues); err != nil {
-		return nil, err
-	}
-
-	if err := ValidateLegacyParameters(input.Legacy); err != nil {
 		return nil, err
 	}
 
@@ -3908,9 +3998,19 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
+	if err := validateUpdateLegacyParameters(input.Legacy, input.UpdateExpression, input.EmptyExpressions.Has(types.UpdateExpr), input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
 	key, keyErr := t.CheckedKeyOf(input.Key)
 	if keyErr != nil {
 		return nil, keyErr
+	}
+
+	// The maps sent as {} next to an expression come after the key (#336).
+	if err := ValidateEmptyAttributeMaps(EmptyMap(input.ExpressionAttributeNames), EmptyMap(input.ExpressionAttributeValues),
+		input.UpdateExpression != "" || input.EmptyExpressions.Has(types.UpdateExpr) || input.ConditionExpression != nil); err != nil {
+		return nil, err
 	}
 
 	if err := validatePlaceholderKeys(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
@@ -4014,13 +4114,19 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	// the update changes the stored item itself
 	t.recordUndo(key, true)
 
-	err := t.interpreterUpdate(interpreter.UpdateInput{
-		TableName:  t.Name,
-		Expression: input.UpdateExpression,
-		Item:       item,
-		Attributes: input.ExpressionAttributeValues,
-		Aliases:    input.ExpressionAttributeNames,
-	})
+	// An update with no UpdateExpression changes nothing: it creates the item with its key or
+	// leaves the stored one as it is (#438). A sent empty expression was rejected before.
+	var err error
+	if input.UpdateExpression != "" {
+		err = t.interpreterUpdate(interpreter.UpdateInput{
+			TableName:  t.Name,
+			Expression: input.UpdateExpression,
+			Item:       item,
+			Attributes: input.ExpressionAttributeValues,
+			Aliases:    input.ExpressionAttributeNames,
+		})
+	}
+
 	// The size of the result comes after the update has run, and before its index keys (#320).
 	if err == nil {
 		err = validateUpdatedItemSize(item)
@@ -4042,11 +4148,23 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		indexKeys, err = t.indexKeysOf(item)
 	}
 
-	if err != nil {
+	// DynamoDB Local does not report an invalid ReturnConsumedCapacity at all, so the value is
+	// rejected, as the docs say, only when nothing else in the request fails: right before the write,
+	// after the condition and the evaluation of the update (#243, D1).
+	var capacityErr error
+	if err == nil {
+		capacityErr = ValidateReturnConsumedCapacity(input.ReturnConsumedCapacity)
+	}
+
+	if err != nil || capacityErr != nil {
 		if ok {
 			// the update ran on the stored item: put it back as it was
 			clear(item)
 			maps.Copy(item, oldItem)
+		}
+
+		if capacityErr != nil {
+			return nil, capacityErr
 		}
 
 		return nil, validationFailure(err)
@@ -4137,6 +4255,13 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		if !matched {
 			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, item)
 		}
+	}
+
+	// DynamoDB Local does not report an invalid ReturnConsumedCapacity at all, so the value is
+	// rejected, as the docs say, only when nothing else in the request fails: after the condition,
+	// before the delete (#243, D1).
+	if err := ValidateReturnConsumedCapacity(input.ReturnConsumedCapacity); err != nil {
+		return nil, err
 	}
 
 	if !ok {
@@ -4368,9 +4493,10 @@ func (t *Table) markIndexCreating(g *types.GlobalSecondaryIndexDescription) {
 // ValidateReturnValuesOnConditionCheckFailure accepts the modes DynamoDB defines
 // for ReturnValuesOnConditionCheckFailure: empty, ALL_OLD and NONE.
 //
-// Put and Delete call it at their place in DynamoDB's order (#243), after the table lookup. The
-// front end of UpdateItem still calls it ahead of its own pre-check and the table lookup; Update
-// calls it again, so core never runs with a bad mode.
+// Put, Delete and Update call it, each at its place in DynamoDB Local's order (#243): Put after the
+// key of the item, Delete after the names and values sent with no condition and before the key, and
+// Update near the end, after the expressions, the unused placeholders and the nested key path of the
+// condition. No front end calls it, so core never runs with a bad mode.
 func ValidateReturnValuesOnConditionCheckFailure(rv *string) error {
 	if rv == nil || isNoneOrAllOld(*rv) {
 		return nil

@@ -170,7 +170,7 @@ func TestE2E_TransactGetItemsShape(t *testing.T) {
 	skip := []func(*dynamodb.Options){skipClientValidation}
 	null := []func(*dynamodb.Options){nullEntries}
 
-	// DynamoDB Local ignores an invalid ReturnConsumedCapacity on transactions (see
+	// DynamoDB Local ignores an invalid ReturnConsumedCapacity on every operation (see
 	// e2e/README.md), so the BadCapacityMode cases show only that an error of the request beats a
 	// mode Local does not check; they say nothing about the order of the mode against the other
 	// checks. minidyn's order is pinned by unit tests.

@@ -546,9 +546,8 @@ func TestE2E_BetweenBoundOrderByType(t *testing.T) {
 }
 
 // unusedBeforeInvalid are texts whose problem Local reports ahead of the names and values that no
-// expression uses (#u and :u are declared and unused). An UpdateItem is not compared: Local reports
-// the problem of the update first there too, minidyn's front ends the unused ones, as for a syntax
-// error (#243).
+// expression uses (#u and :u are declared and unused), in a Scan filter and in the condition of an
+// UpdateItem, a PutItem and a DeleteItem (#243).
 var unusedBeforeInvalid = []string{
 	"((n = :v))", "n BETWEEN :hi AND :lo", "n = n", "a IN (:v, a)", "contains(a, a)", "((n = :v)) AND n = n",
 }
@@ -576,6 +575,36 @@ func TestE2E_InvalidExpressionsBeforeUnusedPlaceholders(t *testing.T) {
 	t.Run("ScanFilter", run([][]string{unusedBeforeInvalid}, func(ctx context.Context, client *dynamodb.Client, text string) error {
 		names, values := unused(text)
 		_, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: &table, FilterExpression: optional(text), ExpressionAttributeNames: names, ExpressionAttributeValues: values})
+
+		return err
+	}))
+
+	t.Run("UpdateItemCondition", run([][]string{unusedBeforeInvalid}, func(ctx context.Context, client *dynamodb.Client, text string) error {
+		names, values := unused(text)
+		_, err := client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+			TableName: &table, Key: fuzzKey("a", "1"), UpdateExpression: optional("REMOVE zz"), ConditionExpression: optional(text),
+			ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+		})
+
+		return err
+	}))
+
+	t.Run("PutItemCondition", run([][]string{unusedBeforeInvalid}, func(ctx context.Context, client *dynamodb.Client, text string) error {
+		names, values := unused(text)
+		_, err := client.PutItem(ctx, &dynamodb.PutItemInput{
+			TableName: &table, Item: fuzzKey("a", "1"), ConditionExpression: optional(text),
+			ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+		})
+
+		return err
+	}))
+
+	t.Run("DeleteItemCondition", run([][]string{unusedBeforeInvalid}, func(ctx context.Context, client *dynamodb.Client, text string) error {
+		names, values := unused(text)
+		_, err := client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+			TableName: &table, Key: fuzzKey("a", "1"), ConditionExpression: optional(text),
+			ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+		})
 
 		return err
 	}))

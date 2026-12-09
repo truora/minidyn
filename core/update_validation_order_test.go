@@ -82,6 +82,41 @@ func TestUpdateItemValidationOrder(t *testing.T) {
 		{"Mode", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: value, ReturnValuesOnConditionCheckFailure: badMode,
 		}, badModeText},
+		{"ModeBeforeCapacity", types.UpdateItemInput{
+			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: value, ReturnValuesOnConditionCheckFailure: badMode, ReturnConsumedCapacity: badMode,
+		}, badModeText},
+		{"UnusedBeforeCapacity", types.UpdateItemInput{
+			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: unused, ReturnConsumedCapacity: badMode,
+		}, unusedValueText},
+		{"KeyBeforeCapacity", types.UpdateItemInput{
+			Key: noKey, UpdateExpression: "SET a = :v", ExpressionAttributeValues: value, ReturnConsumedCapacity: badMode,
+		}, "The number of conditions on the keys is invalid"},
+		{"Capacity", types.UpdateItemInput{
+			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: value, ReturnConsumedCapacity: badMode,
+		}, "'BOGUS' at 'returnConsumedCapacity'"},
+		// the maps sent with no expression, then a legacy parameter next to an expression, then the key
+		{"MapsWithoutExpressionBeforeLegacy", types.UpdateItemInput{
+			Key: key, Legacy: types.LegacyParameters{AttributeUpdates: true}, ExpressionAttributeValues: value,
+		}, needsExpression},
+		{"LegacyNextToExpression", types.UpdateItemInput{
+			Key: noKey, Legacy: types.LegacyParameters{AttributeUpdates: true}, UpdateExpression: "REMOVE a",
+		}, "Can not use both expression and non-expression parameters in the same request: " +
+			"Non-expression parameters: {AttributeUpdates} Expression parameters: {UpdateExpression}"},
+		{"LegacyAloneBeforeKey", types.UpdateItemInput{
+			Key: noKey, Legacy: types.LegacyParameters{AttributeUpdates: true},
+		}, "minidyn does not support the legacy parameter AttributeUpdates; use UpdateExpression"},
+		{"LegacyBeforeEmptyNames", types.UpdateItemInput{
+			Key: key, Legacy: types.LegacyParameters{Expected: true}, UpdateExpression: "REMOVE a", ExpressionAttributeNames: map[string]string{},
+		}, "Non-expression parameters: {Expected} Expression parameters: {UpdateExpression}"},
+		{"KeyBeforeEmptyNames", types.UpdateItemInput{
+			Key: noKey, UpdateExpression: "REMOVE a", ExpressionAttributeNames: map[string]string{},
+		}, "The number of conditions on the keys is invalid"},
+		{"EmptyNames", types.UpdateItemInput{
+			Key: key, UpdateExpression: "REMOVE a", ExpressionAttributeNames: map[string]string{},
+		}, "ExpressionAttributeNames must not be empty"},
+		{"EmptyValues", types.UpdateItemInput{
+			Key: key, UpdateExpression: "REMOVE a", ExpressionAttributeValues: map[string]*types.Item{},
+		}, "ExpressionAttributeValues must not be empty"},
 	}
 
 	for _, tt := range tests {

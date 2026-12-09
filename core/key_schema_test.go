@@ -26,11 +26,6 @@ func TestKeySchemaAccessors(t *testing.T) {
 	multi := keySchema{Hash: []string{"a", "b"}, Range: []string{"c", "d", "e"}}
 
 	require.Equal(t, []string{"a", "b", "c", "d", "e"}, slices.Collect(multi.attrs()))
-	require.True(t, multi.isMultiAttribute())
-	require.True(t, keySchema{Hash: []string{"a", "b"}}.isMultiAttribute())
-	require.True(t, keySchema{Hash: []string{"a"}, Range: []string{"b", "c"}}.isMultiAttribute())
-	require.False(t, newKeySchema("a", "b").isMultiAttribute())
-	require.False(t, newKeySchema("a", "").isMultiAttribute())
 
 	// the accessors of a primary key, and of a schema with nothing in it
 	require.Equal(t, "pk", newKeySchema("pk", "sk").hashName())

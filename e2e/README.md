@@ -438,19 +438,10 @@ engine's behavior separately:
 
   Each test asserts both numbers. Verifying them against real DynamoDB is
   tracked in #224.
-- **Table and index definitions (#212)**. Three differences remain, each with a
-  per-engine test in `parity_table_definitions_divergence_test.go`:
-  - *Multi-attribute global index keys* (`TestE2E_GlobalIndexMultiAttributeKey`).
-    DynamoDB Local takes up to four HASH and four RANGE attributes in the key
-    schema of a global index, in `CreateTable` and in an `UpdateTable` create.
-    minidyn keys an index by one attribute of each, so it rejects more than one
-    HASH or more than one RANGE attribute with a `ValidationException`
-    ("Multi-attribute global secondary index keys are not supported yet
-    (#239)"). #239 tracks the support. It is the last thing a request
-    reports, so a request Local rejects (more than four attributes in a part,
-    a repeated or an undefined attribute, a HASH after a RANGE) gets Local's
-    error. The cases Local accepts are in `parity_multi_attribute_gsi_test.go`
-    with `knownIssue: "#239"`, which goes with the support.
+- **Table and index definitions (#212)**. Two differences remain, each with a
+  per-engine test in `parity_table_definitions_divergence_test.go`. (Global
+  index keys of up to four HASH and four RANGE attributes, #239, are no longer
+  one: `parity_multi_attribute_gsi_test.go` compares both engines.)
   - *Order of the attribute definitions after an index change*
     (`TestE2E_UpdateTableDescribesAttributesSortedByName`). After an
     `UpdateTable` that changes an index, DynamoDB Local lists the attribute

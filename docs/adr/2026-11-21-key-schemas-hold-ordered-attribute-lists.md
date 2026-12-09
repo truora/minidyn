@@ -92,11 +92,9 @@ the table, an LSI and a GSI, in Local's order (above). It was extended, not
 replaced by one parser per kind of schema: the split between checking a request
 and building a `keySchema` (`parseKeySchema`) already exists.
 
-A global index with more than one attribute in a part is still rejected, with a
-`ValidationException` that names the index, so that no key schema is ever
-silently reduced to one attribute. The check (`rejectMultiAttribute`) is
-minidyn's own, so it is the last thing a `CreateTable` and an `UpdateTable`
-report, after the capacity check: a request Local rejects gets Local's error.
+A global index with more than one attribute in a part is accepted and keyed by
+all of them (the second pull request). Between the two pull requests a guard
+rejected it, so that no key schema was ever silently reduced to one attribute.
 
 The attribute definitions of a request are checked for their type (`B`, `N`,
 `S`) as Local does, and the own text for a key attribute of another type is
@@ -163,23 +161,15 @@ without another change of the model.
   "BOOL"; key attributes must be scalar types S, N, or B.` is replaced by
   `Member must satisfy enum value set: [B, N, S]`. Consumers matching the old
   text break.
-- Core can build a table with a multi-attribute index through `AddIndexes`
-  without `ValidateCreate` (the guard is there). Such an index fails every write
-  (`keySchema.getKeyValue`) instead of storing under a cut key.
 - The accessors `hashName` and `rangeName` are only correct for a schema with at
-  most one attribute in each part. Until the storage reads the lists, the
-  guard is what makes that true for a global index.
-- A multi-attribute GSI is still not supported: a `CreateTable` or an
-  `UpdateTable` that creates one fails. The parity cases that Local accepts
-  carry `knownIssue: "#239"` until the next pull request.
+  most one attribute in each part: the primary key and a local index. Code that
+  reads a global index loops over the lists.
 
-**Transition.** The change lands in two pull requests. Until the second one,
-`rejectMultiAttribute` rejects a multi-attribute GSI with `Multi-attribute
-global secondary index keys are not supported yet (#239)`, so that no schema is
-silently reduced at any commit. It is deleted by the second pull request. It is
-not an intentional divergence from DynamoDB, so it has no entry in the
-divergence list of `e2e/README.md` beyond the one #212 wrote; the
-`knownIssue: "#239"` markers on the accepted parity cases track it.
+**Transition.** The change landed in two pull requests. The first rejected a
+multi-attribute GSI with a temporary guard (`rejectMultiAttribute`), so that no
+schema was silently reduced at any commit. The second pull request stores,
+writes, queries and pages such an index and deletes the guard and the
+fail-closed check in `getKeyValue`.
 
 **Neutral.** The front ends (`server`, `aws-v2/client`) and `capacity` do not
 change. `server/requests.go` does not change. The own text for an attribute
@@ -188,7 +178,7 @@ definition of the wrong type is gone: Local's replaces it.
 ## References
 
 - `core/key_schema.go` — the key schema type, its accessors and the key of an item
-- `core/index.go` — `validateKeySchemaShape`, `rejectMultiAttribute`
+- `core/index.go` — `validateKeySchemaShape`
 - `core/table.go` — `parseKeySchema`, `checkAttributeDefinitions`,
   `validateAttributeDefinition`
 - `e2e/parity_multi_attribute_gsi_test.go` — the parity cases of this change

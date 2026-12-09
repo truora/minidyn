@@ -6,7 +6,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestKeyConditionHashPlaceholder(t *testing.T) {
+func TestKeyConditionEquality(t *testing.T) {
+	// a second key attribute asks for its own equality
+	got, ok := KeyConditionEquality("a = :a AND b = :b AND c > :c", nil, "b")
+	require.True(t, ok)
+	require.Equal(t, ":b", got)
+
+	_, ok = KeyConditionEquality("a = :a AND b = :b AND c > :c", nil, "c")
+	require.False(t, ok)
+
+	_, ok = KeyConditionEquality("a = :a", nil, "b")
+	require.False(t, ok)
+
+	testKeyConditionHashPlaceholder(t)
+}
+
+func testKeyConditionHashPlaceholder(t *testing.T) {
 	aliases := map[string]string{"#p": "pk", "#s": "sk"}
 
 	tests := []struct {
@@ -35,7 +50,7 @@ func TestKeyConditionHashPlaceholder(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.expr, func(t *testing.T) {
-			got, ok := KeyConditionHashPlaceholder(tt.expr, aliases, "pk")
+			got, ok := KeyConditionEquality(tt.expr, aliases, "pk")
 			require.Equal(t, tt.ok, ok)
 			require.Equal(t, tt.want, got)
 		})

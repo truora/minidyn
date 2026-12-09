@@ -53,7 +53,6 @@
   "TestE2E_FuzzFindings": 6.8,
   "TestE2E_GlobalIndexCapacity": 4.4,
   "TestE2E_GlobalIndexCapacityOnDemandCreate": 1.9,
-  "TestE2E_GlobalIndexMultiAttributeKey": 1.9,
   "TestE2E_IgnoredParams": 2.1,
   "TestE2E_IndexKeyType": 119,
   "TestE2E_IndexKeyType_LSIUpdateDivergence": 0.4,

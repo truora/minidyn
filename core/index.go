@@ -43,6 +43,7 @@ const (
 	msgDuplicateAttribute   = "Cannot have two attributes with the same name"
 	msgUnusedAttributes     = "The number of attributes in key schema must match the number of attributes defined in attribute definitions."
 	msgNoAttributeType      = "Invalid Attribute value. Must contain exactly one of the supported datatypes."
+	msgAttributeTypeEnum    = "Member must satisfy enum value set: [B, N, S]"
 	msgNullGSIAction        = "Update global secondary index action is null"
 	msgOneUpdatePerName     = "Only one global secondary index update per index is allowed simultaneously."
 	msgIndexExists          = "Attempting to create an index which already exists"
@@ -101,8 +102,7 @@ func validNameRune(r rune) bool {
 // validateIndexShape checks what every index definition needs, in the order DynamoDB reports it:
 // a projection (#369: its type, its names, then the count of the names across the table's indexes,
 // projected being the count of the indexes read before this one), then a key schema of the right
-// shape. A global index with several attributes in a part of its key is rejected last (#239):
-// DynamoDB Local takes up to four of each.
+// shape (up to four attributes in each part of the key of a global index, #239).
 func validateIndexShape(indexName string, projection *types.Projection, keySchema []*types.KeySchemaElement, global bool, projected int) error {
 	if projection == nil || types.StringValue(projection.ProjectionType) == "" {
 		return validationError(msgNoProjection, "index", indexName)
@@ -190,30 +190,44 @@ func checkKeyElementPresent(element *types.KeySchemaElement, detail []string) er
 	return nil
 }
 
+// The most elements a key schema has: a hash and a range key for the table and a local index, and
+// up to four of each, eight in all, for a global index (#239).
+const (
+	maxKeyElements       = 2
+	maxGlobalKeyElements = 8
+	maxGlobalKeyPart     = 4
+
+	msgTooManyPartitionKeys = "Too many partition keys. GSI can have at most 4 partition keys"
+	msgTooManySortKeys      = "Too many sort keys. GSI can have at most 4 sort keys"
+)
+
 // validateKeySchemaShape checks the shape of a key schema in the order DynamoDB Local reports it:
-// that it has elements, that there are no more than a hash and a range key (not for a global
-// index), then each element in order (its type, then its name), that no name repeats, that there is
-// a hash key and not more than one (not for a global index), and that the hash key comes first.
-// The detail says what the schema belongs to.
+// that it has elements and not more than it takes (a hash and a range key, or eight for a global
+// index), then each element in order (its type, then its name, whether the name came before, then,
+// for a hash one, whether a range one came before), then that there is a hash key and, as the
+// table and a local index take one, not more than one, and for a global index not more than four
+// hash and four range ones. A problem of an element comes before one of the next, whatever its
+// kind. The detail says what the schema belongs to.
 func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detail ...string) error {
 	if len(schema) == 0 {
 		return validationError(msgNoKeySchema, detail...)
 	}
 
-	if !global && len(schema) > 2 {
+	switch {
+	case global && len(schema) > maxGlobalKeyElements:
+		return validationError(msgKeySchemaTooBig, withReason(detail, len(schema), "elements", maxGlobalKeyElements)...)
+	case !global && len(schema) > maxKeyElements:
 		return validationError(msgKeySchemaTooBig, detail...)
 	}
+
+	names := make(map[string]struct{}, len(schema))
+	hashes, ranges := 0, 0
 
 	for _, element := range schema {
 		if err := checkKeyElementPresent(element, detail); err != nil {
 			return err
 		}
-	}
 
-	names := make(map[string]struct{}, len(schema))
-	hashes, ranges, misordered := 0, 0, false
-
-	for _, element := range schema {
 		if _, ok := names[element.AttributeName]; ok {
 			return validationError(msgTwoKeysSameName, detail...)
 		}
@@ -222,12 +236,17 @@ func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detai
 
 		// as DynamoDB Local does for a table and a global index, any key type but HASH is a
 		// range one, an empty one (#417) too; a local index needs a RANGE one
-		if element.KeyType == keyTypeHash {
-			hashes++
-			misordered = misordered || ranges > 0
-		} else {
+		if element.KeyType != keyTypeHash {
 			ranges++
+
+			continue
 		}
+
+		if ranges > 0 {
+			return validationError(msgKeyOrder, detail...)
+		}
+
+		hashes++
 	}
 
 	switch {
@@ -235,17 +254,28 @@ func validateKeySchemaShape(schema []*types.KeySchemaElement, global bool, detai
 		return validationError(msgNoHashKey, detail...)
 	case hashes > 1 && !global:
 		return validationError(msgTooManyHashKeys, detail...)
-	case misordered:
-		return validationError(msgKeyOrder, detail...)
+	case hashes > maxGlobalKeyPart:
+		return validationError(msgTooManyPartitionKeys, withReason(detail, hashes, "hash attributes", maxGlobalKeyPart)...)
+	case ranges > maxGlobalKeyPart:
+		return validationError(msgTooManySortKeys, withReason(detail, ranges, "range attributes", maxGlobalKeyPart)...)
 	}
 
-	return rejectMultiAttributeKey(global, hashes, ranges, detail)
+	return nil
 }
 
-// rejectMultiAttributeKey rejects a global index key with several attributes in a part (#239).
-func rejectMultiAttributeKey(global bool, hashes, ranges int, detail []string) error {
-	if global && (hashes > 1 || ranges > 1) {
-		return validationError(msgMultiAttributeKey, detail...)
+// withReason is detail with the count that is over its limit: "5 hash attributes, at most 4".
+func withReason(detail []string, count int, what string, limit int) []string {
+	reason := strconv.Itoa(count) + " " + what + ", at most " + strconv.Itoa(limit)
+
+	return append(slices.Clone(detail), "reason", reason)
+}
+
+// rejectMultiAttribute rejects a global index key with several attributes in a part, which DynamoDB
+// Local takes (up to four of each) and minidyn can't key an index by yet (#239). It is minidyn's
+// own error, read after everything Local rejects, so that no key is silently cut to one attribute.
+func rejectMultiAttribute(ks keySchema, indexName string) error {
+	if ks.isMultiAttribute() {
+		return validationError(msgMultiAttributeKey, "index", indexName)
 	}
 
 	return nil

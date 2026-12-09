@@ -17,7 +17,7 @@ func createProjectionTable(t *testing.T, withItem bool) *Table {
 
 	table := NewTable("proj")
 	table.AttributesDef = map[string]string{"id": "S", "name": "S", "g": "S", "l": "S"}
-	table.KeySchema = keySchema{"id", "name", false}
+	table.KeySchema = newKeySchema("id", "name")
 
 	ko := &types.Projection{ProjectionType: new("KEYS_ONLY")}
 	inc := &types.Projection{ProjectionType: new("INCLUDE"), NonKeyAttributes: []*string{new("a")}}

@@ -78,7 +78,7 @@ func TestPutKeySizeLimits(t *testing.T) {
 func TestPutKeySizeLimitsBinary(t *testing.T) {
 	table := NewTable("binary")
 	table.AttributesDef = map[string]string{"pk": "B", "sk": "B", "g": "B", "gs": "B"}
-	table.KeySchema = keySchema{"pk", "sk", false}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	all := "ALL"
 	require.NoError(t, table.AddGlobalIndexes([]*types.GlobalSecondaryIndex{{

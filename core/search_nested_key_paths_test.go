@@ -307,7 +307,7 @@ func TestSearchDataNestedKeyPathsAcrossIndexes(t *testing.T) {
 		table.AttributesDef = map[string]string{
 			"id": "S", "name": "S", "h1": "S", "h2": "S", "h3": "S", "l1": "S", "l2": "S", "l3": "S",
 		}
-		table.KeySchema = keySchema{"id", "name", false}
+		table.KeySchema = newKeySchema("id", "name")
 		require.NoError(t, table.AddIndexes(gsis, lsis))
 
 		return table

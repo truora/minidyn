@@ -13,7 +13,7 @@ const digits38 = "12345678901234567890123456789012345678"
 func numberPrecisionTable() *Table {
 	table := NewTable(tableName)
 	table.AttributesDef = map[string]string{"pk": "S", "sk": "N"}
-	table.KeySchema = keySchema{"pk", "sk", false}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	return table
 }

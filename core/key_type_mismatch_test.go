@@ -15,7 +15,7 @@ func TestGetKeyTypeMismatch(t *testing.T) {
 	t.Run("primary_hash_wrong_type", func(t *testing.T) {
 		t.Parallel()
 
-		ks := keySchema{HashKey: "id"}
+		ks := newKeySchema("id", "")
 		_, err := ks.GetKey(attrs, map[string]*types.Item{"id": {N: new("1")}})
 		require.ErrorIs(t, err, ErrKeyTypeMismatch)
 		require.EqualError(t, err,
@@ -25,7 +25,7 @@ func TestGetKeyTypeMismatch(t *testing.T) {
 	t.Run("primary_range_wrong_type", func(t *testing.T) {
 		t.Parallel()
 
-		ks := keySchema{HashKey: "id", RangeKey: "sk"}
+		ks := newKeySchema("id", "sk")
 		_, err := ks.GetKey(attrs, map[string]*types.Item{"id": {S: new("a")}, "sk": {S: new("b")}})
 		require.ErrorIs(t, err, ErrKeyTypeMismatch)
 		require.Contains(t, err.Error(), "field: sk; expected: N; actual: S")
@@ -34,7 +34,7 @@ func TestGetKeyTypeMismatch(t *testing.T) {
 	t.Run("empty_value_keeps_generic_error", func(t *testing.T) {
 		t.Parallel()
 
-		ks := keySchema{HashKey: "id"}
+		ks := newKeySchema("id", "")
 		_, err := ks.GetKey(attrs, map[string]*types.Item{"id": {}})
 		require.ErrorIs(t, err, ErrInvalidAtrributeValue)
 		require.NotErrorIs(t, err, ErrKeyTypeMismatch)
@@ -43,7 +43,7 @@ func TestGetKeyTypeMismatch(t *testing.T) {
 	t.Run("nil_value_returns_invalid_attribute", func(t *testing.T) {
 		t.Parallel()
 
-		ks := keySchema{HashKey: "id"}
+		ks := newKeySchema("id", "")
 		require.NotPanics(t, func() {
 			_, err := ks.GetKey(attrs, map[string]*types.Item{"id": nil})
 			require.ErrorIs(t, err, ErrInvalidAtrributeValue)
@@ -53,7 +53,7 @@ func TestGetKeyTypeMismatch(t *testing.T) {
 	t.Run("secondary_keeps_generic_error", func(t *testing.T) {
 		t.Parallel()
 
-		ks := keySchema{HashKey: "id", Secondary: true}
+		ks := keySchema{Hash: []string{"id"}, Secondary: true}
 		_, err := ks.GetKey(attrs, map[string]*types.Item{"id": {N: new("1")}})
 		require.ErrorIs(t, err, ErrInvalidAtrributeValue)
 	})
@@ -108,7 +108,7 @@ func TestGetKeyNonScalarValueIsInvalid(t *testing.T) {
 		t.Run(actual, func(t *testing.T) {
 			t.Parallel()
 
-			ks := keySchema{HashKey: "id", RangeKey: "sk"}
+			ks := newKeySchema("id", "sk")
 
 			_, err := ks.GetKey(attrs, map[string]*types.Item{"id": value, "sk": {N: new("1")}})
 			require.ErrorIs(t, err, ErrInvalidAtrributeValue)

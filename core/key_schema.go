@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"strconv"
 
 	"github.com/truora/minidyn/types"
@@ -14,10 +15,57 @@ import (
 //nolint:stylecheck,staticcheck,ST1005 // AWS error message
 var errInvalidKeyConditionCount = errors.New("The number of conditions on the keys is invalid")
 
+// keySchema is the key attributes of the table or of one index, in schema order: the partition key
+// attributes, at least one, then the sort key attributes, which may be none. The primary key of a
+// table and every local index have one partition key attribute and at most one sort key attribute,
+// and a global index up to four of each (#239).
 type keySchema struct {
-	HashKey   string
-	RangeKey  string
+	Hash      []string
+	Range     []string
 	Secondary bool
+}
+
+// hashName is the partition key attribute of a primary key or of an index with a single one, and
+// "" when there is none, so a zero-value schema can't panic. It means one attribute only where
+// the schema has at most one: use Hash for a global index.
+func (ks keySchema) hashName() string {
+	if len(ks.Hash) == 0 {
+		return ""
+	}
+
+	return ks.Hash[0]
+}
+
+// rangeName is hashName for the sort key attribute.
+func (ks keySchema) rangeName() string {
+	if len(ks.Range) == 0 {
+		return ""
+	}
+
+	return ks.Range[0]
+}
+
+// attrs lists the key attributes in schema order: the partition key ones, then the sort key ones.
+func (ks keySchema) attrs() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, attr := range ks.Hash {
+			if !yield(attr) {
+				return
+			}
+		}
+
+		for _, attr := range ks.Range {
+			if !yield(attr) {
+				return
+			}
+		}
+	}
+}
+
+// isMultiAttribute reports whether a part of the key has more than one attribute, which only a
+// global index can have.
+func (ks keySchema) isMultiAttribute() bool {
+	return len(ks.Hash) > 1 || len(ks.Range) > 1
 }
 
 // validatePrimaryKeyMap ensures Key-shaped maps (GetItem, DeleteItem, UpdateItem)
@@ -28,10 +76,7 @@ func (ks keySchema) validatePrimaryKeyMap(attrs map[string]string, key map[strin
 		return nil
 	}
 
-	want := 1
-	if ks.RangeKey != "" {
-		want = 2
-	}
+	want := len(ks.Hash) + len(ks.Range)
 
 	if len(key) != want {
 		return fmt.Errorf("%w%s", errInvalidKeyConditionCount,
@@ -47,7 +92,7 @@ func (ks keySchema) validatePrimaryKeyMap(attrs map[string]string, key map[strin
 
 	if missing != "" {
 		role := "hash key"
-		if missing == ks.RangeKey {
+		if missing == ks.rangeName() {
 			role = "range key"
 		}
 
@@ -100,29 +145,39 @@ func itemTypeName(it *types.Item) string { return it.TypeName() }
 // encodeHashKey returns the encoded hash key of item: the prefix shared by every key of its
 // partition.
 func (ks keySchema) encodeHashKey(attrs map[string]string, item map[string]*types.Item) ([]byte, error) {
-	val, err := ks.keyAttrValue(attrs, item, ks.HashKey)
+	hash := ks.hashName()
+
+	val, err := ks.keyAttrValue(attrs, item, hash)
 	if err != nil {
 		return nil, err
 	}
 
-	return appendKeyPart(make([]byte, 0, 32), ks.HashKey, attrs[ks.HashKey], val)
+	return appendKeyPart(make([]byte, 0, 32), hash, attrs[hash], val)
 }
 
 // getKeyValue returns the encoded key of item (see key_encoding.go): the hash key part,
 // followed by the range key part when the schema has one.
+//
+// It fails for a schema with several attributes in a part: the encoding reads one of each, so
+// storing such an index would reduce its key. A table is only valid once ValidateCreate rejected
+// those (#239), and this keeps a table built by the pieces of core from storing under a cut key.
 func (ks keySchema) getKeyValue(attrs map[string]string, item map[string]*types.Item) (string, error) {
+	if ks.isMultiAttribute() {
+		return "", errors.New(msgMultiAttributeKey) //nolint:stylecheck,staticcheck,ST1005 // minidyn's own text, worded as DynamoDB's
+	}
+
 	key, err := ks.encodeHashKey(attrs, item)
 	if err != nil {
 		return "", err
 	}
 
-	if ks.RangeKey != "" {
-		val, verr := ks.keyAttrValue(attrs, item, ks.RangeKey)
+	if rng := ks.rangeName(); rng != "" {
+		val, verr := ks.keyAttrValue(attrs, item, rng)
 		if verr != nil {
 			return "", verr
 		}
 
-		key, err = appendKeyPart(key, ks.RangeKey, attrs[ks.RangeKey], val)
+		key, err = appendKeyPart(key, rng, attrs[rng], val)
 		if err != nil {
 			return "", err
 		}
@@ -131,21 +186,17 @@ func (ks keySchema) getKeyValue(attrs map[string]string, item map[string]*types.
 	return string(key), nil
 }
 
+// describe is the key schema as DescribeTable lists it: one element per attribute, the HASH ones
+// first, each part in the order the request gave it.
 func (ks *keySchema) describe() []types.KeySchemaElement {
-	desc := []types.KeySchemaElement{}
+	desc := make([]types.KeySchemaElement, 0, len(ks.Hash)+len(ks.Range))
 
-	keySchemaElement := types.KeySchemaElement{
-		AttributeName: ks.HashKey,
-		KeyType:       "HASH",
+	for _, attr := range ks.Hash {
+		desc = append(desc, types.KeySchemaElement{AttributeName: attr, KeyType: keyTypeHash})
 	}
-	desc = append(desc, keySchemaElement)
 
-	if ks.RangeKey != "" {
-		keySchemaElement := types.KeySchemaElement{
-			AttributeName: ks.RangeKey,
-			KeyType:       "RANGE",
-		}
-		desc = append(desc, keySchemaElement)
+	for _, attr := range ks.Range {
+		desc = append(desc, types.KeySchemaElement{AttributeName: attr, KeyType: keyTypeRange})
 	}
 
 	return desc
@@ -154,12 +205,10 @@ func (ks *keySchema) describe() []types.KeySchemaElement {
 func (ks *keySchema) getKeyItem(item map[string]*types.Item) map[string]*types.Item {
 	keyItem := map[string]*types.Item{}
 
-	if v, ok := item[ks.HashKey]; ok {
-		keyItem[ks.HashKey] = v
-	}
-
-	if v, ok := item[ks.RangeKey]; ok && ks.RangeKey != "" {
-		keyItem[ks.RangeKey] = v
+	for attr := range ks.attrs() {
+		if v, ok := item[attr]; ok {
+			keyItem[attr] = v
+		}
 	}
 
 	return keyItem
@@ -277,7 +326,7 @@ func primaryKeySizeError(attr string, size, limit int) error {
 // looked at. The caller reports it where DynamoDB does, after the checks on the attributes that
 // came before it. When the walk finds nothing, both are zero.
 func (ks keySchema) firstPrimaryKeyViolation(attrs map[string]string, key map[string]*types.Item) (missing string, err error) {
-	for _, attr := range []string{ks.HashKey, ks.RangeKey} {
+	for _, attr := range []string{ks.hashName(), ks.rangeName()} {
 		if attr == "" {
 			continue
 		}
@@ -295,8 +344,8 @@ func (ks keySchema) firstPrimaryKeyViolation(attrs map[string]string, key map[st
 			return "", emptyKeyError(kind, PrimaryIndexName, attr)
 		}
 
-		if size := keyBytes(value); size > keySizeLimit(attr == ks.HashKey) {
-			return "", primaryKeySizeError(attr, size, keySizeLimit(attr == ks.HashKey))
+		if size := keyBytes(value); size > keySizeLimit(attr == ks.hashName()) {
+			return "", primaryKeySizeError(attr, size, keySizeLimit(attr == ks.hashName()))
 		}
 	}
 
@@ -326,7 +375,7 @@ func indexKeySizeError(v indexKeyViolation) error {
 // value or a value of the declared type over the size limit: the violations DynamoDB leaves an
 // item out of a new index for.
 func (ks keySchema) hasEmptyOrOversizedKey(attrs map[string]string, item map[string]*types.Item) bool {
-	for _, attr := range []string{ks.HashKey, ks.RangeKey} {
+	for _, attr := range []string{ks.hashName(), ks.rangeName()} {
 		if attr == "" {
 			continue
 		}
@@ -337,7 +386,7 @@ func (ks keySchema) hasEmptyOrOversizedKey(attrs map[string]string, item map[str
 			return true
 		}
 
-		if wrongTypeName(value, attrs[attr]) == "" && keyBytes(value) > keySizeLimit(attr == ks.HashKey) {
+		if wrongTypeName(value, attrs[attr]) == "" && keyBytes(value) > keySizeLimit(attr == ks.hashName()) {
 			return true
 		}
 	}

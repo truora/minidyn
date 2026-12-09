@@ -40,7 +40,7 @@ func TestValidateKeySchemaShapeEmptyMembers(t *testing.T) {
 			{AttributeName: "r", KeyTypeEmpty: true},
 		}
 		require.NoError(t, validateKeySchemaShape(schema, false, "table", "pokemons"))
-		require.Equal(t, keySchema{HashKey: "id", RangeKey: "r"}, parseKeySchema(schema))
+		require.Equal(t, newKeySchema("id", "r"), parseKeySchema(schema))
 	})
 }
 

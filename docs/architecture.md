@@ -387,7 +387,10 @@ ADRs for the layers:
     come before it and those after it do not: #407), the targets of its actions from
     the last to the first (an undeclared `#name` in a target, and two paths where
     one is the other or lies inside it, `Two document paths overlap with each
-    other`: #164, `language.CheckUpdateTargets`), then the operands of its
+    other`, or one steps into a map and the other into a list at the first step
+    where they differ, `Two document paths conflict with each other`: #164,
+    #435, `language.CheckUpdateTargets`, which shares its walk with a
+    projection's paths, `language.CheckDocumentPaths`: #435), then the operands of its
     actions from the last to the first (undeclared names and undefined values in
     one walk, each action from left to right, function operand counts, document
     paths and operand types: #368, #407, `language.CheckUpdateOperands`), then the condition in the same order, its
@@ -701,10 +704,20 @@ ADRs for the layers:
   - GetItem: names sent with no projection (before the table; a front end
     calls `core.ValidateReadNamesNeedProjection`), the table, the keys of the
     names, the projection's own problems, the unused names, then the key. The
-    projection's problems are its size, syntax, reserved words and undeclared
-    names; two overlapping paths (`a, a`) are not checked for a projection at
-    all, so Local reports the overlap where minidyn reports an unused name (a
-    known issue of `TestE2E_ValidationOrderCoreSteps`, tracked in #435).
+    projection's problems are its size, syntax, reserved words, then its paths
+    from the last to the first, as the targets of an update are
+    (`language.CheckDocumentPaths`, #435): an undeclared name in a path, two
+    paths where one is the other or lies inside it (`a, a`, `a.b, a`, `#a, a`
+    with `#a` = `a`), `Two document paths overlap with each other`, and two
+    paths that at the first step where they differ step into a map once and a
+    list once (`a[0], a.b`), `Two document paths conflict with each other`.
+    It is one check, in `interpreter.CheckProjection`, for GetItem, Query, Scan,
+    BatchGetItem and TransactGetItems. Only BatchGetItem's front end checks
+    the unused names before the core, so it skips that check when
+    `interpreter.CheckProjection` rejects the projection, whatever the
+    problem. With more than two paths Local names a pair of its own (#341),
+    so the parity cases compare those texts up to `path one`; minidyn names
+    the first pair it finds, walking from the last path.
 
   A placeholder is unused when no expression has it as a token
   (`interpreter.UnusedPlaceholders`, shared with Query and Scan): `#aa` does

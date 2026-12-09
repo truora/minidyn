@@ -171,7 +171,7 @@ func TestSearchDataRejectsNestedKeyPathsInProjectionAndKeyCondition(t *testing.T
 		{name: "ProjectionListIndex", mod: func(in *QueryInput) { in.ProjectionExpression = "a, id[0]" }, wantErr: nestedKeyErr + "Key: id"},
 		{name: "ProjectionAlias", mod: func(in *QueryInput) { in.ProjectionExpression = "#n.x" }, wantErr: nestedKeyErr + "Key: name"},
 		{name: "ProjectionIndexKey", mod: func(in *QueryInput) { in.ProjectionExpression = "g.x" }, wantErr: nestedKeyErr + "IndexKey: g"},
-		{name: "ProjectionNonKeyIsFine", mod: func(in *QueryInput) { in.ProjectionExpression = "a.x, a[0], id" }},
+		{name: "ProjectionNonKeyIsFine", mod: func(in *QueryInput) { in.ProjectionExpression = "a.x, b[0], id" }},
 		{name: "ProjectionTableKeyFirst", mod: func(in *QueryInput) { in.ProjectionExpression = "g.x, #n.x" }, wantErr: nestedKeyErr + "Key: name"},
 		{name: "ProjectionLocalFirst", mod: func(in *QueryInput) { in.ProjectionExpression = "g.x, l.x" }, wantErr: nestedKeyErr + "IndexKey: l"},
 		{name: "ScanProjectionTableHash", scan: true, mod: func(in *QueryInput) { in.ProjectionExpression = "id.x" }, wantErr: nestedKeyErr + "Key: id"},

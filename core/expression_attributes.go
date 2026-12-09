@@ -189,6 +189,13 @@ func checkExpressionAttributes(projection bool, empty types.ExpressionSet, exprN
 		return nil
 	}
 
+	// Any other problem of a projection is the core's too, in the check of the projection (#435): its
+	// syntax, its reserved words, an undeclared name, paths that overlap or conflict. It comes before
+	// an unused name, so the front end leaves it to the core.
+	if reportsUnused && projectionFails(projection, missingNames, genericExpressions, exprNames) {
+		return nil
+	}
+
 	if len(missingNames) > 0 && reportsUnused {
 		sort.Strings(missingNames)
 
@@ -204,6 +211,19 @@ func checkExpressionAttributes(projection bool, empty types.ExpressionSet, exprN
 	}
 
 	return nil
+}
+
+// projectionFails reports whether the check of the projection (interpreter.CheckProjection, the one
+// the core runs) rejects it, which the core reports ahead of an unused name (#435). It checks the
+// raw text, so it shares the parse of that check, and only when a name is unused.
+func projectionFails(projection bool, unusedNames, expressions []string, aliases map[string]string) bool {
+	if !projection || len(unusedNames) == 0 || len(expressions) == 0 {
+		return false
+	}
+
+	_, err := interpreter.CheckProjection(expressions[0], aliases)
+
+	return err != nil
 }
 
 // reportsFirst reports whether the core reports the size or the syntax of one of the expressions

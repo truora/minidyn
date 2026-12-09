@@ -173,6 +173,8 @@ func TestProjectionDoesNotGrowTheStackWithTheDepth(t *testing.T) {
 		"index path":      "a" + strings.Repeat("[0]", phaseDepthLevels),
 		"list of paths":   strings.Repeat("a, ", phaseDepthLevels) + "b",
 		"list of paths 2": strings.Repeat("a.b[0], ", phaseDepthLevels) + "b",
+		// two long paths that differ only at the last step: the relation walks the full depth
+		"long paths apart": "a" + strings.Repeat(".b", phaseDepthLevels) + ".x, a" + strings.Repeat(".b", phaseDepthLevels) + ".y",
 	}
 
 	for name, text := range texts {
@@ -208,6 +210,7 @@ func TestProjectionDoesNotGrowTheStackWithTheDepth(t *testing.T) {
 
 				_ = RootAttributes(nil, exprs...)
 				_ = NestedRootAttributes(nil, exprs...)
+				_ = CheckDocumentPaths(exprs, nil)
 			})
 		})
 	}

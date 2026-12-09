@@ -55,13 +55,6 @@ func EmptySearchExpressions(keyCondition, filter, projection *string) types.Expr
 		types.EmptyOf(projection, types.ProjectionExpr)
 }
 
-// EmptyWriteExpressions are the update and the condition expressions of an UpdateItem that the
-// request sent as "", for the pre-checks that take the texts. UpdateItemInput.EmptyExpressions
-// holds the update only: its condition is a pointer.
-func EmptyWriteExpressions(update, condition *string) types.ExpressionSet {
-	return types.EmptyOf(update, types.UpdateExpr) | types.EmptyOf(condition, types.ConditionExpr)
-}
-
 // SearchPresent is what ValidateSearchPresent needs of a Query or Scan.
 type SearchPresent struct {
 	// Scan is true for a Scan, which has no Limit check here; Limit and LimitSet are then ignored.

@@ -3183,6 +3183,17 @@ type WriteValues struct {
 	UpdateExpression string
 }
 
+// nativeUpdate reports whether the UpdateExpression of the item is the text of a native updater.
+func (op WriteValues) nativeUpdate() bool {
+	for _, e := range op.Sized {
+		if e.Label == "UpdateExpression" {
+			return e.SkipSyntax
+		}
+	}
+
+	return false
+}
+
 // LabeledWriteExpressions are the expressions of a transactional write for WriteValues.Sized: its
 // UpdateExpression, when update is not nil, then its ConditionExpression, when condition is not
 // nil. An expression a request does not set is left out; one it sets to "" is Empty (#336).
@@ -3388,7 +3399,9 @@ func (op WriteValues) expressionProblems() error {
 
 // validateWriteItemKeys rejects the lowest bad key of the names of an item, then of its values.
 // An item with no expression is skipped: Local rejects its names and values for that, after the
-// numbers and sizes of every item, and the front ends do the same.
+// numbers and sizes of every item, and core does the same when the item is applied, except for a
+// ConditionCheck, whose missing expression is the required-member error instead
+// (RequireConditionCheckExpression).
 func validateWriteItemKeys(op WriteValues) error {
 	if !op.hasExpression() {
 		return nil
@@ -3442,8 +3455,13 @@ func validateWriteItemExpressionValues(op WriteValues) error {
 		return err
 	}
 
-	// Then the size of each expression, ahead of the numbers and the size of the item.
+	// Then the size of each expression, ahead of the numbers and the size of the item. The text of a
+	// native matcher or updater is a Go function's, with no limit (#449).
 	for _, e := range op.Sized {
+		if e.SkipSyntax {
+			continue
+		}
+
 		if err := interpreter.CheckExpressionSize(e.Label, e.Expression); err != nil {
 			return validationException(err)
 		}
@@ -3474,8 +3492,9 @@ func validateWriteItemValues(op WriteValues) error {
 		}
 	}
 
-	// An Update whose SET and ADD operands are over 400 KB fails the whole request (#343).
-	if op.Update {
+	// An Update whose SET and ADD operands are over 400 KB fails the whole request (#343), unless
+	// its text is a native updater's, which is not parsed (#449), as in validateUpdateLimits.
+	if op.Update && !op.nativeUpdate() {
 		if err := validateUpdateOperandsSize(op.UpdateExpression, op.Names, op.Expression); err != nil {
 			return err
 		}

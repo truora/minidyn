@@ -11,7 +11,7 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-// A request with no names or projection costs nothing, and neither does one whose names are all used.
+// A request with no names or projection costs nothing.
 func TestValidateProjectionAttributesAllocationFree(t *testing.T) {
 	allocs := testing.AllocsPerRun(100, func() {
 		_ = ValidateProjectionAttributes(0, nil, "")

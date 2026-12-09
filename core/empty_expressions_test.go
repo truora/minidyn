@@ -43,10 +43,6 @@ func TestEmptyExpressionSets(t *testing.T) {
 	require.Equal(t, types.KeyConditionExpr|types.ProjectionExpr, EmptySearchExpressions(empty, text, empty))
 	require.Equal(t, types.FilterExpr, EmptySearchExpressions(nil, empty, nil))
 	require.Equal(t, types.ExpressionSet(0), EmptySearchExpressions(text, text, nil))
-
-	require.Equal(t, types.UpdateExpr|types.ConditionExpr, EmptyWriteExpressions(empty, empty))
-	require.Equal(t, types.ConditionExpr, EmptyWriteExpressions(text, empty))
-	require.Equal(t, types.ExpressionSet(0), EmptyWriteExpressions(nil, text))
 }
 
 func TestAnySent(t *testing.T) {

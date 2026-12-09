@@ -50,7 +50,7 @@ types     (internal item form types.Item, errors, types.WithDetail)
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the shared pre-checks of a transaction's items and of a BatchGetItem (`core.ValidateProjectionAttributes`, for a BatchGetItem only); PutItem, UpdateItem, DeleteItem and GetItem check their placeholders in `core`, and a transaction's items in `core.ValidateWriteValues`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the two placeholder pre-checks that remain in the front ends: `core.ValidateExpressionKeys` for the ProjectionExpression of a TransactGetItems item, and `core.ValidateProjectionAttributes` for a BatchGetItem. PutItem, UpdateItem, DeleteItem and GetItem check their placeholders in `core`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -771,7 +771,8 @@ ADRs for the layers:
   and fails on a full one, and the error depends on the data.
 - **Check:** is a new validation reachable on an empty table? Does a unit test
   pin the error order when a request has several problems?
-- **ADR:** [`2026-06-22-validate-a-request-once-before-reading-any-item.md`](adr/2026-06-22-validate-a-request-once-before-reading-any-item.md)
+- **ADRs:** [`2026-06-22-validate-a-request-once-before-reading-any-item.md`](adr/2026-06-22-validate-a-request-once-before-reading-any-item.md),
+  [`2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md`](adr/2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md)
 
 ### D4. Errors: DynamoDB's exact text, then minidyn detail after ` | `
 
@@ -1158,7 +1159,9 @@ ADRs for the layers:
       themselves (`core.ValidateReturnConsumedCapacity`) after the condition
       and the evaluation of the update, right before they write, and the front end reports it after a
       read (`GetItem`, `Query`, `Scan`, `BatchGetItem`, `TransactGetItems`)
-      has answered without error;
+      has answered without error. A `BatchWriteItem` and a
+      `TransactWriteItems` are the exception: they still reject it first,
+      before their items (#448);
     - it measures item sizes before and after the write through `capacity`
       (`server/capacity.go`, `aws-v2/client/capacity.go`), and bills a
       `Query` or `Scan` from the items `SearchData` read
@@ -1167,7 +1170,8 @@ ADRs for the layers:
     - it never changes what `core` returns.
 - **Check:** does capacity logic appear in `core`? Does a `ReturnValues` rule
   appear in a front end?
-- **ADR:** [`2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md`](adr/2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md)
+- **ADRs:** [`2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md`](adr/2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md),
+  [`2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md`](adr/2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md)
 
 ### D13. Test knobs are front-end state
 
@@ -1218,7 +1222,11 @@ ADRs for the layers:
   order (`core.ValidateWriteValues`), after the emulated failure, because
   Local reports an invalid number in an earlier item before the shape of a
   later one. Both come before the table lookup and before the
-  `ClientRequestToken` lookup (#345). A `ClientRequestToken` that is
+  `ClientRequestToken` lookup (#345), except an error of an item's own
+  expressions or of its unused names and values (`core.IsInItemTurn`, #243):
+  Local reports it in the walk too, but the front ends report it after the
+  `ClientRequestToken` lookup, so a repeated token with other parameters is an
+  `IdempotentParameterMismatchException` first. A `ClientRequestToken` that is
   set and empty or over 36 UTF-16 code units (#319) is rejected right after
   the count, before `ReturnConsumedCapacity`
   (`core.ValidateClientRequestToken`; the empty one is a divergence from
@@ -1226,10 +1234,11 @@ ADRs for the layers:
   `TransactGetItems` the input shape is the count (`core.ValidateTransactGetCount`:
   Local words an empty list as a null one). Then the entries are walked in
   request order: an entry without a Get (what a null entry decodes to,
-  `core.TransactGetNoGetError`) answers before `ReturnConsumedCapacity` and
-  the emulated failure. The first other problem (a missing table, an empty
-  table name included, an invalid key, a duplicate) answers after them, as in
-  the batches; the walk stops at the first error of either kind. A key with a
+  `core.TransactGetNoGetError`) answers before the emulated failure. The first
+  other problem (a missing table, an empty table name included, an invalid
+  key, a duplicate) answers after it, as in the batches, and before
+  `ReturnConsumedCapacity`, which is rejected only after the reads; the walk
+  stops at the first error of either kind. A key with a
   String, a Number or a Binary of another type than the key attribute's (#367)
   is one of those: Local cancels the transaction with that text as the message
   of the exception and no cancellation reasons
@@ -1239,8 +1248,8 @@ ADRs for the layers:
   value, a number that does not parse) are a ValidationException. The syntax of
   an item's ProjectionExpression is checked before its key, once: the reads use
   the projections the walk parsed (`core.Table.ReadChecked`). It is an item
-  error because the table is looked up to know it, so it answers after the mode
-  and the emulated failure. DynamoDB Local ignores an
+  error because the table is looked up to know it, so it answers after the
+  emulated failure and before the mode. DynamoDB Local ignores an
   invalid `ReturnConsumedCapacity` on every operation (see `e2e/README.md`), so
   the order of the mode against the items of a batch or a transaction is
   pinned by unit tests only (#448).
@@ -1267,7 +1276,8 @@ ADRs for the layers:
   - its data can be queried immediately.
 - **Check:** is a new knob added to both front ends, at the same point in the
   request?
-- **ADR:** [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](adr/2026-06-18-keep-test-knobs-in-the-front-end-clients.md)
+- **ADRs:** [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](adr/2026-06-18-keep-test-knobs-in-the-front-end-clients.md),
+  [`2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md`](adr/2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md)
 
 ### D14. Generated files
 

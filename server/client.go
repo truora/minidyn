@@ -2032,9 +2032,9 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 
 	input = withTransactGetTableARNs(input)
 
-	// The order is the batches' (D13): input shape, ReturnConsumedCapacity, the emulated
-	// failure, then each item, except that an entry without a Get answers before
-	// ReturnConsumedCapacity, as in DynamoDB Local (#319).
+	// The order (D13): the input shape, an entry without a Get (#319), the emulated failure, the
+	// first problem of the items, then the reads, and an invalid ReturnConsumedCapacity last, which
+	// Local never checks, so it is rejected only when nothing else fails (#243).
 	if err := validateTransactGetItemsShape(input); err != nil {
 		return nil, err
 	}
@@ -2096,7 +2096,7 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 
 // runTransactItem and the runTransact* helpers below apply one transaction item. Callers must
 // hold c.mu.
-func (c *Client) runTransactItem(item TransactWriteItem) (core.CancellationReason, bool, error) {
+func (c *Client) runTransactItem(i int, item TransactWriteItem) (core.CancellationReason, bool, error) {
 	switch {
 	case item.Put != nil:
 		return c.runTransactPut(item.Put)
@@ -2106,7 +2106,7 @@ func (c *Client) runTransactItem(item TransactWriteItem) (core.CancellationReaso
 		return c.runTransactDelete(item.Delete)
 	// ValidateWriteValues guarantees exactly one operation, so this is the ConditionCheck.
 	default:
-		return c.runTransactConditionCheck(item.ConditionCheck)
+		return c.runTransactConditionCheck(i, item.ConditionCheck)
 	}
 }
 
@@ -2131,7 +2131,7 @@ func (r *transactRun) Duplicate(i int) error {
 }
 
 func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
-	return r.c.runTransactItem(r.items[i])
+	return r.c.runTransactItem(i, r.items[i])
 }
 
 func (c *Client) runTransactPut(put *Put) (core.CancellationReason, bool, error) {
@@ -2157,8 +2157,6 @@ func (c *Client) runTransactPut(put *Put) (core.CancellationReason, bool, error)
 }
 
 func (c *Client) runTransactUpdate(update *Update) (core.CancellationReason, bool, error) {
-	empty := core.EmptyWriteExpressions(update.UpdateExpression, update.ConditionExpression)
-
 	table, tErr := c.getTable(aws.ToString(update.TableName))
 	if tErr != nil {
 		return core.CancellationReason{}, false, mapKnownError(tErr)
@@ -2171,7 +2169,7 @@ func (c *Client) runTransactUpdate(update *Update) (core.CancellationReason, boo
 		ExpressionAttributeValues:           mapAttributeValueMapToTypes(update.ExpressionAttributeValues),
 		Key:                                 mapAttributeValueMapToTypes(update.Key),
 		UpdateExpression:                    aws.ToString(update.UpdateExpression),
-		EmptyExpressions:                    empty & types.UpdateExpr,
+		EmptyExpressions:                    types.EmptyOf(update.UpdateExpression, types.UpdateExpr),
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(update.ReturnValuesOnConditionCheckFailure)),
 	})
 	if opErr != nil {
@@ -2201,7 +2199,7 @@ func (c *Client) runTransactDelete(del *Delete) (core.CancellationReason, bool, 
 	return core.CancellationReason{}, false, nil
 }
 
-func (c *Client) runTransactConditionCheck(check *ConditionCheck) (core.CancellationReason, bool, error) {
+func (c *Client) runTransactConditionCheck(i int, check *ConditionCheck) (core.CancellationReason, bool, error) {
 	table, tErr := c.getTable(aws.ToString(check.TableName))
 	if tErr != nil {
 		return core.CancellationReason{}, false, mapKnownError(tErr)
@@ -2213,6 +2211,11 @@ func (c *Client) runTransactConditionCheck(check *ConditionCheck) (core.Cancella
 	}
 
 	stored := read.Stored
+
+	// A condition that is missing, which a raw request can send, comes after the table and the key.
+	if rErr := core.RequireConditionCheckExpression(i, check.ConditionExpression); rErr != nil {
+		return core.CancellationReason{}, false, mapKnownError(rErr)
+	}
 
 	matched, mErr := table.MatchConditionCheck(
 		aws.ToString(check.ConditionExpression),

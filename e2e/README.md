@@ -111,8 +111,8 @@ sent as `{}` with `... must not be empty` when the request has an expression
 (`TestE2E_EmptyStringExpressions`, `TestE2E_EmptyExpressionAttributeMaps`,
 `TestE2E_EmptyExpressionOrder`; whitespace is a syntax error:
 `TestE2E_BlankExpressions`). The empty maps are checked first, with
-`core.ValidateEmptyAttributeMaps`: right after the table name for a Get, Put,
-Update and Delete; for a BatchGet per table; after the table lookup, the Limit
+`core.ValidateEmptyAttributeMaps`: right after the table name for a Get, Put
+and Delete; for an Update, in `core` after the table and the key; for a BatchGet per table; after the table lookup, the Limit
 and the index for a Query and Scan (`Table.ValidateSearchPresent`); per item for
 a transaction. Local reads `""` at the syntax step of the expression, so it
 reports first the key or item error of a Put, an Update and a BatchGet, the
@@ -121,11 +121,19 @@ ConsistentRead on a GSI, ReturnValues and the size limits, and the syntax error
 of an expression parsed before it (an UpdateExpression before a condition, a
 filter before a key condition or projection, the items of a transaction in
 order). minidyn reads it there too, from the request's `EmptyExpressions` and
-the pointers of core's inputs (`TestE2E_EmptyExpressionAfterKeyOrSyntax`). One
-difference remains by design, from the legacy parameters (#156): Local accepts a legacy
-parameter, so a request with one and an expression sent as `""` gets the empty
-expression error, while minidyn rejects the legacy parameter first, before it
-reads any expression (`TestE2E_LegacyParametersWithEmptyExpression`). The cases
+the pointers of core's inputs (`TestE2E_EmptyExpressionAfterKeyOrSyntax`). A difference remains, from the
+legacy parameters (#156): Local accepts a legacy parameter, so a request with
+one and an expression sent as `""` gets the empty expression error. An
+UpdateItem now does the same (the expression wins over the legacy rejection,
+#243, `TestE2E_UpdateLegacyParameterWithEmptyExpression`); a Put, a Delete and
+a Scan still reject the legacy parameter first (#447,
+`TestE2E_PutDeleteLegacyParameterWithEmptyExpression`,
+`TestE2E_LegacyParametersWithEmptyExpression`). A ConditionCheck with no
+ConditionExpression, which the SDK cannot send, is Local's required-member error
+in a transaction, after the item's table and key
+(`TestE2E_RawTransactConditionCheckWithoutExpression`, #449); one case differs
+(#450): minidyn looks every table up first, so a missing table of a later item
+is reported before that error. The cases
 that need raw JSON (a null `TableName`, a null `NonKeyAttributes` entry, a
 missing or empty `KeyType` or `AttributeName`), which the SDK cannot send, are
 in `TestE2E_RawJSONNullsAndMissing` (#417): the server front end tells them
@@ -177,7 +185,9 @@ engine's behavior separately:
   invalid one); after the index of a `Query` (Local checks `Limit` first), and after
   the index and `ConsistentRead` on a GSI of a `Scan`. A request with a legacy
   parameter and an expression, which Local rejects as mixed, gets the legacy error
-  from minidyn. Not covered: a `ConditionalOperator` that is an empty string, which
+  from minidyn, except in an UpdateItem, which answers Local's mixed-parameter
+  error (#449; #447 tracks the `Expected` of a Put and a Delete next to a condition;
+  a Get, BatchGet, Query and Scan keep the legacy rejection). Not covered: a `ConditionalOperator` that is an empty string, which
   the front ends cannot tell from none (Local rejects it); the legacy-only requests
   that Local answers with its own errors after the mixed step, such as
   `ConditionalOperator` with a single `Expected` or filter, or a `Query` with

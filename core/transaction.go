@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/truora/minidyn/types"
@@ -129,6 +130,20 @@ func (c *TransactCancellation) Message() string {
 	}
 
 	return TransactionCanceledMessage(codes)
+}
+
+// RequireConditionCheckExpression is the error of a ConditionCheck, the item with the 0-based
+// index, that has no ConditionExpression, a required member that a raw request, or a struct built
+// by hand, can leave out. DynamoDB Local reports it, with names and values or without, once the
+// item's table and key are fine and before its condition is evaluated (#449), so a front end calls
+// it then. A condition sent as "" is not missing: it is the error of an empty expression.
+func RequireConditionCheckExpression(index int, expression *string) error {
+	if expression != nil {
+		return nil
+	}
+
+	return validationError("Value null at 'transactItems." + strconv.Itoa(index+1) +
+		".member.conditionCheck.conditionExpression' failed to satisfy constraint: Member must not be null")
 }
 
 // TransactTarget identifies the item a TransactWriteItems member with the given key, or item for a

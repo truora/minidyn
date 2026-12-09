@@ -226,8 +226,42 @@ func TestDescriptionKeepsUsedAttributesMissingFromTheRequestOrder(t *testing.T) 
 	table.AttributesDef["zz"] = "S"
 	table.AttributesDef["aa"] = "S"
 	table.attributeOrder = []string{"sk"}
-	table.KeySchema = keySchema{HashKey: "zz", RangeKey: "sk"}
-	table.Indexes = map[string]*index{"g": {keySchema: keySchema{HashKey: "aa"}}}
+	table.KeySchema = newKeySchema("zz", "sk")
+	table.Indexes = map[string]*index{"g": {keySchema: newKeySchema("aa", "")}}
 
 	require.Equal(t, []string{"sk", "aa", "zz"}, names())
+}
+
+// DescribeTable lists every attribute of the key of a global index, as the request gave them, and
+// the attribute definitions of all of them (#239).
+func TestDescriptionListsEveryKeyAttributeOfAnIndex(t *testing.T) {
+	table := NewTable("described")
+	table.BillingMode = new("PAY_PER_REQUEST")
+	require.NoError(t, table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{
+		attrDef("pk", "S"), attrDef("a", "S"), attrDef("b", "N"), attrDef("c", "B"), attrDef("d", "S"),
+	}))
+	require.NoError(t, table.CreatePrimaryIndex(&types.CreateTableInput{KeySchema: hashKeySchema("pk")}))
+
+	// a multi-attribute index is not accepted yet: build it the way the storage will hold it
+	table.Indexes["by-keys"] = &index{
+		typ: indexTypeGlobal, projection: gsiAllProjection(),
+		keySchema: keySchema{Hash: []string{"c", "a"}, Range: []string{"d", "b"}, Secondary: true},
+	}
+
+	desc := table.Description("described")
+
+	require.Len(t, desc.GlobalSecondaryIndexes, 1)
+	require.Equal(t, []types.KeySchemaElement{
+		{AttributeName: "c", KeyType: "HASH"},
+		{AttributeName: "a", KeyType: "HASH"},
+		{AttributeName: "d", KeyType: "RANGE"},
+		{AttributeName: "b", KeyType: "RANGE"},
+	}, desc.GlobalSecondaryIndexes[0].KeySchema)
+
+	names := []string{}
+	for _, def := range desc.AttributeDefinitions {
+		names = append(names, types.StringValue(def.AttributeName))
+	}
+
+	require.ElementsMatch(t, []string{"pk", "a", "b", "c", "d"}, names)
 }

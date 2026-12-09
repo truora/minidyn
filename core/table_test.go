@@ -46,7 +46,7 @@ func createPokemonTable() (*Table, error) {
 	table := NewTable(tableName)
 
 	table.AttributesDef = map[string]string{"id": "S", "name": "S"}
-	table.KeySchema = keySchema{"id", "name", false}
+	table.KeySchema = newKeySchema("id", "name")
 	invertStr, allStr := "invert", "ALL"
 	globalSecondaryIndexes := []*types.GlobalSecondaryIndex{
 		{
@@ -247,33 +247,16 @@ func TestCreatePrimaryIndex(t *testing.T) {
 	c.NoError(newTable.ValidateCreate(createTableInput))
 }
 
+// The type of a definition is checked when the definitions are read (a BOOL or a map is rejected
+// there, see TestAttributeDefinitionTypeMustBeAScalarKeyType), so a key attribute has a scalar one.
 func TestValidateKeyAttributeScalarTypesPrimaryIndex(t *testing.T) {
 	c := require.New(t)
 
 	tbl := NewTable(tableName)
 	tbl.BillingMode = new("PAY_PER_REQUEST")
-	tbl.AttributesDef = map[string]string{"pk": "BOOL"}
-	err := tbl.CreatePrimaryIndex(&types.CreateTableInput{
-		KeySchema: []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "HASH"}},
-	})
-	c.Error(err)
-	c.Contains(err.Error(), "pk")
-	c.Contains(err.Error(), "BOOL")
-	c.Contains(err.Error(), "S, N, or B")
-
-	tbl.AttributesDef = map[string]string{"pk": "S", "sk": "L"}
-	err = tbl.CreatePrimaryIndex(&types.CreateTableInput{
-		KeySchema: []*types.KeySchemaElement{
-			{AttributeName: "pk", KeyType: "HASH"},
-			{AttributeName: "sk", KeyType: "RANGE"},
-		},
-	})
-	c.Error(err)
-	c.Contains(err.Error(), "sk")
-	c.Contains(err.Error(), "L")
 
 	tbl.AttributesDef = map[string]string{"pk": "N"}
-	err = tbl.CreatePrimaryIndex(&types.CreateTableInput{
+	err := tbl.CreatePrimaryIndex(&types.CreateTableInput{
 		KeySchema: []*types.KeySchemaElement{{AttributeName: "pk", KeyType: "HASH"}},
 	})
 	c.NoError(err)
@@ -293,35 +276,9 @@ func TestValidateKeyAttributeScalarTypesGSI(t *testing.T) {
 
 	tbl := NewTable(tableName)
 	tbl.BillingMode = new("PAY_PER_REQUEST")
-	tbl.AttributesDef = map[string]string{"pk": "S", "gsi_h": "BOOL"}
-	idxName := "by-bool"
-	err := tbl.AddGlobalIndexes([]*types.GlobalSecondaryIndex{{
-		IndexName:  &idxName,
-		KeySchema:  []*types.KeySchemaElement{{AttributeName: "gsi_h", KeyType: "HASH"}},
-		Projection: &types.Projection{ProjectionType: aws.String("ALL")},
-	}})
-	c.Error(err)
-	c.Contains(err.Error(), "Global Secondary Index ")
-	c.Contains(err.Error(), "gsi_h")
-	c.Contains(err.Error(), "BOOL")
-
-	tbl.AttributesDef = map[string]string{"pk": "S", "gsi_h": "N", "gsi_r": "M"}
-	idxName = "by-map"
-	err = tbl.AddGlobalIndexes([]*types.GlobalSecondaryIndex{{
-		IndexName: &idxName,
-		KeySchema: []*types.KeySchemaElement{
-			{AttributeName: "gsi_h", KeyType: "HASH"},
-			{AttributeName: "gsi_r", KeyType: "RANGE"},
-		},
-		Projection: &types.Projection{ProjectionType: aws.String("ALL")},
-	}})
-	c.Error(err)
-	c.Contains(err.Error(), "gsi_r")
-	c.Contains(err.Error(), "M")
-
 	tbl.AttributesDef = map[string]string{"pk": "S", "gsi_h": "B", "gsi_r": "N"}
-	idxName = "by-bin"
-	err = tbl.AddGlobalIndexes([]*types.GlobalSecondaryIndex{{
+	idxName := "by-bin"
+	err := tbl.AddGlobalIndexes([]*types.GlobalSecondaryIndex{{
 		IndexName: &idxName,
 		KeySchema: []*types.KeySchemaElement{
 			{AttributeName: "gsi_h", KeyType: "HASH"},
@@ -337,24 +294,10 @@ func TestValidateKeyAttributeScalarTypesLSI(t *testing.T) {
 
 	tbl := NewTable(tableName)
 	tbl.BillingMode = new("PAY_PER_REQUEST")
-	tbl.AttributesDef = map[string]string{"pk": "S", "sk": "S", "lsi_r": "BOOL"}
-	tbl.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
-	idxName := "lsi-bad"
-	err := tbl.AddLocalIndexes([]*types.LocalSecondaryIndex{{
-		IndexName: &idxName,
-		KeySchema: []*types.KeySchemaElement{
-			{AttributeName: "pk", KeyType: "HASH"},
-			{AttributeName: "lsi_r", KeyType: "RANGE"},
-		},
-		Projection: &types.Projection{ProjectionType: aws.String("ALL")},
-	}})
-	c.Error(err)
-	c.Contains(err.Error(), "Local Secondary Index ")
-	c.Contains(err.Error(), "lsi_r")
-
 	tbl.AttributesDef = map[string]string{"pk": "S", "sk": "S", "lsi_r": "B"}
-	idxName = "lsi-ok"
-	err = tbl.AddLocalIndexes([]*types.LocalSecondaryIndex{{
+	tbl.KeySchema = newKeySchema("pk", "sk")
+	idxName := "lsi-ok"
+	err := tbl.AddLocalIndexes([]*types.LocalSecondaryIndex{{
 		IndexName: &idxName,
 		KeySchema: []*types.KeySchemaElement{
 			{AttributeName: "pk", KeyType: "HASH"},
@@ -414,7 +357,7 @@ func TestDescriptionTable(t *testing.T) {
 
 	newTable := NewTable(tableName)
 	newTable.AttributesDef = map[string]string{"partition": "S", "range": "S"}
-	newTable.KeySchema = keySchema{"range", "HAS", false}
+	newTable.KeySchema = newKeySchema("range", "HAS")
 
 	invertStr, allStr := "invert", "ALL"
 	globalSecondaryIndexes := []*types.GlobalSecondaryIndex{
@@ -452,7 +395,7 @@ func TestGetKey(t *testing.T) {
 
 	newTable := NewTable(tableName)
 	newTable.AttributesDef = map[string]string{"HASH": "S", "range": "S"}
-	newTable.KeySchema = keySchema{"range", "HASH", false}
+	newTable.KeySchema = newKeySchema("range", "HASH")
 
 	k, err := newTable.KeySchema.GetKey(map[string]string{"HASH": "S", "range": "S"}, map[string]*types.Item{"range": {S: new("range")}, "HASH": {S: new("HASH")}})
 	c.NoError(err)
@@ -464,7 +407,7 @@ func TestGetKey(t *testing.T) {
 	_, err = newTable.KeySchema.GetKey(map[string]string{"HASH": "S", "": "S"}, map[string]*types.Item{"range": {S: new("range")}, "HASH": {S: new("HASH")}})
 	c.EqualError(err, `Invalid attribute value type | field: range`)
 
-	newTable.KeySchema = keySchema{"", "", true}
+	newTable.KeySchema = keySchema{Secondary: true}
 	_, err = newTable.KeySchema.GetKey(map[string]string{"incorrect": "S", "range": "S"}, map[string]*types.Item{"range": {S: new("range")}, "HASH": {S: new("HASH")}})
 	c.NoError(err)
 }
@@ -651,7 +594,7 @@ func TestSearchData(t *testing.T) {
 	queryInput.ScanIndexForward = true
 
 	newIndex := index{
-		keySchema:  keySchema{HashKey: "id"},
+		keySchema:  newKeySchema("id", ""),
 		sortedRefs: [][2]string{{"ref1", "ref2"}},
 		sortedKeys: []string{"ref2", "ref1"},
 		refs:       map[string]string{"ref1": "ref2"},
@@ -695,7 +638,7 @@ func TestPut_duplicateSetValidationException(t *testing.T) {
 
 	newTable := NewTable(tableName)
 	newTable.AttributesDef = map[string]string{"id": "S", "name": "S"}
-	newTable.KeySchema = keySchema{"id", "name", false}
+	newTable.KeySchema = newKeySchema("id", "name")
 
 	a, b := "x", "x"
 	item := map[string]*types.Item{
@@ -1326,7 +1269,7 @@ func TestPutItem(t *testing.T) {
 	c.EqualError(err, `ValidationException: One of the required keys was not given a value | field: `)
 
 	newTable.AttributesDef = map[string]string{"id": "S", "name": "S"}
-	newTable.KeySchema = keySchema{"id", "name", false}
+	newTable.KeySchema = newKeySchema("id", "name")
 
 	condExp := "attribute_not_exists(#id)"
 	input.ConditionExpression = &condExp
@@ -1353,7 +1296,7 @@ func TestPutItemOverwriteReconcilesGSIKey(t *testing.T) {
 
 	newTable := NewTable(tableName)
 	newTable.AttributesDef = map[string]string{"id": "S", "type": "S"}
-	newTable.KeySchema = keySchema{"id", "", false}
+	newTable.KeySchema = newKeySchema("id", "")
 
 	indexName, allStr := "by-type", "ALL"
 	err := newTable.AddGlobalIndexes([]*types.GlobalSecondaryIndex{
@@ -1528,7 +1471,7 @@ func TestValidatePrimaryKeyMap_TableMethod(t *testing.T) {
 
 	table := NewTable("pk_test")
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{"id", "", false}
+	table.KeySchema = newKeySchema("id", "")
 
 	err := table.ValidatePrimaryKeyMap(map[string]*types.Item{})
 	c.Error(err)
@@ -1543,7 +1486,7 @@ func TestGSIUpdateMovesSecondaryIndexKey(t *testing.T) {
 
 	table := NewTable("gsi_move")
 	table.AttributesDef = map[string]string{"id": "S", "seg": "S"}
-	table.KeySchema = keySchema{"id", "", false}
+	table.KeySchema = newKeySchema("id", "")
 
 	idxName := "by_seg"
 	allStr := "ALL"
@@ -1622,7 +1565,7 @@ func newSegIndexTable(t *testing.T) (*Table, func(seg string) []map[string]*type
 
 	table := NewTable("gsi_seg")
 	table.AttributesDef = map[string]string{"id": "S", "seg": "S"}
-	table.KeySchema = keySchema{"id", "", false}
+	table.KeySchema = newKeySchema("id", "")
 
 	idxName, allStr := "by_seg", "ALL"
 
@@ -1867,7 +1810,7 @@ func TestSearchData_projectionExpressionError(t *testing.T) {
 
 	table := NewTable("proj_err")
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{"id", "", false}
+	table.KeySchema = newKeySchema("id", "")
 
 	_, err := table.Put(&types.PutItemInput{
 		TableName: aws.String("proj_err"),
@@ -1964,7 +1907,7 @@ func TestSetAttributeDefinition(t *testing.T) {
 	newAttributesDef := []*types.AttributeDefinition{
 		{
 			AttributeName: new("name"),
-			AttributeType: new("type"),
+			AttributeType: new("N"),
 		},
 	}
 
@@ -2049,7 +1992,7 @@ func TestSearchDataWithProjectionExpression(t *testing.T) {
 
 	table := NewTable("proj")
 	table.AttributesDef = map[string]string{"id": "S", "foo": "S"}
-	table.KeySchema = keySchema{"id", "", false}
+	table.KeySchema = newKeySchema("id", "")
 
 	_, err := table.Put(&types.PutItemInput{
 		TableName: aws.String("proj"),
@@ -2385,7 +2328,7 @@ func TestValidatedPutKeyAndCheckedKeyOf(t *testing.T) {
 	// the key of a secondary index
 	idx := NewTable(tableName)
 	idx.AttributesDef = map[string]string{"pk": "S", "g": "S"}
-	idx.KeySchema = keySchema{"pk", "", false}
+	idx.KeySchema = newKeySchema("pk", "")
 	idxName := "by-g"
 	c.NoError(idx.AddGlobalIndexes([]*types.GlobalSecondaryIndex{{
 		IndexName:             &idxName,
@@ -2503,7 +2446,7 @@ func TestValidateBatchWriteDuplicateKeys(t *testing.T) {
 
 	numbers := NewTable("numbers")
 	numbers.AttributesDef = map[string]string{"id": "N"}
-	numbers.KeySchema = keySchema{"id", "", false}
+	numbers.KeySchema = newKeySchema("id", "")
 
 	tables := map[string]*Table{"pokemons": pokemons, "other": other, "numbers": numbers}
 	lookup := func(name string) (*Table, bool) {

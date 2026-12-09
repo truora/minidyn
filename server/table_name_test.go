@@ -109,7 +109,7 @@ func TestServerRejectsInvalidTableNames(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d/%s", op, len(name), name[:min(len(name), 8)]), func(t *testing.T) {
 				if op == "TransactGetItems" {
 					// DynamoDB Local does not check the format of a name in a TransactGetItems
-					requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+					requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
 					return
 				}
@@ -133,7 +133,7 @@ func TestServerTableNamesThatAreValidAreLookedUp(t *testing.T) {
 			case "CreateTable", "ListTables":
 				require.NoError(t, err, op+" "+name)
 			default:
-				requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+				requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 			}
 		}
 	}
@@ -152,7 +152,7 @@ func TestServerTableARNsAreNotRejectedByTheNameFormat(t *testing.T) {
 		case "CreateTable", "ListTables":
 			requireServerAPIError(t, err, "ValidationException", invalidTableName)
 		default:
-			requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+			requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 		}
 	}
 }
@@ -189,14 +189,14 @@ func TestServerTableNameChecksComeFirst(t *testing.T) {
 	}
 
 	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{put("zzz"), put("x")}})
-	requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+	requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
 	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{put("orders"), put("x")}})
 	requireServerAPIError(t, err, "ValidationException", invalidTableName)
 
 	// ListTables checks Limit first
 	_, err = cli.ListTables(ctx, &dynamodb.ListTablesInput{ExclusiveStartTableName: aws.String("x"), Limit: aws.Int32(0)})
-	requireServerAPIError(t, err, "ValidationException", "Limit must be greater than or equal to 1")
+	requireServerAPIError(t, err, "ValidationException", "Limit must be greater than or equal to 1 | limit: 0")
 }
 
 func TestServerCreateTableChecksTheNameBeforeTheRest(t *testing.T) {

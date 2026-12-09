@@ -19,7 +19,7 @@ func keyItemB(v ...byte) *types.Item { return &types.Item{B: v} }
 func encodedKeyFor(t *testing.T, typ string, it *types.Item) string {
 	t.Helper()
 
-	ks := keySchema{HashKey: "k"}
+	ks := newKeySchema("k", "")
 
 	key, err := ks.GetKey(map[string]string{"k": typ}, map[string]*types.Item{"k": it})
 	require.NoError(t, err)
@@ -104,7 +104,7 @@ func TestKeyEncodingStringOrder(t *testing.T) {
 func TestKeyEncodingCompositeIsUnambiguous(t *testing.T) {
 	t.Parallel()
 
-	ks := keySchema{HashKey: "pk", RangeKey: "sk"}
+	ks := newKeySchema("pk", "sk")
 	attrs := map[string]string{"pk": "S", "sk": "S"}
 
 	pairs := [][2]string{
@@ -156,7 +156,7 @@ func TestKeyEncodingCompositeIsUnambiguousForBinaryAndNumbers(t *testing.T) {
 	}
 
 	for _, types2 := range [][2]string{{"B", "B"}, {"N", "S"}, {"S", "N"}, {"N", "N"}, {"B", "N"}} {
-		ks := keySchema{HashKey: "pk", RangeKey: "sk"}
+		ks := newKeySchema("pk", "sk")
 		attrs := map[string]string{"pk": types2[0], "sk": types2[1]}
 
 		var pairs [][2]string
@@ -212,7 +212,7 @@ func TestKeyEncodingCompositeIsUnambiguousForBinaryAndNumbers(t *testing.T) {
 func TestKeyEncodingCompositeOrdersByHashThenRange(t *testing.T) {
 	t.Parallel()
 
-	ks := keySchema{HashKey: "pk", RangeKey: "sk"}
+	ks := newKeySchema("pk", "sk")
 	attrs := map[string]string{"pk": "S", "sk": "N"}
 
 	var prev string
@@ -232,7 +232,7 @@ func TestKeyEncodingCompositeOrdersByHashThenRange(t *testing.T) {
 func TestKeyEncodingInvalidNumber(t *testing.T) {
 	t.Parallel()
 
-	ks := keySchema{HashKey: "k"}
+	ks := newKeySchema("k", "")
 
 	// The exponent text must fit in 32 bits; DynamoDB Local says the text is not a number
 	// beyond that, even for zero.
@@ -250,7 +250,7 @@ func TestKeyEncodingInvalidNumber(t *testing.T) {
 func TestKeyEncodingNumberOutOfRange(t *testing.T) {
 	t.Parallel()
 
-	ks := keySchema{HashKey: "k"}
+	ks := newKeySchema("k", "")
 
 	// DynamoDB accepts magnitudes from 1E-130 to 9.99...E+125. 1e40000 and 1e-40000 are
 	// inside the exponent text bound, far outside the range.
@@ -295,7 +295,7 @@ func TestQueryOrdersNumericRangeKeyByValue(t *testing.T) {
 
 	table := NewTable("nums")
 	table.AttributesDef = map[string]string{"pk": "S", "sk": "N"}
-	table.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	for _, v := range []string{"10", "2", "-5", "100", "9", "1.5", "7", "7.0"} {
 		_, err := table.Put(&types.PutItemInput{
@@ -326,7 +326,7 @@ func TestSearchRejectsExclusiveStartKeyWithInvalidNumber(t *testing.T) {
 
 	table := NewTable("nums")
 	table.AttributesDef = map[string]string{"pk": "S", "sk": "N"}
-	table.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	_, err := table.Put(&types.PutItemInput{
 		TableName: aws.String("nums"),

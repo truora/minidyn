@@ -12,7 +12,7 @@ func TestPutReturnValues(t *testing.T) {
 
 	table := NewTable(tableName)
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 
 	put := func(name string, rv *string) map[string]*types.Item {
 		old, err := table.Put(&types.PutItemInput{
@@ -44,7 +44,7 @@ func TestPutInvalidReturnValues(t *testing.T) {
 
 	table := NewTable(tableName)
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 
 	for _, rv := range []string{"ALL_NEW", "UPDATED_OLD", "UPDATED_NEW", "BOGUS"} {
 		old, err := table.Put(&types.PutItemInput{
@@ -64,7 +64,7 @@ func TestPutConditionFailedReturnsNoAttributes(t *testing.T) {
 
 	table := NewTable(tableName)
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 
 	_, err := table.Put(&types.PutItemInput{
 		TableName: &table.Name,

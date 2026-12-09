@@ -8,7 +8,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -118,11 +117,7 @@ func TestServerTransactWriteItemsReportsEveryFailingItem(t *testing.T) {
 			_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: tt.items})
 
 			if tt.message != "" {
-				var apiErr smithy.APIError
-
-				require.ErrorAs(t, err, &apiErr)
-				require.Equal(t, "ValidationException", apiErr.ErrorCode())
-				require.Equal(t, tt.message, apiErr.ErrorMessage())
+				requireDynamoDBText(t, err, "ValidationException", tt.message)
 
 				return
 			}

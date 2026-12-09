@@ -232,13 +232,13 @@ func requireTransactionsTakeTheARN(t *testing.T, api tableARNAPI, ref string) {
 			{Put: &ddbtypes.Put{TableName: table, Item: arnItem("d", "2")}},
 		},
 	})
-	requireServerAPIError(t, err, "ValidationException", "Transaction request cannot include multiple operations on one item")
+	requireDynamoDBText(t, err, "ValidationException", "Transaction request cannot include multiple operations on one item")
 
 	_, err = api.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{TransactItems: []ddbtypes.TransactGetItem{
 		{Get: &ddbtypes.Get{TableName: aws.String("orders"), Key: arnKey("a")}},
 		{Get: &ddbtypes.Get{TableName: table, Key: arnKey("a")}},
 	}})
-	requireServerAPIError(t, err, "ValidationException", "Transaction request cannot include multiple operations on one item")
+	requireDynamoDBText(t, err, "ValidationException", "Transaction request cannot include multiple operations on one item")
 }
 
 func TestServerTableARNIsATableNameInEveryOperation(t *testing.T) {
@@ -288,7 +288,7 @@ func TestServerTableARNIsATableNameInEveryOperation(t *testing.T) {
 			require.Equal(t, "orders", aws.ToString(deleted.TableDescription.TableName))
 
 			_, err = api.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String("orders")})
-			requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+			requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 		})
 	}
 }
@@ -300,13 +300,13 @@ func TestServerTableARNOfAMissingTableIsAMissingTable(t *testing.T) {
 	other := aws.String("arn:aws:dynamodb:us-east-1:123456789012:table/others")
 
 	_, err := api.GetItem(ctx, &dynamodb.GetItemInput{TableName: other, Key: arnKey("a")})
-	requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+	requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
 	_, err = api.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]ddbtypes.KeysAndAttributes{*other: {Keys: []map[string]ddbtypes.AttributeValue{arnKey("a")}}}})
-	requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+	requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
 	_, err = api.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{{Put: &ddbtypes.Put{TableName: other, Item: arnItem("a", "1")}}}})
-	requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+	requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
 	// the ARN of a table is not the ARN of its index, nor of its stream
 	for _, ref := range []string{arnOfOrders + "/index/idx", arnOfOrders + "/stream/2026-01-01", arnOfOrders + "/"} {
@@ -352,7 +352,7 @@ func TestServerMalformedTableARNsAreRejected(t *testing.T) {
 
 		// a TransactGetItems does not check the format of a table name, an ARN included
 		_, err = api.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{TransactItems: []ddbtypes.TransactGetItem{{Get: &ddbtypes.Get{TableName: table, Key: arnKey("a")}}}})
-		requireServerAPIError(t, err, "ResourceNotFoundException", missingTable)
+		requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 	}
 }
 

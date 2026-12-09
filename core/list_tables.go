@@ -2,8 +2,7 @@ package core
 
 import (
 	"sort"
-
-	"github.com/truora/minidyn/types"
+	"strconv"
 )
 
 // maxListTablesLimit is the largest Limit ListTables accepts.
@@ -16,11 +15,11 @@ const maxListTablesLimit = 100
 // none.
 func ListTableNames(tables map[string]*Table, exclusiveStart *string, limit *int32) ([]string, *string, error) {
 	if limit != nil && *limit < 1 {
-		return nil, nil, types.NewError("ValidationException", "Limit must be greater than or equal to 1", nil)
+		return nil, nil, validationError("Limit must be greater than or equal to 1", "limit", strconv.FormatInt(int64(*limit), 10))
 	}
 
 	if limit != nil && *limit > maxListTablesLimit {
-		return nil, nil, types.NewError("ValidationException", "Limit in ListTables must be <= 100", nil)
+		return nil, nil, validationError("Limit in ListTables must be <= 100", "limit", strconv.FormatInt(int64(*limit), 10))
 	}
 
 	if exclusiveStart != nil {

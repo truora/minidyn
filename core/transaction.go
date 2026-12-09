@@ -150,8 +150,9 @@ type TransactWrite interface {
 	Target(i int) (id string, ok bool)
 	// Apply runs item i. It reports the reason the item failed, or an error of the whole request.
 	Apply(i int) (reason CancellationReason, failed bool, err error)
-	// Duplicate is the error of a transaction with two operations on one item.
-	Duplicate() error
+	// Duplicate is the error of a transaction in which item i is a second operation on an item
+	// (see Table.DuplicateTransactItemError).
+	Duplicate(i int) error
 }
 
 // ApplyTransactWrite applies the n items of a transaction in request order, as DynamoDB Local
@@ -187,7 +188,7 @@ func ApplyTransactWrite(n int, w TransactWrite) (TransactCancellation, error) {
 		}
 
 		if repeated {
-			return cancel, w.Duplicate()
+			return cancel, w.Duplicate(i)
 		}
 
 		if hasTarget {

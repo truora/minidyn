@@ -79,7 +79,7 @@ func TestSearchData_emptyKeyConditionValues(t *testing.T) {
 func TestSearchData_emptyBinaryKeyConditionValues(t *testing.T) {
 	table := NewTable("bin")
 	table.AttributesDef = map[string]string{"id": "B", "name": "B"}
-	table.KeySchema = keySchema{"id", "name", false}
+	table.KeySchema = newKeySchema("id", "name")
 
 	one := &types.Item{B: []byte{1}}
 

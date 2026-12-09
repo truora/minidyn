@@ -45,7 +45,7 @@ func startKeyTestTable(t *testing.T, skType string, sks, idxKeys []string) *Tabl
 
 	table := NewTable("startkey")
 	table.AttributesDef = map[string]string{"pk": "S", "sk": skType, "l": "S", "g": "S", "gr": "S"}
-	table.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	all := "ALL"
 	proj := &types.Projection{ProjectionType: &all}

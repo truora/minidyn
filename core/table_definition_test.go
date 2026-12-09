@@ -56,23 +56,263 @@ func TestValidateCreateKeySchemaShape(t *testing.T) {
 	}
 }
 
-// A global index with several attributes in a part of its key is rejected (#239): DynamoDB Local
-// takes up to four of each, minidyn keys an index by one hash and one range attribute.
-func TestGlobalIndexKeySchemaShape(t *testing.T) {
-	for _, keys := range [][]*types.KeySchemaElement{
-		schema(keyEl("a", "HASH"), keyEl("b", "HASH")),
-		schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("c", "RANGE")),
-		schema(keyEl("a", "HASH"), keyEl("b", "HASH"), keyEl("c", "RANGE"), keyEl("d", "RANGE")),
-	} {
-		requireValidation(t, validateKeySchemaShape(keys, true, "index", "g"), "ValidationException",
-			types.WithDetail(msgMultiAttributeKey, "index", "g"))
+// keysOf builds a key schema from "name:H" and "name:R" elements.
+func keysOf(elements ...string) []*types.KeySchemaElement {
+	out := make([]*types.KeySchemaElement, 0, len(elements))
+
+	for _, e := range elements {
+		name, kind, _ := strings.Cut(e, ":")
+		keyType := keyTypeRange
+
+		if kind == "H" {
+			keyType = keyTypeHash
+		}
+
+		out = append(out, keyEl(name, keyType))
 	}
 
-	require.NoError(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE")), true))
-	requireValidation(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("c", "HASH")), true),
-		"ValidationException", msgKeyOrder)
-	requireValidation(t, validateKeySchemaShape(schema(keyEl("a", "HASH"), keyEl("b", "RANGE"), keyEl("b", "RANGE")), true),
-		"ValidationException", msgTwoKeysSameName)
+	return out
+}
+
+// A global index takes up to 4 HASH and 4 RANGE elements, 8 in all, the HASH ones first (#239).
+// DynamoDB Local reads the elements one at a time (its type, its name, whether the name came
+// before, whether a HASH follows a RANGE), then counts them.
+func TestGlobalIndexKeySchemaShape(t *testing.T) {
+	for _, elements := range [][]string{
+		{"a:H"},
+		{"a:H", "b:R"},
+		{"a:H", "b:H"},
+		{"a:H", "b:R", "c:R"},
+		{"a:H", "b:H", "c:H", "d:H"},
+		{"a:H", "b:R", "c:R", "d:R", "e:R"},
+		{"a:H", "b:H", "c:H", "d:H", "e:R", "f:R", "g:R", "h:R"},
+	} {
+		require.NoError(t, validateKeySchemaShape(keysOf(elements...), true, "index", "g"), elements)
+	}
+
+	const (
+		five = "5 hash attributes, at most 4"
+		rng5 = "5 range attributes, at most 4"
+		nine = "9 elements, at most 8"
+	)
+
+	tests := []struct {
+		name     string
+		elements []string
+		want     string
+		reason   string
+	}{
+		{"FiveHash", []string{"a:H", "b:H", "c:H", "d:H", "e:H"}, msgTooManyPartitionKeys, five},
+		{"FiveRange", []string{"a:H", "b:R", "c:R", "d:R", "e:R", "f:R"}, msgTooManySortKeys, rng5},
+		{"FiveHashThreeRange", []string{"a:H", "b:H", "c:H", "d:H", "e:H", "f:R", "g:R", "h:R"}, msgTooManyPartitionKeys, five},
+		{"NineElements", []string{"a:H", "b:H", "c:H", "d:H", "e:R", "f:R", "g:R", "h:R", "i:R"}, msgKeySchemaTooBig, nine},
+		{"NineElementsBeforeOrder", []string{"i:R", "a:H", "b:H", "c:H", "d:H", "e:R", "f:R", "g:R", "h:R"}, msgKeySchemaTooBig, nine},
+		{"NineElementsBeforeSameName", []string{"a:H", "b:H", "c:H", "d:H", "e:R", "f:R", "g:R", "h:R", "a:R"}, msgKeySchemaTooBig, nine},
+		{"CountAfterOrder", []string{"f:R", "a:H", "b:H", "c:H", "d:H", "e:H"}, msgKeyOrder, ""},
+		{"CountAfterSameName", []string{"a:H", "b:H", "c:H", "d:H", "a:H"}, msgTwoKeysSameName, ""},
+		{"NoHashBeforeRangeCount", []string{"a:R", "b:R", "c:R", "d:R", "e:R"}, msgNoHashKey, ""},
+		{"HashAfterRange", []string{"a:H", "c:R", "b:H"}, msgKeyOrder, ""},
+		{"RangeBeforeSingleHash", []string{"b:R", "a:H"}, msgKeyOrder, ""},
+		{"OrderBeforeLaterSameName", []string{"c:R", "a:H", "a:H"}, msgKeyOrder, ""},
+		{"SameNameBeforeLaterOrder", []string{"a:H", "c:R", "a:H", "c:R"}, msgTwoKeysSameName, ""},
+		{"SameNameBeforeOrderOfTheSameElement", []string{"a:R", "a:H"}, msgTwoKeysSameName, ""},
+		{"SameNameInRange", []string{"a:H", "b:R", "b:R"}, msgTwoKeysSameName, ""},
+		{"SameNameAcrossParts", []string{"a:H", "b:H", "b:R"}, msgTwoKeysSameName, ""},
+		{"OnlyRange", []string{"a:R", "b:R"}, msgNoHashKey, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := types.WithDetail(tt.want, "index", "g")
+			if tt.reason != "" {
+				want = types.WithDetail(tt.want, "index", "g", "reason", tt.reason)
+			}
+
+			requireValidation(t, validateKeySchemaShape(keysOf(tt.elements...), true, "index", "g"), "ValidationException", want)
+		})
+	}
+
+	// a later element with a problem of its own comes after the problems of an earlier one
+	nameless := &types.KeySchemaElement{KeyType: keyTypeRange}
+	untyped := &types.KeySchemaElement{AttributeName: "c"}
+
+	requireValidation(t, validateKeySchemaShape(append(keysOf("a:H", "a:H"), nameless), true), "ValidationException", msgTwoKeysSameName)
+	requireValidation(t, validateKeySchemaShape(append(keysOf("a:R", "b:H"), untyped), true), "ValidationException", msgKeyOrder)
+	requireValidation(t, validateKeySchemaShape(append(keysOf("a:H"), untyped), true), "ValidationException", msgKeyNotHashOrRange)
+	requireValidation(t, validateKeySchemaShape(append(keysOf("a:H", "b:H", "c:H", "d:H", "e:H"), nameless), true), "ValidationException", msgNoKeyAttribute)
+}
+
+// The table and a local index keep one HASH and at most one RANGE element.
+func TestTableAndLocalIndexKeySchemaShapeKeepOneOfEach(t *testing.T) {
+	for _, elements := range [][]string{{"a:H", "b:H", "c:R"}, {"a:H", "b:R", "c:R"}, {"a:H", "b:H", "c:H"}} {
+		requireValidation(t, validateKeySchemaShape(keysOf(elements...), false, "index", "l"), "ValidationException",
+			types.WithDetail(msgKeySchemaTooBig, "index", "l"))
+	}
+
+	requireValidation(t, validateKeySchemaShape(keysOf("a:H", "b:H"), false, "index", "l"), "ValidationException",
+		types.WithDetail(msgTooManyHashKeys, "index", "l"))
+}
+
+// A multi-attribute key is rejected once everything DynamoDB Local rejects is (#239): the
+// definitions of its attributes come first.
+func TestGlobalIndexMultiAttributeKeyIsRejectedLast(t *testing.T) {
+	pk := attrDef("pk", "S")
+	multi := keysOf("a:H", "b:H", "c:R", "d:R")
+
+	tests := []struct {
+		name  string
+		attrs []*types.AttributeDefinition
+		keys  []*types.KeySchemaElement
+		want  string
+	}{
+		{
+			"TwoHashTwoRange",
+			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("b", "S"), attrDef("c", "N"), attrDef("d", "B")},
+			multi,
+			types.WithDetail(msgMultiAttributeKey, "index", "by-keys"),
+		},
+		{
+			"TwoHash",
+			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("b", "S")},
+			keysOf("a:H", "b:H"),
+			types.WithDetail(msgMultiAttributeKey, "index", "by-keys"),
+		},
+		{
+			"TwoRange",
+			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("b", "S"), attrDef("c", "S")},
+			keysOf("a:H", "b:R", "c:R"),
+			types.WithDetail(msgMultiAttributeKey, "index", "by-keys"),
+		},
+		{
+			"FirstUndefinedAttribute",
+			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("c", "S"), attrDef("d", "S")},
+			multi,
+			"Attribute b is not defined in AttributeDefinitions",
+		},
+		{
+			"UndefinedRangeAttribute",
+			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("b", "S"), attrDef("c", "S")},
+			multi,
+			"Attribute d is not defined in AttributeDefinitions",
+		},
+		{
+			"CountBeforeUndefinedAttribute",
+			[]*types.AttributeDefinition{pk},
+			keysOf("a:H", "b:H", "c:H", "d:H", "e:H"),
+			types.WithDetail(msgTooManyPartitionKeys, "index", "by-keys", "reason", "5 hash attributes, at most 4"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := onDemandRequest(tt.attrs...)
+			r.gsis = []*types.GlobalSecondaryIndex{gsiOn("by-keys", tt.keys...)}
+
+			requireValidation(t, r.run(), "ValidationException", tt.want)
+		})
+	}
+
+	t.Run("UpdateTable", func(t *testing.T) {
+		table := definitionTable(t)
+		attrs := []*types.AttributeDefinition{attrDef("a", "S"), attrDef("b", "S"), attrDef("c", "S"), attrDef("d", "S")}
+
+		_, err := updateIndexes(table, "described", attrs, []*types.GlobalSecondaryIndexUpdate{
+			gsiCreate(new("fresh"), multi, gsiAllProjection()),
+		})
+		requireValidation(t, err, "ValidationException", types.WithDetail(msgMultiAttributeKey, "index", "fresh"))
+		require.NotContains(t, table.Indexes, "fresh")
+	})
+
+	t.Run("OneOfEachIsAccepted", func(t *testing.T) {
+		r := onDemandRequest(pk, attrDef("a", "S"), attrDef("c", "N"))
+		r.gsis = []*types.GlobalSecondaryIndex{gsiOn("by-keys", keysOf("a:H", "c:R")...)}
+
+		require.NoError(t, r.run())
+	})
+}
+
+// The capacity of the table is read before the key of a global index that minidyn can't hold yet.
+func TestMultiAttributeKeyIsRejectedAfterTheCapacity(t *testing.T) {
+	r := createRequest{
+		attrs:   []*types.AttributeDefinition{attrDef("pk", "S"), attrDef("a", "S"), attrDef("b", "S")},
+		billing: "PROVISIONED",
+		input:   types.CreateTableInput{KeySchema: hashKeySchema("pk"), ProvisionedThroughput: throughput(0, 1)},
+		gsis:    []*types.GlobalSecondaryIndex{gsiOn("by-keys", keysOf("a:H", "b:H")...)},
+	}
+	r.gsis[0].ProvisionedThroughput = throughput(1, 1)
+
+	requireValidation(t, r.run(), "ValidationException", msgTableThroughput)
+
+	table := provisionedTable(t)
+	create := gsiCreate(new("by-keys"), keysOf("a:H", "b:H"), gsiAllProjection())
+	create.Create.ProvisionedThroughput = throughput(1, 1)
+
+	_, err := table.UpdateTable("described", &types.UpdateTableInput{
+		AttributeDefinitions:        []*types.AttributeDefinition{attrDef("pk", "S"), attrDef("a", "S"), attrDef("b", "S")},
+		ProvisionedThroughput:       throughput(0, 1),
+		GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{create},
+	})
+	requireValidation(t, err, "ValidationException", types.WithDetail(msgTableThroughput))
+}
+
+// A table built by the pieces of core, with no ValidateCreate, can't store under a cut key: the
+// index it holds fails every write instead of keeping the last attribute of each part (#239).
+func TestMultiAttributeIndexBuiltWithoutValidateCreateRejectsWrites(t *testing.T) {
+	table := NewTable("described")
+	table.BillingMode = new("PAY_PER_REQUEST")
+	require.NoError(t, table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{attrDef("pk", "S"), attrDef("a", "S"), attrDef("b", "S")}))
+	require.NoError(t, table.CreatePrimaryIndex(&types.CreateTableInput{KeySchema: hashKeySchema("pk")}))
+	require.NoError(t, table.AddGlobalIndexes([]*types.GlobalSecondaryIndex{gsiOn("by-keys", keysOf("a:H", "b:H")...)}))
+
+	_, err := table.Put(&types.PutItemInput{
+		TableName: &table.Name,
+		Item:      map[string]*types.Item{"pk": {S: new("1")}, "a": {S: new("x")}, "b": {S: new("y")}},
+	})
+	requireValidation(t, err, "ValidationException", msgMultiAttributeKey)
+	require.Empty(t, table.Data)
+
+	// and the table is not valid: the rejection is the one of ValidateCreate
+	requireValidation(t, table.ValidateCreate(&types.CreateTableInput{}), "ValidationException", types.WithDetail(msgMultiAttributeKey, "index", "by-keys"))
+}
+
+// A definition whose type is not B, N or S is read with the other checks of its entry: after its
+// name and whether the name came before, so before the definitions that follow it (#239).
+func TestAttributeDefinitionTypeMustBeAScalarKeyType(t *testing.T) {
+	const message = "Member must satisfy enum value set: [B, N, S]"
+
+	for _, typ := range []string{"BOOL", "X", "s", "NS", "M"} {
+		err := NewTable("described").SetCreateAttributeDefinitions([]*types.AttributeDefinition{attrDef("pk", "S"), attrDef("a", typ)})
+		requireValidation(t, err, "ValidationException", types.WithDetail(message, "attribute", "a", "table", "described"))
+	}
+
+	table := NewTable("described")
+	err := table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{attrDef("a", "BOOL"), attrDef("pk", "S"), attrDef("pk", "S")})
+	requireValidation(t, err, "ValidationException", types.WithDetail(message, "attribute", "a", "table", "described"))
+
+	err = table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{attrDef("pk", "S"), attrDef("pk", "S"), attrDef("a", "BOOL")})
+	requireValidation(t, err, "ValidationException", types.WithDetail(msgDuplicateAttribute, "attribute", "pk", "table", "described"))
+
+	// a definition no key uses is checked too, before the unused ones are counted
+	r := onDemandRequest(attrDef("pk", "S"), attrDef("unused", "BOOL"))
+	requireValidation(t, r.run(), "ValidationException", types.WithDetail(message, "attribute", "unused", "table", "described"))
+
+	// an UpdateTable reads them when it changes an index, before the index
+	updated := definitionTable(t)
+	_, err = updateIndexes(updated, "described", []*types.AttributeDefinition{attrDef("q", "BOOL")}, []*types.GlobalSecondaryIndexUpdate{
+		gsiCreate(new("ab"), schema(keyEl("q", "HASH")), gsiAllProjection()),
+	})
+	requireValidation(t, err, "ValidationException", types.WithDetail(message, "attribute", "q", "table", "described"))
+
+	// but after a type that changes, whatever the entry's place: it reads the types of all of them first
+	for _, attrs := range [][]*types.AttributeDefinition{
+		{attrDef("q", "BOOL"), attrDef("gk", "N")}, {attrDef("gk", "N"), attrDef("q", "BOOL")}, {attrDef("gk", "BOOL")},
+	} {
+		table := definitionTable(t)
+		_, err = updateIndexes(table, "described", attrs, []*types.GlobalSecondaryIndexUpdate{
+			gsiCreate(new("fresh"), schema(keyEl("q", "HASH")), gsiAllProjection()),
+		})
+		requireValidation(t, err, "ValidationException", types.WithDetail(msgTypeRedefined, "attribute", "gk", "table", "described"))
+	}
 }
 
 func TestValidateIndexName(t *testing.T) {

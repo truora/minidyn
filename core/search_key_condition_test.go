@@ -121,7 +121,7 @@ func TestSearchData_keyConditionSchemaTableWithoutRangeKey(t *testing.T) {
 
 	table := NewTable("hash-only")
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 
 	values := map[string]*types.Item{":a": {S: new("a")}, ":b": {S: new("b")}}
 

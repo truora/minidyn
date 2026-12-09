@@ -842,7 +842,8 @@ func staticBetweenError(node *BetweenExpression, min, max Object) Object {
 	}
 
 	if isValueOperand(node.Range[0]) && isValueOperand(node.Range[1]) && min.Type() != max.Type() {
-		return newError("mismatch type: BETWEEN operands must have the same type")
+		return &Error{Message: types.WithDetail("mismatch type: BETWEEN operands must have the same type",
+			"operand types", string(min.Type())+", "+string(max.Type()))}
 	}
 
 	return nil
@@ -1063,7 +1064,7 @@ func operandText(expr Expression, env *Environment) string {
 func evalFunctionCallIdentifer(node *CallExpression) Object {
 	functionIdentifier, ok := node.Function.(*Identifier)
 	if !ok {
-		return newError("bad function syntax")
+		return &Error{Message: types.WithDetail("bad function syntax", "expression", node.String())}
 	}
 
 	name := functionIdentifier.Value
@@ -1100,7 +1101,7 @@ func evalUpdateExpression(node *UpdateExpression, env *Environment) Object {
 	for _, act := range node.Expressions {
 		action, ok := act.(*ActionExpression)
 		if !ok {
-			return newError("invalid infix action")
+			return &Error{Message: types.WithDetail("invalid infix action", "expression", node.String())}
 		}
 
 		result := evalAction(action, env)

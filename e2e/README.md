@@ -445,7 +445,11 @@ engine's behavior separately:
     minidyn keys an index by one attribute of each, so it rejects more than one
     HASH or more than one RANGE attribute with a `ValidationException`
     ("Multi-attribute global secondary index keys are not supported yet
-    (#239)"). #239 tracks the support.
+    (#239)"). #239 tracks the support. It is the last thing a request
+    reports, so a request Local rejects (more than four attributes in a part,
+    a repeated or an undefined attribute, a HASH after a RANGE) gets Local's
+    error. The cases Local accepts are in `parity_multi_attribute_gsi_test.go`
+    with `knownIssue: "#239"`, which goes with the support.
   - *Order of the attribute definitions after an index change*
     (`TestE2E_UpdateTableDescribesAttributesSortedByName`). After an
     `UpdateTable` that changes an index, DynamoDB Local lists the attribute

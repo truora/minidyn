@@ -255,7 +255,7 @@ func TestSearchData_startKeyRangePredicate(t *testing.T) {
 func TestSearchData_startKeyNumbersCompareByValue(t *testing.T) {
 	table := NewTable("nums")
 	table.AttributesDef = map[string]string{"pk": "N", "sk": "N"}
-	table.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	q := skQuery("", "pk = :p AND sk > :s", skItem{":p": skN("1"), ":s": skN("9")})
 
@@ -271,7 +271,7 @@ func TestSearchData_startKeyNumbersCompareByValue(t *testing.T) {
 func TestSearchData_startKeyOnHashOnlyTable(t *testing.T) {
 	table := NewTable("hash")
 	table.AttributesDef = map[string]string{"pk": "S"}
-	table.KeySchema = keySchema{HashKey: "pk"}
+	table.KeySchema = newKeySchema("pk", "")
 
 	q := skTableQuery("pk = :p")
 
@@ -579,7 +579,7 @@ func TestSearchData_startKeyValidationOrder(t *testing.T) {
 	// Nothing is read: the table has no items and the start key is still rejected.
 	empty := NewTable("empty")
 	empty.AttributesDef = map[string]string{"pk": "S", "sk": "S"}
-	empty.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
+	empty.KeySchema = newKeySchema("pk", "sk")
 
 	in := skTableQuery("pk = :p")
 	in.ExclusiveStartKey = bad
@@ -611,7 +611,7 @@ func TestSearchData_startKeyDetailNamesTheIndexOnlyWhenThereIsOne(t *testing.T) 
 func TestSearchData_startKeyOnInvertedGlobalIndex(t *testing.T) {
 	table := NewTable("inverted")
 	table.AttributesDef = map[string]string{"pk": "S", "sk": "S"}
-	table.KeySchema = keySchema{HashKey: "pk", RangeKey: "sk"}
+	table.KeySchema = newKeySchema("pk", "sk")
 
 	all := "ALL"
 	name := "by-inv"

@@ -12,7 +12,7 @@ func newDeleteTestTable(t *testing.T) *Table {
 
 	table := NewTable(tableName)
 	table.AttributesDef = map[string]string{"id": "S"}
-	table.KeySchema = keySchema{HashKey: "id"}
+	table.KeySchema = newKeySchema("id", "")
 
 	_, err := table.Put(&types.PutItemInput{
 		TableName: &table.Name,

@@ -124,7 +124,7 @@ func TestListTableNamesValidatesTheStartName(t *testing.T) {
 
 	// Limit comes first
 	_, _, err = ListTableNames(tables, new("a"), limit(0))
-	requireValidation(t, err, "ValidationException", "Limit must be greater than or equal to 1")
+	requireValidation(t, err, "ValidationException", "Limit must be greater than or equal to 1 | limit: 0")
 }
 
 func TestValidateBatchWriteValidatesTableNames(t *testing.T) {

@@ -583,7 +583,8 @@ ADRs for the layers:
     per index, the online-index limit, exists or missing, the capacity of an
     index update). Then, when the request changes an index, the attribute
     definitions (each entry, then that no attribute the table lists changes
-    type, then, for a create, that there is at least one: Local ignores the
+    type, then that every type is `B`, `N` or `S`, then, for a create, that
+    there is at least one: Local ignores the
     definitions of a request that changes no index, with no check, and keeps
     none, so a later create defines its attributes again). The table lists the
     attributes its key and its indexes use, plus the ones the last request that
@@ -598,19 +599,21 @@ ADRs for the layers:
     letters, digits, `_`, `-`, `.`), projection (as below), key schema shape and
     key attributes. Then the settings of the table (capacity, then the
     on-demand limits). A problem with an index change is reported ahead of one
-    with the table settings, as Local does. Last, minidyn's own check (#388):
-    Local accepts a capacity for an index created on an on-demand table, so
-    minidyn rejects it only once every check above has passed
-    (`validateCreatedCapacity`), and a request Local rejects gets Local's error;
+    with the table settings, as Local does. Last, minidyn's own checks, which
+    Local does not make, so that a request Local rejects gets Local's error:
+    first (#388) a capacity for an index created on an on-demand table, which
+    Local accepts (`validateCreatedCapacity`), then a key with several
+    attributes in a part (#239, `validateCreatedKeys`);
   - `CreateTable` (#272, #212; the two caller-breaking checks, definitions in an
     `UpdateTable` that creates an index and no local index on a hash-only table,
     are in
     [the ADR](adr/2026-12-01-require-attribute-definitions-when-creating-an-index-and-a-range-key-for-local-indexes.md))
     reads the shape of the key schema first
-    (`Table.ValidateCreateKeySchema`: empty, more than two elements, each
-    element's type then name, a name that repeats, no hash key, two hash keys,
-    the hash key not first), then the `AttributeDefinitions` (none at all, then
-    each entry's name, whether a name repeats, then its type:
+    (`Table.ValidateCreateKeySchema`: empty, more than two elements, then each
+    element in order, its type, its name, a name that repeats, a hash key after
+    a range one; then no hash key, two hash keys), then the
+    `AttributeDefinitions` (none at all, then each entry's name, whether a name
+    repeats, its type, then that the type is `B`, `N` or `S`:
     `Table.SetCreateAttributeDefinitions`), then the key attributes of the table
     (`Table.CreatePrimaryIndex`), then the indexes (`Table.AddIndexes`). A local
     index on a table with no sort key comes first. Then the number of local
@@ -625,7 +628,14 @@ ADRs for the layers:
     error as Local has it (an empty LSI list is fine), then each GSI: its
     capacity first on a provisioned table (an on-demand table takes none, see the
     end of this item), then the same name checks (also against the LSIs),
-    projection, key schema shape, then that each key attribute is defined.
+    projection, key schema shape, then that each key attribute is defined, the
+    first one that is not in schema order being the one named. The key schema of
+    an index is read as the table's, except that a global index takes up to
+    four hash and four range attributes, eight in all (#239): more than eight
+    elements come first (`Key Schema too big`), before the elements are read;
+    more than four hash (`Too many partition keys`) or four range ones (`Too
+    many sort keys`) come after them. Local reads each element in order, so a
+    problem of one comes before any problem of the next, whatever its kind.
     The projection of an index (#369, `validateProjection`) is read right after
     its name and before its key schema, in the same order for both kinds of index
     and for `UpdateTable`: the type must be `INCLUDE`, `ALL` or `KEYS_ONLY`;
@@ -646,10 +656,11 @@ ADRs for the layers:
     every check above has passed (the first such index in the request is
     named). Local words an unused definition as a mismatch of counts that names
     no attribute; minidyn adds the unused names, sorted, as detail. A GSI takes
-    up to four attributes in each part of its key in Local; minidyn rejects
-    more than one hash or more than one range attribute with a
-    `ValidationException` that says multi-attribute keys are not supported yet
-    (#239), after the other shape rules;
+    up to four attributes in each part of its key in Local; until it can key an
+    index by several (#239), minidyn rejects more than one hash or more than
+    one range attribute with a `ValidationException` that says multi-attribute
+    keys are not supported yet, as its last check, after the capacity (see
+    D9);
   - `DescribeTable` lists the attribute definitions of a new table in the order
     of the request. After an `UpdateTable` that changes an index Local lists
     them in the order of its own hash map and keeps the ones the request
@@ -706,7 +717,9 @@ ADRs for the layers:
     attribute or path, the index, the table, the operator or function, the
     operand position, the actual type.
   - Reuse the existing keys: `index`, `table`, `attribute`, `field`, `path`,
-    `operand`, `operator`, `function`, `operand type`, `target type`, `reason`.
+    `operand`, `operator`, `function`, `operand type`, `target type`, `reason`,
+    `key`, `condition`, `count`, `limit`, `request`, `expression`,
+    `operand types`.
   - When you change a minidyn-only message to DynamoDB's text, **keep the old
     context** by moving it into the detail. Never drop it.
   - Do not reuse a DynamoDB message for a condition it was not written for. If
@@ -727,8 +740,9 @@ ADRs for the layers:
     of their own left. A transactional `ConditionCheck` reads its item with
     `Table.GetItem`, and the keys of a `TransactGetItems` go through
     `Table.CheckedKeyOf`, so they use the same key check.
-  - `ResourceNotFoundException` comes from `core` only for a missing index.
-    The front ends build the SDK error for a missing table themselves.
+  - `ResourceNotFoundException` comes from `core` for a missing index and for
+    a missing table (`core.TableNotFoundError`); the front ends map it with
+    `mapKnownError`.
   - `ErrUnsupportedFeature` is what `Native` returns when nothing is
     registered, which drives the `Match` fallback. `Language` returns it for an
     attribute type it cannot evaluate.
@@ -740,6 +754,19 @@ ADRs for the layers:
     `Delete` and transactional `ConditionCheck` all use it (#157).
   - The parity normalizer strips everything from the last ` | `, so detail
     never affects parity.
+  - The errors whose DynamoDB text names nothing carry the context in scope
+    (#192): a missing table (`table`), `CreateTable` of an existing table
+    (`table`), a second operation on one item in a transaction (`table`,
+    `key`), a failed condition on `Put`, `Update` and `Delete` (`table`,
+    `condition`), a batch over its limit (`count`, `limit`), a write request
+    without exactly one operation (`table`, `request`), a `ListTables` limit
+    out of range (`limit`), a `BETWEEN` of two types (`operand types`) and a
+    malformed expression node (`expression`). Both front ends build the
+    table, transaction, batch and write-request errors through the `core`
+    helpers (`TableNotFoundError`,
+    `TableInUseMessage`, `Table.DuplicateTransactItemError`,
+    `BatchWriteShapeError`, `TooManyItemsError`). The per-item reasons of a
+    transaction stay DynamoDB's own text, with no detail.
 - **Why:** the parity tests can compare messages exactly, and people still
   get a useful message when debugging their tests.
 - **Check:** is any new or changed error a bare DynamoDB message where the code
@@ -947,6 +974,14 @@ ADRs for the layers:
     primary keys, and applies its projection when read (`index.ProjectItem`).
   - Stored keys are **opaque**: compare and build them only through the key
     schema (`keySchema.GetKey`), never by parsing or formatting strings.
+  - A key schema is two **ordered lists** of attributes, hash and range, in the
+    order of the request, never a single hash and a single range name
+    ([ADR](adr/2026-11-21-key-schemas-hold-ordered-attribute-lists.md), #239).
+    Code that reads every key attribute loops over the lists
+    (`keySchema.attrs`); `hashName` and `rangeName` read the one attribute of
+    each part that the primary key and a local index have, and are what the
+    encoding, the key condition and the writes of every index still use (see
+    below).
 - **On `main`:** keys use a typed, order-preserving encoding
   (`core/key_encoding.go`, #147, #148, #149), and two different keys never
   encode to the same value:
@@ -957,11 +992,24 @@ ADRs for the layers:
   - Range queries, `begins_with` and `ExclusiveStartKey` paging work on the
     encoding.
   - An N value DynamoDB cannot store fails with DynamoDB's own text.
+- **Multi-attribute keys (#239):** the table's primary key and a local index
+  have one hash and at most one range attribute. A global index has 1 to 4
+  hash and 0 to 4 range attributes, 8 at most, and `DescribeTable` lists every
+  one in the order of the request. The storage of such an index is not there
+  yet: the key encoding, the key condition and the writes read one attribute of
+  each part (`hashName`, `rangeName`). Until they read the lists, a global index
+  with more than one attribute in a part is rejected, never reduced to one
+  attribute: `rejectMultiAttribute` (D3), a stopgap that is not a divergence
+  from DynamoDB and is removed with the storage. A table built by the pieces of
+  core without `ValidateCreate` fails the writes of such an index
+  (`keySchema.getKeyValue`).
 - **Why:** keys must sort the way DynamoDB sorts them, and two different keys
   must never collide.
 - **Check:** does new code split, parse or concatenate key strings instead of
-  going through the key schema?
-- **ADR:** [`2026-11-07-encode-stored-keys-by-type-as-opaque-strings.md`](adr/2026-11-07-encode-stored-keys-by-type-as-opaque-strings.md)
+  going through the key schema? Does it assume one hash and one range
+  attribute where an index can have several?
+- **ADRs:** [`2026-11-07-encode-stored-keys-by-type-as-opaque-strings.md`](adr/2026-11-07-encode-stored-keys-by-type-as-opaque-strings.md),
+  [`2026-11-21-key-schemas-hold-ordered-attribute-lists.md`](adr/2026-11-21-key-schemas-hold-ordered-attribute-lists.md)
 
 ### D10. Reuse before adding; measure before optimizing
 

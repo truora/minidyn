@@ -2,6 +2,7 @@ package core
 
 import (
 	"cmp"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,7 +25,6 @@ const (
 	msgBatchDuplicateKeys   = "Provided list of item keys contains duplicates"
 	msgBatchGetNoRequests   = "BatchGetItem must have some requests set"
 	msgBatchGetEmptyKeys    = "The list of keys in RequestItems for BatchGetItem is required: %s has empty list"
-	msgBatchGetTooMany      = "Too many items requested for the BatchGetItem call"
 	msgBatchWriteNoRequests = "BatchWriteItem cannot have a null or no requests set"
 	msgBatchWriteEmptyList  = "The batch write request list for a table cannot be null or empty: %s"
 	msgBatchWriteNullValue  = "The supplied Item contains a null AttributeValue"
@@ -412,6 +412,17 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr *stri
 	return items, nil
 }
 
+// batchGetKeyCount is the number of keys a BatchGetItem names, over all its tables.
+func batchGetKeyCount(requests map[string][]map[string]*types.Item) int {
+	count := 0
+
+	for _, keys := range requests {
+		count += len(keys)
+	}
+
+	return count
+}
+
 // ValidateBatchGetKeys runs the checks DynamoDB makes on a BatchGetItem before it looks at the
 // keys' values, the tables or any ProjectionExpression: a request without tables, a table without
 // keys, and a key named twice for one table (#246) or more keys than the limit allows. A front end
@@ -461,7 +472,7 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 
 			count++
 			if count > batchGetKeyLimit {
-				return validationError(msgBatchGetTooMany)
+				return TooManyItemsError("BatchGetItem", batchGetKeyCount(requests), batchGetKeyLimit)
 			}
 		}
 	}
@@ -567,7 +578,7 @@ func (t *Table) setAttributeDefinitions(attrs []*types.AttributeDefinition, uniq
 		return validationError(msgNoAttributeSchema, "table", t.Name)
 	}
 
-	if err := t.checkAttributeDefinitions(attrs, unique); err != nil {
+	if err := t.checkAttributeDefinitions(attrs, unique, nil); err != nil {
 		return err
 	}
 
@@ -583,8 +594,10 @@ func (t *Table) setAttributeDefinitions(attrs []*types.AttributeDefinition, uniq
 }
 
 // checkAttributeDefinitions reads the entries in order, and each one in this order: its name,
-// whether the name came before (when unique), then its type.
-func (t *Table) checkAttributeDefinitions(attrs []*types.AttributeDefinition, unique bool) error {
+// whether the name came before (when unique), its type. A CreateTable (unique) also checks in the
+// entry that its type is a scalar one, B, N or S. An UpdateTable does after all the entries, and
+// after it checked that no type is another one than the type known has for the attribute (#239).
+func (t *Table) checkAttributeDefinitions(attrs []*types.AttributeDefinition, unique bool, known map[string]string) error {
 	var seen map[string]struct{}
 	if unique {
 		seen = make(map[string]struct{}, len(attrs))
@@ -610,6 +623,51 @@ func (t *Table) checkAttributeDefinitions(attrs []*types.AttributeDefinition, un
 		if types.StringValue(attr.AttributeType) == "" {
 			return validationError(msgNoAttributeType, "attribute", *attr.AttributeName, "table", t.Name)
 		}
+
+		if err := t.checkEntryType(attr, unique); err != nil {
+			return err
+		}
+	}
+
+	if unique {
+		return nil
+	}
+
+	return t.checkUpdatedTypes(attrs, known)
+}
+
+// checkEntryType is the check of the type of a definition that a CreateTable makes in the entry.
+func (t *Table) checkEntryType(attr *types.AttributeDefinition, unique bool) error {
+	if !unique {
+		return nil
+	}
+
+	return t.checkAttributeType(attr)
+}
+
+// checkUpdatedTypes is what an UpdateTable checks of the types, after reading every entry: that
+// none is another one than the type known has for the attribute, then that all are scalar ones.
+func (t *Table) checkUpdatedTypes(attrs []*types.AttributeDefinition, known map[string]string) error {
+	for _, attr := range attrs {
+		if current, ok := known[*attr.AttributeName]; ok && current != *attr.AttributeType {
+			return validationError(msgTypeRedefined, "attribute", *attr.AttributeName, "table", t.Name)
+		}
+	}
+
+	for _, attr := range attrs {
+		if err := t.checkAttributeType(attr); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkAttributeType rejects a definition whose type is not B, N or S: any attribute that is
+// defined is a scalar one, whether a key uses it or not.
+func (t *Table) checkAttributeType(attr *types.AttributeDefinition) error {
+	if !isValidKeyAttributeType(*attr.AttributeType) {
+		return validationError(msgAttributeTypeEnum, "attribute", *attr.AttributeName, "table", t.Name)
 	}
 
 	return nil
@@ -619,6 +677,77 @@ func (t *Table) checkAttributeDefinitions(attrs []*types.AttributeDefinition, un
 // detail as alternating keys and values (see types.WithDetail).
 func validationError(message string, detail ...string) types.Error {
 	return types.NewError("ValidationException", types.WithDetail(message, detail...), nil)
+}
+
+// Messages of errors the front ends raise from core, so both say the same (D2).
+const (
+	msgTableNotFound         = "Cannot do operations on a non-existent table"
+	msgTableInUse            = "Cannot create preexisting table"
+	msgTransactDuplicateItem = "Transaction request cannot include multiple operations on one item"
+	msgBatchWriteShape       = "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes"
+)
+
+// TableNotFoundError is DynamoDB's error for an operation on a table that does not exist.
+func TableNotFoundError(table string) types.Error {
+	return types.NewError("ResourceNotFoundException", types.WithDetail(msgTableNotFound, "table", table), nil)
+}
+
+// TableInUseMessage is the message of the ResourceInUseException of a CreateTable of a table that
+// already exists.
+func TableInUseMessage(table string) string {
+	return types.WithDetail(msgTableInUse, "table", table)
+}
+
+// DuplicateTransactItemError is the error of a transaction with two operations on the item of the
+// table with the given primary key.
+func (t *Table) DuplicateTransactItemError(key map[string]*types.Item) types.Error {
+	return validationError(msgTransactDuplicateItem, "table", t.Name, "key", t.keyText(key))
+}
+
+// keyText renders the primary key of the item as "name=value" pairs, in schema order (hash key
+// first).
+func (t *Table) keyText(item map[string]*types.Item) string {
+	parts := make([]string, 0, len(t.KeySchema.Hash)+len(t.KeySchema.Range))
+
+	for name := range t.KeySchema.attrs() {
+		var value string
+
+		switch v := item[name]; {
+		case v == nil:
+		case v.S != nil:
+			value = *v.S
+		case v.N != nil:
+			value = *v.N
+		case v.B != nil:
+			value = base64.StdEncoding.EncodeToString(v.B)
+		}
+
+		parts = append(parts, name+"="+value)
+	}
+
+	return strings.Join(parts, ", ")
+}
+
+// BatchWriteShapeError is the error of the i-th (0-based) write request of a table that sets both
+// a put and a delete, or neither.
+func BatchWriteShapeError(table string, i int) types.Error {
+	return validationError(msgBatchWriteShape, "table", table, "request", strconv.Itoa(i))
+}
+
+// TooManyItemsError is the error of a batch of count items for a call that takes at most limit.
+// call is the name of the operation.
+func TooManyItemsError(call string, count, limit int) types.Error {
+	return validationError("Too many items requested for the "+call+" call",
+		"count", strconv.Itoa(count), "limit", strconv.Itoa(limit))
+}
+
+// conditionalCheckFailed is ConditionalCheckFailed with the table and the condition that failed as
+// detail. A transaction reports its own per-item message, so the detail never reaches its reasons.
+func (t *Table) conditionalCheckFailed(condition *string, mode *string, item map[string]*types.Item) *types.ConditionalCheckFailedException {
+	checkErr := ConditionalCheckFailed(mode, item)
+	checkErr.MessageText = types.WithDetail(checkErr.MessageText, "table", t.Name, "condition", types.StringValue(condition))
+
+	return checkErr
 }
 
 func validBillingMode(mode string) bool {
@@ -662,6 +791,11 @@ func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinit
 		return t.Description(name), err
 	}
 
+	// minidyn's own limit, after every check DynamoDB Local makes (#239)
+	if err := validateCreatedKeys(in.GlobalSecondaryIndexUpdates, created); err != nil {
+		return t.Description(name), err
+	}
+
 	previous, previousOrder, previousDeclared := t.AttributesDef, t.attributeOrder, t.declaredAttributes
 	if definitions != nil {
 		t.AttributesDef, t.attributeOrder, t.declaredAttributes = definitions, nil, declaredNames(in.AttributeDefinitions)
@@ -697,6 +831,24 @@ func (t *Table) validateCreatedCapacity(changes []*types.GlobalSecondaryIndexUpd
 	for _, change := range changes {
 		if change.Create != nil && change.Create.ProvisionedThroughput != nil {
 			return t.onDemandCapacityError(*change.Create.IndexName)
+		}
+	}
+
+	return nil
+}
+
+// validateCreatedKeys rejects the first index to create whose key has several attributes in a part,
+// which minidyn can't key an index by yet (#239).
+func validateCreatedKeys(changes []*types.GlobalSecondaryIndexUpdate, created map[string]*index) error {
+	for _, change := range changes {
+		if change.Create == nil {
+			continue
+		}
+
+		name := *change.Create.IndexName
+
+		if err := rejectMultiAttribute(created[name].keySchema, name); err != nil {
+			return err
 		}
 	}
 
@@ -756,10 +908,6 @@ func (t *Table) updatedDefinitions(in *types.UpdateTableInput, needDefinitions b
 		return nil, nil
 	}
 
-	if err := t.checkAttributeDefinitions(in.AttributeDefinitions, false); err != nil {
-		return nil, err
-	}
-
 	// ApplyIndexChanges has no request to declare anything: it keeps the definitions of the table
 	definitions := maps.Clone(t.AttributesDef)
 
@@ -772,13 +920,13 @@ func (t *Table) updatedDefinitions(in *types.UpdateTableInput, needDefinitions b
 		}
 	}
 
-	known := maps.Clone(definitions)
+	// DynamoDB Local reads the name and type of every entry, then the types against the table's,
+	// then that every type is B, N or S
+	if err := t.checkAttributeDefinitions(in.AttributeDefinitions, false, definitions); err != nil {
+		return nil, err
+	}
 
 	for _, attr := range in.AttributeDefinitions {
-		if current, ok := known[*attr.AttributeName]; ok && current != *attr.AttributeType {
-			return nil, validationError(msgTypeRedefined, "attribute", *attr.AttributeName, "table", t.Name)
-		}
-
 		definitions[*attr.AttributeName] = *attr.AttributeType
 	}
 
@@ -1227,18 +1375,18 @@ func (t *Table) backfillCreatedIndexes(created map[string]*index) error {
 	return nil
 }
 
-// parseKeySchema reads the hash and range key of a key schema that has the shape
-// validateKeySchemaShape accepts: one hash and at most one range attribute.
+// parseKeySchema reads the hash and range attributes of a key schema that has the shape
+// validateKeySchemaShape accepts, each part in the order of the request.
 func parseKeySchema(schema []*types.KeySchemaElement) keySchema {
 	var ks keySchema
 
 	for _, element := range schema {
 		if element.KeyType == keyTypeHash {
-			ks.HashKey = element.AttributeName
+			ks.Hash = append(ks.Hash, element.AttributeName)
 			continue
 		}
 
-		ks.RangeKey = element.AttributeName
+		ks.Range = append(ks.Range, element.AttributeName)
 	}
 
 	return ks
@@ -1282,12 +1430,29 @@ func (t *Table) CreatePrimaryIndex(input *types.CreateTableInput) error {
 // ValidateCreate finishes the checks of a CreateTable request that need the indexes: that every
 // attribute definition is a key of the table or of an index, then the capacity of the table and
 // its on-demand limits. DynamoDB Local reports them in this order, after every problem with
-// the key schema and the indexes. Call it after CreatePrimaryIndex and AddIndexes.
+// the key schema and the indexes. A global index key with several attributes in a part is the last
+// thing it rejects, as it is minidyn's own limit (#239). Call it after CreatePrimaryIndex and
+// AddIndexes.
 func (t *Table) ValidateCreate(input *types.CreateTableInput) error {
 	if err := t.validateAttributeDefinitionsUsed(); err != nil {
 		return err
 	}
 
+	if err := t.validateCreateCapacity(input); err != nil {
+		return err
+	}
+
+	for _, name := range t.sortedIndexNames() {
+		if err := rejectMultiAttribute(t.Indexes[name].keySchema, name); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateCreateCapacity checks the capacity of the table and its on-demand limits.
+func (t *Table) validateCreateCapacity(input *types.CreateTableInput) error {
 	if t.isOnDemand() {
 		if input.OnDemandThroughput != nil {
 			if err := validateLimits(input.OnDemandThroughput); err != nil {
@@ -1346,10 +1511,8 @@ func (t *Table) usedAttributes() map[string]struct{} {
 	}
 
 	for _, ks := range schemas {
-		used[ks.HashKey] = struct{}{}
-
-		if ks.RangeKey != "" {
-			used[ks.RangeKey] = struct{}{}
+		for attr := range ks.attrs() {
+			used[attr] = struct{}{}
 		}
 	}
 
@@ -1388,40 +1551,20 @@ const (
 	ownerLocalIndex
 )
 
-func (o keyOwner) prefix() string {
-	switch o {
-	case ownerGlobalIndex:
-		return "Global Secondary Index "
-	case ownerLocalIndex:
-		return "Local Secondary Index "
-	}
-
-	return ""
-}
-
-// validateAttributeDefinition checks that the attributes of a key schema have a definition, the
-// hash key first, and that their types can be keys.
+// validateAttributeDefinition checks that the attributes of a key schema have a definition, and
+// reports the first one that has none in schema order, the hash attributes first. The types of the
+// definitions were checked when they were read (checkAttributeDefinitions).
 func (t *Table) validateAttributeDefinition(definitions map[string]string, ks keySchema, owner keyOwner) error {
-	if _, ok := definitions[ks.HashKey]; !ok {
-		return undefinedKeyError(ks.HashKey, owner, "Hash")
+	for _, attr := range ks.Hash {
+		if _, ok := definitions[attr]; !ok {
+			return undefinedKeyError(attr, owner, "Hash")
+		}
 	}
 
-	if _, ok := definitions[ks.RangeKey]; ks.RangeKey != "" && !ok {
-		return undefinedKeyError(ks.RangeKey, owner, "Range")
-	}
-
-	if hashType := definitions[ks.HashKey]; !isValidKeyAttributeType(hashType) {
-		return types.NewError("ValidationException", fmt.Sprintf(
-			"%sHash key attribute %q has invalid type %q; key attributes must be scalar types S, N, or B.",
-			owner.prefix(), ks.HashKey, hashType,
-		), nil)
-	}
-
-	if rangeType := definitions[ks.RangeKey]; ks.RangeKey != "" && !isValidKeyAttributeType(rangeType) {
-		return types.NewError("ValidationException", fmt.Sprintf(
-			"%sRange key attribute %q has invalid type %q; key attributes must be scalar types S, N, or B.",
-			owner.prefix(), ks.RangeKey, rangeType,
-		), nil)
+	for _, attr := range ks.Range {
+		if _, ok := definitions[attr]; !ok {
+			return undefinedKeyError(attr, owner, "Range")
+		}
 	}
 
 	return nil
@@ -1533,7 +1676,7 @@ func (t *Table) AddLocalIndexes(input []*types.LocalSecondaryIndex) error {
 // reported: a local index on a table with no range key, then each local index, then the list of
 // global indexes being empty, then each global one.
 func (t *Table) AddIndexes(gsis []*types.GlobalSecondaryIndex, lsis []*types.LocalSecondaryIndex) error {
-	if len(lsis) > 0 && t.KeySchema.RangeKey == "" {
+	if len(lsis) > 0 && t.KeySchema.rangeName() == "" {
 		return validationError(msgLSIOnHashTable, "table", t.Name)
 	}
 
@@ -1621,7 +1764,7 @@ func (t *Table) buildCreateTableLSI(lsi *types.LocalSecondaryIndex, seen map[str
 	switch {
 	case !slices.ContainsFunc(lsi.KeySchema, func(e *types.KeySchemaElement) bool { return e.KeyType == keyTypeRange }):
 		return "", nil, validationError(msgLSINoRange, "index", name, "table", t.Name)
-	case ks.HashKey != t.KeySchema.HashKey:
+	case ks.hashName() != t.KeySchema.hashName():
 		return "", nil, validationError(msgLSIHashMismatch, "index", name, "table", t.Name)
 	}
 
@@ -1710,7 +1853,7 @@ func (t *Table) validateKeyCondition(input QueryInput) error {
 		schema = idx.keySchema
 	}
 
-	if err := interpreter.ValidateKeyCondition(input.KeyConditionExpression, input.Aliases, schema.HashKey, schema.RangeKey); err != nil {
+	if err := interpreter.ValidateKeyCondition(input.KeyConditionExpression, input.Aliases, schema.hashName(), schema.rangeName()); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
@@ -1757,10 +1900,10 @@ type startKeyAttr struct {
 // them: the table's hash and range key, then the index's when it adds any. idx is nil for the
 // table.
 func (t *Table) startKeyAttrs(idx *index, indexName string) []startKeyAttr {
-	attrs := []startKeyAttr{{Name: t.KeySchema.HashKey, Hash: true}}
+	attrs := []startKeyAttr{{Name: t.KeySchema.hashName(), Hash: true}}
 
-	if t.KeySchema.RangeKey != "" {
-		attrs = append(attrs, startKeyAttr{Name: t.KeySchema.RangeKey})
+	if t.KeySchema.rangeName() != "" {
+		attrs = append(attrs, startKeyAttr{Name: t.KeySchema.rangeName()})
 	}
 
 	if idx == nil {
@@ -1768,8 +1911,8 @@ func (t *Table) startKeyAttrs(idx *index, indexName string) []startKeyAttr {
 	}
 
 	for _, attr := range []startKeyAttr{
-		{Name: idx.keySchema.HashKey, Hash: true, Index: indexName},
-		{Name: idx.keySchema.RangeKey, Index: indexName},
+		{Name: idx.keySchema.hashName(), Hash: true, Index: indexName},
+		{Name: idx.keySchema.rangeName(), Index: indexName},
 	} {
 		if attr.Name == "" || slices.ContainsFunc(attrs, func(a startKeyAttr) bool { return a.Name == attr.Name }) {
 			continue
@@ -1942,7 +2085,7 @@ type keyAttribute struct {
 func (t *Table) keyAttributesInCheckOrder() []keyAttribute {
 	attrs := make([]keyAttribute, 0, 2+2*len(t.Indexes))
 
-	for _, name := range []string{t.KeySchema.HashKey, t.KeySchema.RangeKey} {
+	for _, name := range []string{t.KeySchema.hashName(), t.KeySchema.rangeName()} {
 		if name != "" {
 			attrs = append(attrs, keyAttribute{name: name})
 		}
@@ -1962,7 +2105,7 @@ func (t *Table) keyAttributesInCheckOrder() []keyAttribute {
 		for _, name := range names {
 			ks := t.Indexes[name].keySchema
 
-			for _, key := range []string{ks.HashKey, ks.RangeKey} {
+			for _, key := range []string{ks.hashName(), ks.rangeName()} {
 				if key != "" {
 					attrs = append(attrs, keyAttribute{name: key, index: name})
 				}
@@ -2087,7 +2230,7 @@ func (t *Table) validateFilterKeyAttributes(input QueryInput) error {
 
 	used := interpreter.FilterRootAttributes(input.FilterExpression, input.Aliases)
 
-	for _, key := range []string{schema.HashKey, schema.RangeKey} {
+	for _, key := range []string{schema.hashName(), schema.rangeName()} {
 		if key != "" && slices.Contains(used, key) {
 			detail := []string{"attribute", key}
 			if input.Index != "" {
@@ -2160,12 +2303,12 @@ const errKeyConditionType = "One or more parameter values were invalid: Conditio
 func (t *Table) validateKeyConditionTypes(input QueryInput, indexName string, schema keySchema) error {
 	placeholders := interpreter.KeyConditionPlaceholders(input.KeyConditionExpression, input.Aliases)
 
-	for _, attr := range []string{schema.HashKey, schema.RangeKey} {
+	for _, attr := range []string{schema.hashName(), schema.rangeName()} {
 		phs := placeholders[attr]
 
 		// The size of a range key operand is read before its type or whether it is empty. The
 		// partition key has no limit here.
-		if attr == schema.RangeKey {
+		if attr == schema.rangeName() {
 			if err := rangeKeyOperandSize(input.ExpressionAttributeValues, phs, indexName, attr); err != nil {
 				return err
 			}
@@ -2339,7 +2482,7 @@ func (t *Table) partitionPrefix(input QueryInput, schema keySchema) (string, boo
 		return "", false
 	}
 
-	ph, ok := interpreter.KeyConditionHashPlaceholder(input.KeyConditionExpression, input.Aliases, schema.HashKey)
+	ph, ok := interpreter.KeyConditionHashPlaceholder(input.KeyConditionExpression, input.Aliases, schema.hashName())
 	if !ok {
 		return "", false
 	}
@@ -2349,7 +2492,7 @@ func (t *Table) partitionPrefix(input QueryInput, schema keySchema) (string, boo
 		return "", false
 	}
 
-	hash, err := schema.encodeHashKey(t.AttributesDef, map[string]*types.Item{schema.HashKey: val})
+	hash, err := schema.encodeHashKey(t.AttributesDef, map[string]*types.Item{schema.hashName(): val})
 	if err != nil {
 		return "", false
 	}
@@ -2835,7 +2978,7 @@ func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyTy
 	for _, name := range names {
 		ks := t.Indexes[name].keySchema
 
-		for _, attr := range []string{ks.HashKey, ks.RangeKey} {
+		for _, attr := range []string{ks.hashName(), ks.rangeName()} {
 			if attr == "" {
 				continue
 			}
@@ -2850,7 +2993,7 @@ func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyTy
 				return indexKeyViolation{index: name, attr: attr, actual: actual}
 			}
 
-			if limit, size := keySizeLimit(attr == ks.HashKey), keyBytes(item[attr]); size > limit {
+			if limit, size := keySizeLimit(attr == ks.hashName()), keyBytes(item[attr]); size > limit {
 				return indexKeyViolation{index: name, attr: attr, size: size, limit: limit}
 			}
 		}
@@ -3299,7 +3442,7 @@ func ValidateBatchWrite(lookup func(name string) (*Table, bool), requests map[st
 		table, ok := lookup(name)
 		if !ok {
 			if missing == nil {
-				missing = types.NewError("ResourceNotFoundException", "Cannot do operations on a non-existent table", nil)
+				missing = TableNotFoundError(name)
 			}
 
 			continue
@@ -3576,7 +3719,7 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		}
 
 		if !matched {
-			return nil, ConditionalCheckFailed(input.ReturnValuesOnConditionCheckFailure, t.getItem(key))
+			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, t.getItem(key))
 		}
 	}
 
@@ -3751,8 +3894,8 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	if !t.KeySchema.Secondary {
 		if err := language.ValidatePathsDoNotTargetPrimaryKey(
 			writtenPaths,
-			t.KeySchema.HashKey,
-			t.KeySchema.RangeKey,
+			t.KeySchema.hashName(),
+			t.KeySchema.rangeName(),
 		); err != nil {
 			// Inside a transaction it is the ValidationError cancellation reason of the item.
 			return nil, cancellingError{
@@ -3789,7 +3932,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		}
 
 		if !matched {
-			return nil, ConditionalCheckFailed(input.ReturnValuesOnConditionCheckFailure, item)
+			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, item)
 		}
 	}
 
@@ -3928,7 +4071,7 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		}
 
 		if !matched {
-			return nil, ConditionalCheckFailed(input.ReturnValuesOnConditionCheckFailure, item)
+			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, item)
 		}
 	}
 

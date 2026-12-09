@@ -429,7 +429,7 @@ func TestKeyConditionNestedRootAttributes(t *testing.T) {
 func TestCheckedProjectionNestedRootAttributes(t *testing.T) {
 	t.Parallel()
 
-	checked, err := CheckProjection("#n, a.b, a[0], c, #n.x", map[string]string{"#n": "real"})
+	checked, err := CheckProjection("a[0], a[1], c, #n.x", map[string]string{"#n": "real"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestCheckedProjectionNestedRootAttributes(t *testing.T) {
 func TestCheckedProjectionRootAttributes(t *testing.T) {
 	t.Parallel()
 
-	checked, err := CheckProjection("#n, a.b, a[0], c", map[string]string{"#n": "real"})
+	checked, err := CheckProjection("#n, a.b, a.c, c", map[string]string{"#n": "real"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,22 +560,24 @@ func BenchmarkLanguageMatch(b *testing.B) {
 func TestLanguageProject_skipsPathThroughOtherTypes(t *testing.T) {
 	interp := &Language{}
 
-	out, err := interp.Project(ProjectInput{
-		Expression: "id, nul[0], nul.x, s.x, s[0], l.k, m[0], l[9]",
-		Item: map[string]*types.Item{
-			"id":  {S: new("1")},
-			"nul": {NULL: &boolTrue},
-			"s":   {S: new("abc")},
-			"l":   {L: []*types.Item{{S: new("a")}}},
-			"m":   {M: map[string]*types.Item{"k": {S: new("v")}}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	item := map[string]*types.Item{
+		"id":  {S: new("1")},
+		"nul": {NULL: &boolTrue},
+		"s":   {S: new("abc")},
+		"l":   {L: []*types.Item{{S: new("a")}}},
+		"m":   {M: map[string]*types.Item{"k": {S: new("v")}}},
 	}
 
-	if len(out) != 1 || out["id"] == nil {
-		t.Fatalf("expected only id, got=%v", out)
+	// one path at a time: a list step and a map step into the same parent in one projection conflict
+	for _, path := range []string{"nul[0]", "nul.x", "s.x", "s[0]", "l.k", "m[0]", "l[9]"} {
+		out, err := interp.Project(ProjectInput{Expression: "id, " + path, Item: item})
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", path, err)
+		}
+
+		if len(out) != 1 || out["id"] == nil {
+			t.Fatalf("%s: expected only id, got=%v", path, out)
+		}
 	}
 }
 

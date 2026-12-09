@@ -748,32 +748,6 @@ func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*D
 	return &DeleteItemOutput{Attributes: mapTypesMapToAttributeValue(item), ConsumedCapacity: consumed}, nil
 }
 
-// validateUpdateItemLimits runs the checks of an UpdateItem that DynamoDB makes after the table is
-// known: ReturnValues, the legacy parameters (#156), the Key, the placeholder keys (#140), then the
-// limits of the values, the names and the SET and ADD operands (#343, #344).
-func validateUpdateItemLimits(table *core.Table, input *UpdateItemInput, updateInput *types.UpdateItemInput) error {
-	if err := core.ValidateUpdateItemReturnValues(toStringPtr(string(input.ReturnValues))); err != nil {
-		return mapKnownError(err)
-	}
-
-	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
-	if err := core.ValidateLegacyParameters(updateInput.Legacy); err != nil {
-		return mapKnownError(err)
-	}
-
-	if err := table.ValidatePrimaryKeyMap(updateInput.Key); err != nil {
-		return mapKnownError(err)
-	}
-
-	// DynamoDB Local checks the placeholder keys before the numbers, the sizes and the update
-	// expression (#140).
-	if err := validateExpressionKeys(core.EmptyWriteExpressions(input.UpdateExpression, input.ConditionExpression), input.ExpressionAttributeNames, keysFromAttributeValueMap(input.ExpressionAttributeValues), aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression)); err != nil {
-		return err
-	}
-
-	return mapKnownError(table.ValidateUpdateLimits(updateInput))
-}
-
 // UpdateItem modifies attributes of an item using an update expression.
 func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*UpdateItemOutput, error) {
 	c.mu.Lock()
@@ -798,9 +772,14 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 		return nil, err
 	}
 
-	// DynamoDB reports ReturnValues, then the Key, then the limits of the values, the names and the
-	// SET and ADD operands, ahead of the rest of the request (#343, #344). An unknown table is
-	// reported where it always was, after the expressions.
+	// DynamoDB looks the table up before the rest of the request, which Table.Update checks in
+	// its order (#243). The maps sent as {} are checked above, ahead of the table, which Local
+	// does not do (a known case of #243).
+	table, err := c.getTable(aws.ToString(input.TableName))
+	if err != nil {
+		return nil, err
+	}
+
 	updateKeyMap := mapAttributeValueMapToTypes(input.Key)
 	updateValues := mapAttributeValueMapToTypes(input.ExpressionAttributeValues)
 
@@ -820,35 +799,6 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 		EmptyExpressions:                    types.EmptyOf(input.UpdateExpression, types.UpdateExpr),
 		ReturnValues:                        toStringPtr(string(input.ReturnValues)),
 		ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
-	}
-
-	if table, tableErr := c.getTable(aws.ToString(input.TableName)); tableErr == nil {
-		if err := validateUpdateItemLimits(table, input, updateInput); err != nil {
-			return nil, err
-		}
-	} else if core.ValidateLegacyParameters(updateInput.Legacy) != nil {
-		// With a legacy parameter, DynamoDB looks the table up before the placeholders and RVOCCF
-		// (#156), as Table.Put and Table.Delete do after the table lookup.
-		return nil, tableErr
-	}
-
-	if err := core.ValidateReturnValuesOnConditionCheckFailure(toStringPtr(string(input.ReturnValuesOnConditionCheckFailure))); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := validateExpressionAttributes(
-		core.EmptyWriteExpressions(input.UpdateExpression, input.ConditionExpression),
-		input.ExpressionAttributeNames,
-		keysFromAttributeValueMap(input.ExpressionAttributeValues),
-		aws.ToString(input.UpdateExpression),
-		aws.ToString(input.ConditionExpression),
-	); err != nil {
-		return nil, err
-	}
-
-	table, err := c.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, err
 	}
 
 	var before map[string]*types.Item

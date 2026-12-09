@@ -137,6 +137,65 @@ func TestCheckProjection(t *testing.T) {
 	require.NotContains(t, err.Error(), "not defined")
 }
 
+// Two paths of a projection where one is the other or lies inside it are rejected, as Local does
+// (#435): the walk goes from the last path to the first, a #name the request does not declare
+// before the overlap of the paths up to it.
+func TestCheckProjectionOverlap(t *testing.T) {
+	aliases := map[string]string{"#a": "a", "#b": "a"}
+	overlap := func(one, two string) string {
+		return "Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [" +
+			one + "], path two: [" + two + "]"
+	}
+	conflict := func(one, two string) string {
+		return "Invalid ProjectionExpression: Two document paths conflict with each other; must remove or rewrite one of these paths; path one: [" +
+			one + "], path two: [" + two + "]"
+	}
+	undeclared := func(name string) string {
+		return "Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: " + name
+	}
+
+	for expr, want := range map[string]string{
+		"a, a":             overlap("a", "a"),
+		"a.b, a":           overlap("a, b", "a"),
+		"a, a.b":           overlap("a", "a, b"),
+		"a[0], a":          overlap("a, [0]", "a"),
+		"#a, a":            overlap("a", "a"),
+		"#a, #b":           overlap("a", "a"),
+		"a.b, a.b":         overlap("a, b", "a, b"),
+		"a[0], a[0]":       overlap("a, [0]", "a, [0]"),
+		"a, b, a":          overlap("a", "a"),
+		"#x, a, a":         overlap("a", "a"),
+		"a, a, #x":         undeclared("#x"),
+		"a, #x, a":         undeclared("#x"),
+		"a, #x, #y":        undeclared("#y"),
+		"a.#x, a":          undeclared("#x"),
+		"a, a,":            "",
+		"a[0], a.b":        conflict("a, [0]", "a, b"),
+		"a.b, a[0]":        conflict("a, b", "a, [0]"),
+		"a[0].b, a[0][1]":  conflict("a, [0], b", "a, [0], [1]"),
+		"a.b[0], a.b.c":    conflict("a, b, [0]", "a, b, c"),
+		"a.b.c, a.b[1], a": overlap("a, b, [1]", "a"),
+		"#x, a[0], a.b":    conflict("a, [0]", "a, b"),
+		"a[0].b, a[1].c":   "ok",
+		"a.b[0], a.c.d":    "ok",
+		"a.b, a.c":         "ok",
+		"a[0], a[1]":       "ok",
+		"a, A":             "ok",
+		"a, b, c, d":       "ok",
+	} {
+		err := checkProjectionErr(expr, aliases)
+
+		switch want {
+		case "ok":
+			require.NoError(t, err, expr)
+		case "":
+			require.ErrorIs(t, err, ErrSyntaxError, expr)
+		default:
+			require.EqualError(t, err, want, expr)
+		}
+	}
+}
+
 func TestLanguageProject_parsesEachExpressionOnce(t *testing.T) {
 	li := &Language{}
 	expr := "projOnce1, projOnce2.k" // unique to this test

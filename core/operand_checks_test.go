@@ -136,5 +136,5 @@ func requireUpdateOperandError(t *testing.T, tt updateOperandCase, withItem bool
 	requireWriteValidationError(t, err, tt.want)
 
 	// An update with an error of its own is not sized: the error is the one reported.
-	require.NoError(t, table.ValidateUpdateLimits(in))
+	require.NoError(t, table.validateUpdateLimits(in))
 }

@@ -165,3 +165,21 @@ func TestValidateProjectionAttributes(t *testing.T) {
 	requireAttrValidation(t, ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "b"),
 		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}")
 }
+
+// A projection the core rejects (its syntax, a reserved word, an undeclared name, paths that overlap
+// or conflict) is reported by the core ahead of an unused name, so the front end's check says
+// nothing for it (#435); a clean projection with an unused name gets the unused-name error.
+func TestValidateProjectionAttributesLeavesProjectionErrorsToTheCore(t *testing.T) {
+	unused := map[string]string{"#u": "u"}
+
+	for _, projection := range []string{
+		"a, a", "a.b, a", "a, b, a", "a[0], a.b", "a.b, a[0]", "a, a,", "a b", "name", "a.name", "a, #x", "a[01]", "a[2147483648]",
+	} {
+		require.NoError(t, ValidateProjectionAttributes(0, unused, projection), projection)
+	}
+
+	for _, projection := range []string{"a", "a, b", "a.b, a.c", "a[0], a[1]", "a[0].b, a[1].c"} {
+		requireAttrValidation(t, ValidateProjectionAttributes(0, unused, projection),
+			"Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}")
+	}
+}

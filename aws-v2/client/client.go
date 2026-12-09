@@ -590,39 +590,6 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 	}, nil
 }
 
-// validateUpdateItemLimits runs the checks of an UpdateItem that DynamoDB makes after the table
-// is known: ReturnValues, the legacy parameters (#156), the Key, the placeholder keys (#140), then the limits of the values, the
-// names and the SET and ADD operands (#343, #344). It returns the request as the core takes it.
-func validateUpdateItemLimits(table *core.Table, input *dynamodb.UpdateItemInput) (*mtypes.UpdateItemInput, error) {
-	if err := core.ValidateUpdateItemReturnValues(aws.String(string(input.ReturnValues))); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	updateInput := mapDynamoToTypesUpdateItemInput(input)
-
-	// The legacy parameters come right after ReturnValues, ahead of the Key and of every
-	// expression check (#156).
-	if err := core.ValidateLegacyParameters(updateInput.Legacy); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := table.ValidatePrimaryKeyMap(updateInput.Key); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	// DynamoDB Local checks the placeholder keys before the numbers, the sizes and the update
-	// expression (#140).
-	if err := validateExpressionKeys(core.EmptyWriteExpressions(input.UpdateExpression, input.ConditionExpression), input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression)); err != nil {
-		return nil, err
-	}
-
-	if err := table.ValidateUpdateLimits(updateInput); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	return updateInput, nil
-}
-
 // UpdateItem mock response for dynamodb
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	input = withTableARN(orEmpty(input), func(in *dynamodb.UpdateItemInput) **string { return &in.TableName })
@@ -647,40 +614,15 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		return nil, err
 	}
 
-	// DynamoDB reports ReturnValues, then the Key, then the limits of the values, the names and the
-	// SET and ADD operands, ahead of the rest of the request (#343, #344). An unknown table is
-	// reported where it always was, after the expressions.
-	var updateInput *mtypes.UpdateItemInput
-
-	if table, tableErr := fd.getTable(aws.ToString(input.TableName)); tableErr == nil {
-		var err error
-
-		if updateInput, err = validateUpdateItemLimits(table, input); err != nil {
-			return nil, err
-		}
-	} else if core.ValidateLegacyParameters(updateItemLegacy(input)) != nil {
-		// With a legacy parameter, DynamoDB looks the table up before the placeholders and RVOCCF
-		// (#156), as Table.Put and Table.Delete do after the table lookup.
-		return nil, mapKnownError(tableErr)
-	}
-
-	if err := core.ValidateReturnValuesOnConditionCheckFailure(aws.String(string(input.ReturnValuesOnConditionCheckFailure))); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	err := validateExpressionAttributes(core.EmptyWriteExpressions(input.UpdateExpression, input.ConditionExpression), input.ExpressionAttributeNames, input.ExpressionAttributeValues, aws.ToString(input.UpdateExpression), aws.ToString(input.ConditionExpression))
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
+	// DynamoDB looks the table up before the rest of the request, which Table.Update checks in
+	// its order (#243). The maps sent as {} are checked above, ahead of the table, which Local
+	// does not do (a known case of #243).
 	table, err := fd.getTable(aws.ToString(input.TableName))
 	if err != nil {
 		return nil, mapKnownError(err)
 	}
 
-	if updateInput == nil {
-		updateInput = mapDynamoToTypesUpdateItemInput(input)
-	}
+	updateInput := mapDynamoToTypesUpdateItemInput(input)
 
 	var before map[string]*mtypes.Item
 	if mode != capacity.ModeNone {
@@ -2355,7 +2297,7 @@ func validateEmptyMaps(names map[string]string, values map[string]types.Attribut
 }
 
 // validateExpressionKeys is core.ValidateExpressionKeys with the keys of the values of a request
-// (see there for the order, UpdateItem and TransactGetItems). empty is the expressions the request
+// (see there for the order, TransactGetItems). empty is the expressions the request
 // sent as "".
 func validateExpressionKeys(empty mtypes.ExpressionSet, exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
 	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, getKeysFromExpressionValues(exprValues), genericExpressions...))

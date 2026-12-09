@@ -169,4 +169,8 @@ func TestValidateReadExpressions(t *testing.T) {
 	require.ErrorContains(t, readErr(spaces("a", 5000), nil), sizeProj)
 	// the syntax of the projection comes before the key of the item (#181)
 	require.ErrorContains(t, readErr("a b", nil), `Invalid ProjectionExpression: Syntax error; token: "b", near: "a b"`)
+	// two paths that overlap are rejected with the projection's own problems, whatever the read (#435)
+	require.ErrorContains(t, readErr("#n, x.y", map[string]string{"#n": "x"}),
+		"ValidationException: Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [x], path two: [x, y]")
+	require.NoError(t, readErr("x.y, x.z", nil))
 }

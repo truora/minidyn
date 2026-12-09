@@ -114,12 +114,13 @@ func validateUpdateOperandsSize(update string, names map[string]string, values m
 	return validationError(updateItemSizeText, "size", strconv.FormatInt(size, 10), "limit", strconv.Itoa(itemSizeLimit), "scope", "update operands")
 }
 
-// ValidateUpdateLimits runs the checks of an UpdateItem that DynamoDB makes after ReturnValues and
-// the key and before ReturnValuesOnConditionCheckFailure, the unused names and values and the
-// condition: the numbers, sets and sizes of the values, the entries of ExpressionAttributeNames
-// (#344), the 2 MiB of the names and the values, the size of the update expression (#140), and the size of the operands of the SET and ADD actions (#343). The front ends call it
-// ahead of the checks they make themselves; Update runs it again.
-func (t *Table) ValidateUpdateLimits(input *types.UpdateItemInput) error {
+// validateUpdateLimits runs the checks of an UpdateItem that DynamoDB makes after the keys of the
+// placeholders and before the expressions' own problems, the unused names and values and
+// ReturnValuesOnConditionCheckFailure: the numbers, sets and sizes of the values, the entries of
+// ExpressionAttributeNames (#344), the 2 MiB of the names and the values, the size of the update
+// expression (#140), and the size of the operands of the SET and ADD actions (#343). Update runs
+// it; a transaction's item has its own order (ValidateWriteValues).
+func (t *Table) validateUpdateLimits(input *types.UpdateItemInput) error {
 	if err := validateExpressionValues(input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
 		return err
 	}

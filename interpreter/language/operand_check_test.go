@@ -435,6 +435,10 @@ func overlapOf(one, two string) string {
 	return overlapText + "path one: [" + one + "], path two: [" + two + "]"
 }
 
+func conflictOf(one, two string) string {
+	return "Two document paths conflict with each other; must remove or rewrite one of these paths; path one: [" + one + "], path two: [" + two + "]"
+}
+
 var updateTargetCases = []struct{ input, want string }{
 	// equal paths, and a path inside another, whatever the actions
 	{"SET a = :w, a = :w", overlapOf("a", "a")},
@@ -462,8 +466,17 @@ var updateTargetCases = []struct{ input, want string }{
 	{"SET a.b = :w, a.c = :w", ""},
 	{"SET a[0] = :w, a[1] = :w", ""},
 	{"SET a[0].b = :w, a[1].b = :w, a[0].c = :w", ""},
-	{"SET a[0] = :w, a.b = :w", ""},
 	{"SET a = :w, A = :w", ""},
+	// a list step and a map step into the same parent conflict, at the first step where the paths
+	// differ (#435), and an overlap found earlier in the walk wins
+	{"SET a[0] = :w, a.b = :w", conflictOf("a, [0]", "a, b")},
+	{"SET a.b = :w, a[0] = :w", conflictOf("a, b", "a, [0]")},
+	{"SET a[0].b = :w, a[0][1] = :w", conflictOf("a, [0], b", "a, [0], [1]")},
+	{"SET a.b[0] = :w, a.b.c = :w", conflictOf("a, b, [0]", "a, b, c")},
+	{"SET #n[0] = :w, x.b = :w", conflictOf("x, [0]", "x, b")},
+	{"SET a.b.c = :w, a.b[1] = :w, a = :w", overlapOf("a, b, [1]", "a")},
+	{"SET a.b = :w, c[0] = :w", ""},
+	{"SET a.b[0] = :w, a.c.d = :w", ""},
 	{"SET #n = :w, y = :w", ""},
 	{"SET a = a, b = a REMOVE c ADD n :w DELETE s :ss", ""},
 	// the actions go from the last to the first: a #name that is not declared in a target is
@@ -485,6 +498,48 @@ var updateTargetCases = []struct{ input, want string }{
 	// a name in an operand is not a target's: the caller reads those after
 	{"SET a = :w, a = #m", overlapOf("a", "a")},
 	{"SET a = #m", ""},
+}
+
+// The path being checked is located by its position in the list, not by its value: a node that
+// appears twice, and nil entries, are compared with the paths after each of their places.
+func TestCheckDocumentPathsLocatesPathsByPosition(t *testing.T) {
+	parse := func(text string) []Expression {
+		p := NewParser(NewLexer(text))
+		exprs := p.ParseProjectionExpression()
+
+		if len(p.Errors()) != 0 {
+			t.Fatalf("%q: %v", text, p.Errors())
+		}
+
+		return exprs
+	}
+
+	nodes := parse("a, a.b, c")
+	a, ab, c := nodes[0], nodes[1], nodes[2]
+
+	for name, tc := range map[string]struct {
+		paths []Expression
+		want  string
+	}{
+		// a repeated node: the last copy has no path after it, a.b is compared with the copy after
+		// it, and the first copy with a.b
+		"repeated node, paths between": {[]Expression{a, ab, a}, overlapOf("a, b", "a")},
+		"repeated node, apart":         {[]Expression{c, a, c}, overlapOf("c", "c")},
+		"repeated node, only copies":   {[]Expression{a, a}, overlapOf("a", "a")},
+		"nil entries only":             {[]Expression{nil, nil, nil}, ""},
+		"nil entries between":          {[]Expression{nil, a, nil, c}, ""},
+		"nil entries and an overlap":   {[]Expression{nil, a, nil, ab}, overlapOf("a", "a, b")},
+		"nil entries and a repeat":     {[]Expression{a, nil, a}, overlapOf("a", "a")},
+		"one path":                     {[]Expression{a}, ""},
+		"one nil":                      {[]Expression{nil}, ""},
+		"no paths":                     {nil, ""},
+		"two apart":                    {[]Expression{a, c}, ""},
+		"last pair first":              {[]Expression{a, ab, c, c}, overlapOf("c", "c")},
+	} {
+		if got := operandErrorText(CheckDocumentPaths(tc.paths, nil)); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
 }
 
 func TestCheckUpdateTargets(t *testing.T) {

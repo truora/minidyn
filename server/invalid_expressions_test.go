@@ -13,6 +13,7 @@ const (
 	conditionLabel   = "Invalid ConditionExpression: "
 	invalidRedundant = "The expression has redundant parentheses;"
 	invalidOverlap   = "Two document paths overlap with each other; must remove or rewrite one of these paths; "
+	invalidConflict  = "Two document paths conflict with each other; must remove or rewrite one of these paths; "
 	invalidDistinct  = "The first operand must be distinct from the remaining operands for this operator or function; "
 	invalidBounds    = "The BETWEEN operator requires upper bound to be greater than or equal to lower bound; " +
 		"lower bound operand: AttributeValue: {N:2}, upper bound operand: AttributeValue: {N:1}"
@@ -104,6 +105,57 @@ func TestServerRejectsInvalidConditionsBeforeReadingAnItem(t *testing.T) {
 	}
 }
 
+// DynamoDB rejects a projection whose paths overlap or conflict, or that has any other problem of
+// its own, with the projection's own problems and so ahead of an unused name (#435): on every read,
+// BatchGetItem and TransactGetItems included, on an empty table as on a full one.
+func TestServerRejectsInvalidProjectionsBeforeUnusedNames(t *testing.T) {
+	ctx := context.Background()
+	table := aws.String("keysz")
+	key := map[string]*AttributeValue{"pk": {S: aws.String("p")}, "sk": {S: aws.String("s")}}
+	unused := map[string]string{"#u": "u"}
+	projLabel := "Invalid ProjectionExpression: "
+
+	for _, withItem := range []bool{false, true} {
+		client := operandTestClient(t, withItem)
+
+		for text, want := range map[string]string{
+			"a, a":       projLabel + invalidOverlap + "path one: [a], path two: [a]",
+			"a.b, a":     projLabel + invalidOverlap + "path one: [a, b], path two: [a]",
+			"a[0], a.b":  projLabel + invalidConflict + "path one: [a, [0]], path two: [a, b]",
+			"a.b, a[0]":  projLabel + invalidConflict + "path one: [a, b], path two: [a, [0]]",
+			"a, a,":      projLabel + `Syntax error; token: "<EOF>", near: ","`,
+			"name, a":    projLabel + "Attribute name is a reserved keyword; reserved keyword: name",
+			"a, #x":      projLabel + "An expression attribute name used in the document path is not defined; attribute name: #x",
+			"#x, a, a":   projLabel + invalidOverlap + "path one: [a], path two: [a]",
+			"a, #x, a":   projLabel + "An expression attribute name used in the document path is not defined; attribute name: #x",
+			"a, b":       "Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}",
+			"a[0], a[1]": "Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}",
+		} {
+			_, err := client.GetItem(ctx, &GetItemInput{TableName: table, Key: key, ProjectionExpression: aws.String(text), ExpressionAttributeNames: unused})
+			requireErrorMessagePrefix(t, err, "ValidationException", want)
+
+			_, err = client.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{
+				"keysz": {Keys: []map[string]*AttributeValue{key}, ProjectionExpression: aws.String(text), ExpressionAttributeNames: unused},
+			}})
+			requireErrorMessagePrefix(t, err, "ValidationException", want)
+
+			_, err = client.TransactGetItems(ctx, &TransactGetItemsInput{TransactItems: []TransactGetItem{
+				{Get: &Get{TableName: table, Key: key, ProjectionExpression: aws.String(text), ExpressionAttributeNames: unused}},
+			}})
+			requireErrorMessagePrefix(t, err, "ValidationException", want)
+
+			_, err = client.Scan(ctx, &ScanInput{TableName: table, ProjectionExpression: aws.String(text), ExpressionAttributeNames: unused})
+			requireErrorMessagePrefix(t, err, "ValidationException", want)
+
+			_, err = client.Query(ctx, &QueryInput{
+				TableName: table, KeyConditionExpression: aws.String("pk = :p"), ProjectionExpression: aws.String(text),
+				ExpressionAttributeNames: unused, ExpressionAttributeValues: map[string]*AttributeValue{":p": key["pk"]},
+			})
+			requireErrorMessagePrefix(t, err, "ValidationException", want)
+		}
+	}
+}
+
 // DynamoDB rejects an update whose paths overlap, whose parentheses are redundant, or that reads a
 // path it also names first (if_not_exists(a, a)), before it reads an item: the overlap comes after
 // the syntax and the functions, and ahead of the placeholders and the operands of the actions.
@@ -121,6 +173,8 @@ func TestServerRejectsInvalidUpdatesBeforeReadingAnItem(t *testing.T) {
 			{"SET a = :w, a.b = :w", "", updateLabel + invalidOverlap + "path one: [a], path two: [a, b]"},
 			{"SET a.b = :w REMOVE a", "", updateLabel + invalidOverlap + "path one: [a, b], path two: [a]"},
 			{"SET pk = :w, pk = :w", "", updateLabel + invalidOverlap + "path one: [pk], path two: [pk]"},
+			{"SET a[0] = :w, a.b = :w", "", updateLabel + invalidConflict + "path one: [a, [0]], path two: [a, b]"},
+			{"REMOVE a.b, a[0]", "", updateLabel + invalidConflict + "path one: [a, b], path two: [a, [0]]"},
 			{"SET a = :w, a = :zz", "", updateLabel + invalidOverlap + "path one: [a], path two: [a]"},
 			{"SET a = :w, a = :w", "n = n", updateLabel + invalidOverlap + "path one: [a], path two: [a]"},
 			{"SET a = :w, a = :w, b = :w", "", updateLabel + invalidOverlap + "path one: [a], path two: [a]"},

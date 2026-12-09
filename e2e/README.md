@@ -95,12 +95,13 @@ too (`TestE2E_StaticExpressionChecks`, #338), on an empty table and on one that
 holds an item: Local finds them before it reads anything, in one walk of the
 expression from left to right, after the syntax and before the placeholders and
 the operand counts, and so does minidyn. The unused names and values of a write
-are not mixed in here: PutItem, DeleteItem and GetItem report them after the
-expression's own problem, as Local does (`TestE2E_ValidationOrderCore`, #243),
-while UpdateItem and the transaction items still report them first (the open
-cases of that test are known issues), nor is an operand count against an undefined
-placeholder (Local reads them in text order in a condition and from the last
-action in an update, minidyn counts after the placeholders).
+are not mixed in here: PutItem, UpdateItem, DeleteItem and GetItem report them
+after the expression's own problem, as Local does (`TestE2E_ValidationOrderCore`
+and `TestE2E_ValidationOrderUpdateSteps`, #243), while the transaction items
+still report them first (the open cases of that test are known issues), nor is
+an operand count against an undefined placeholder (Local reads them in text
+order in a condition and from the last action in an update, minidyn counts
+after the placeholders).
 
 ### Empty expressions (#336)
 
@@ -609,7 +610,15 @@ engine's behavior separately:
   (`TestE2E_UpdateTableIndexCapacityOnDemand`), and going back to provisioned
   with an index that has no capacity gets "No provisioned throughput specified
   for the global secondary index"
-  (`TestE2E_UpdateTableProvisionedNeedsIndexCapacity`). The texts are borrowed
+  (`TestE2E_UpdateTableProvisionedNeedsIndexCapacity`). When the request
+  changes indexes, Local gives that text itself, after the capacity of the
+  index updates, the attribute definitions and the limit of 20 global indexes,
+  and before the capacity of an index to create and of the table
+  (`TestE2E_UpdateTableProvisionedKeptIndexes`); without index changes Local
+  goes straight to the table and answers a 500 when its capacity is fine, so
+  minidyn's answer there is its own. Local also answers a 500 for the delete of
+  the only kept index, or of one index with the update of the other, when the
+  table's capacity is fine: minidyn accepts both. The texts are borrowed
   from the conditions DynamoDB gives them for, so the minidyn-only detail after
   ` | ` says what happened. The one-sided limit on `UpdateTable` is no longer
   one of these: the documentation allows it (see above).
@@ -706,6 +715,23 @@ engine's behavior separately:
   list_append(zl, :l), zm.q = :v` (missing). Everything that needs no item,
   the undeclared names and values, a repeated clause and the overlapping
   paths, is compared (#407).
+
+- **The pair a projection with three or more paths names** (#435,
+  `parity_projection_overlap_test.go`). Two paths of a ProjectionExpression
+  where one is the other or lies inside it are rejected with `Two document
+  paths overlap with each other; ... path one: [...], path two: [...]`, on all
+  five reads, ahead of an unused name and after the reserved words. Local
+  walks the paths from the last to the first for an undeclared name and for
+  the overlap (the same order as the targets of an update). With two paths it
+  names them in the order of the text; with more it names a pair of its own
+  that is not always an overlapping pair (`a, b, a` names `[a]` and `[b]`),
+  so those texts are compared up to `path one`, and minidyn names the first
+  overlapping pair of its walk. Two paths that step into the same parent once
+  as a map and once as a list (`a[0], a.b`) are rejected the same way with
+  `Two document paths conflict with each other`, in a projection and in the
+  targets of an update (`TestE2E_UpdateTargetConflict`), where the same walk
+  applies. The update cases leave out the unused names and values, which
+  UpdateItem still reports before any problem of its expression (#243).
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

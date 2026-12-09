@@ -280,6 +280,10 @@ ADRs for the layers:
     next to a non-empty `UpdateExpression` or `ConditionExpression` is Local's own mixed-parameter
     text, listing the legacy parameters by name and then the expressions
     (`validateUpdateLegacyParameters`). minidyn's rejection of a legacy parameter alone stands.
+    An `UpdateItem` or a transaction `Update` with a key and no `UpdateExpression` is valid
+    (#438): `core.Table.Update` does not run the interpreter, so it creates the item with only
+    its key or leaves the stored one, and ReturnValues, the condition and the capacity work as
+    for any update. An expression sent as `""` is still the empty-expression error.
     [`docs/adr/2026-12-05-reject-legacy-request-parameters.md`](adr/2026-12-05-reject-legacy-request-parameters.md);
   - the name of a table (#356, #342, `core.ValidateTableName` and
     `ValidateTableReference`): 3 to 255 letters, digits, `_`, `-` and `.`, the

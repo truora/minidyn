@@ -18,6 +18,8 @@ Local with the parity cases of `e2e/parity_validation_order_test.go` and
 - Local does not look at `ReturnConsumedCapacity` at all, on any operation, and does the work.
 - An UpdateItem with `AttributeUpdates` and an expression sent as `""` fails with that expression's
   "can not be empty" error; minidyn answered its own legacy rejection.
+- #438: an UpdateItem with no `UpdateExpression` is valid in Local (a condition only, or a key
+  only) and was rejected by minidyn.
 
 ## Decision
 
@@ -46,6 +48,9 @@ Local with the parity cases of `e2e/parity_validation_order_test.go` and
    expression and non-expression parameters" error, which lists only the non-empty expressions, and
    a legacy parameter alone stays minidyn's rejection. PutItem and DeleteItem with `Expected` next
    to a `ConditionExpression` keep minidyn's text (#447).
+5. An UpdateItem with no `UpdateExpression` is accepted (#438): `Table.Update` skips the
+   interpreter, so the item is created with its key or left as it is, and ReturnValues, the
+   condition and the capacity work as for any update. An expression sent as `""` is still an error.
 
 The alternatives were considered and rejected:
 
@@ -78,4 +83,4 @@ which is not a supported public API.
 - `core/legacy_parameters.go` — `validateUpdateLegacyParameters`
 - `e2e/parity_transact_expression_turn_test.go`, `e2e/parity_write_capacity_after_failures_test.go`
 - `docs/architecture.md` — D3, D12, D13
-- #243, #444, #446, #447, #448
+- #243, #438, #444, #446, #447, #448

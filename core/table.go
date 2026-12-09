@@ -4114,13 +4114,18 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	// the update changes the stored item itself
 	t.recordUndo(key, true)
 
-	err := t.interpreterUpdate(interpreter.UpdateInput{
-		TableName:  t.Name,
-		Expression: input.UpdateExpression,
-		Item:       item,
-		Attributes: input.ExpressionAttributeValues,
-		Aliases:    input.ExpressionAttributeNames,
-	})
+	// An update with no UpdateExpression changes nothing: it creates the item with its key or
+	// leaves the stored one as it is (#438). A sent empty expression was rejected before.
+	var err error
+	if input.UpdateExpression != "" {
+		err = t.interpreterUpdate(interpreter.UpdateInput{
+			TableName:  t.Name,
+			Expression: input.UpdateExpression,
+			Item:       item,
+			Attributes: input.ExpressionAttributeValues,
+			Aliases:    input.ExpressionAttributeNames,
+		})
+	}
 
 	// The size of the result comes after the update has run, and before its index keys (#320).
 	if err == nil {

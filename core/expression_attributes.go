@@ -1,10 +1,8 @@
 package core
 
 import (
-	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/truora/minidyn/interpreter"
@@ -22,16 +20,16 @@ const (
 	MsgInvalidValueKey           = "ExpressionAttributeValues contains invalid key"
 )
 
-// ValidateExpressionKeys is the check DynamoDB Local runs before the numbers, the sizes and the
+// validateExpressionKeys is the check DynamoDB Local runs before the numbers, the sizes and the
 // expressions of a request: names, then values, sent with no expression to use them, then the keys
-// of the names and of the values. TransactGetItems calls it for each item, and GetItem calls it
-// before its projection. PutItem, DeleteItem and UpdateItem run the two parts at their own places
-// in DynamoDB's order (#243). A TransactWriteItems gets the same order from ValidateWriteValues,
-// whose validateWriteItemKeys checks the keys of each item once, so no front end calls it (#140).
+// of the names and of the values. ValidateReadProjection calls it for a GetItem and for each item
+// of a TransactGetItems, before the projection. PutItem, DeleteItem and UpdateItem run the two
+// parts at their own places in DynamoDB's order (#243). A TransactWriteItems gets the same order
+// from ValidateWriteValues, whose validateWriteItemKeys checks the keys of each item once (#140).
 //
 // empty holds the expressions of the request that were sent as "", whose texts are "" here: the
 // request did send them, so they are expressions, as a text of whitespace is (#336).
-func ValidateExpressionKeys(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
+func validateExpressionKeys(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
 	if mapsWithoutExpression(empty, exprNames, len(exprValueKeys), genericExpressions) {
 		return mapsNeedExpressionError(exprNames, exprValueKeys)
 	}
@@ -47,7 +45,7 @@ func ValidateExpressionKeys(empty types.ExpressionSet, exprNames map[string]stri
 	return nil
 }
 
-// validateMapsNeedExpression is the first part of ValidateExpressionKeys, for a write whose values
+// validateMapsNeedExpression is the first part of validateExpressionKeys, for a write whose values
 // are the core's: names, then values, sent with no expression to use them. PutItem, DeleteItem and
 // UpdateItem run it ahead of the key. Then, as Local does (#243): PutItem checks the key,
 // ReturnValuesOnConditionCheckFailure and the keys of the placeholders; DeleteItem checks
@@ -62,7 +60,7 @@ func validateMapsNeedExpression(empty types.ExpressionSet, exprNames map[string]
 	return mapsNeedExpressionError(exprNames, slices.Collect(maps.Keys(exprValues)))
 }
 
-// validatePlaceholderKeys is the second part of ValidateExpressionKeys: the keys of the names, then
+// validatePlaceholderKeys is the second part of validateExpressionKeys: the keys of the names, then
 // of the values.
 func validatePlaceholderKeys(exprNames map[string]string, exprValues map[string]*types.Item) error {
 	if err := checkNameKeys(exprNames); err != nil {
@@ -129,79 +127,6 @@ func unusedPlaceholdersError(names, values []string) error {
 	return nil
 }
 
-// ValidateProjectionAttributes is the check of the names of a BatchGetItem's ProjectionExpression
-// that its front ends run before the table lookup: an unused name, once the projection's own
-// problems have been left to the core. Every other expression is checked in its operation's own
-// order, by the core (#243): PutItem, UpdateItem, DeleteItem and GetItem in `Table.Put`, `Update`,
-// `Delete` and `GetItem`, a TransactWriteItems item in `ValidateWriteValues`.
-//
-// empty is the expressions the request sent as "" (see ValidateExpressionKeys): one that is sent
-// and empty is reported by the core at its syntax step, so, like a text of whitespace, it comes
-// ahead of an unused name (#336).
-func ValidateProjectionAttributes(empty types.ExpressionSet, exprNames map[string]string, projection string) error {
-	expressions := [1]string{projection}
-
-	// An expression over 4096 bytes is reported by the core, first among the checks of that
-	// expression and so before an unused name (#140). A text of whitespace, or an expression sent
-	// as "", is reported the same way: its size or its syntax comes first.
-	oversized := reportsFirst(empty, expressions[:])
-
-	if err := ValidateExpressionKeys(empty, exprNames, nil, expressions[:]...); err != nil {
-		return err
-	}
-
-	if !hasExpression(empty, expressions[:]) && len(exprNames) == 0 {
-		return nil
-	}
-
-	expression := strings.TrimSpace(projection)
-	flattenNames := keysFromStringMap(exprNames)
-	missingNames := getMissingSubstrs(expression, flattenNames)
-
-	// DynamoDB parses before it compares the placeholders with the declared ones, so a list index
-	// that is not a literal, or is above DynamoDB's range, is reported ahead of an unused name. An
-	// undeclared name is reported by the core too, ahead of an unused one (#296), and so is an empty
-	// or too long name (#344). The core reports them with the label of the expression (#164).
-	reportsUnused := !oversized && !interpreter.HasInvalidListIndex(expression) &&
-		!hasUndeclaredName(expression, flattenNames) && ValidateExpressionNames(exprNames) == nil
-
-	// Any other problem of a projection is the core's too, in the check of the projection (#435): its
-	// syntax, its reserved words, paths that overlap or conflict. It comes before an unused name, so
-	// the front end leaves it to the core.
-	if reportsUnused && projectionFails(missingNames, projection, exprNames) {
-		return nil
-	}
-
-	if len(missingNames) > 0 && reportsUnused {
-		sort.Strings(missingNames)
-
-		return validationError(fmt.Sprintf("%s: keys: {%s}", MsgUnusedNames, strings.Join(missingNames, ", ")))
-	}
-
-	return nil
-}
-
-// projectionFails reports whether the check of the projection (interpreter.CheckProjection, the one
-// the core runs) rejects it, which the core reports ahead of an unused name (#435). It checks the
-// raw text, so it shares the parse of that check, and only when a name is unused.
-func projectionFails(unusedNames []string, projection string, aliases map[string]string) bool {
-	if len(unusedNames) == 0 {
-		return false
-	}
-
-	_, err := interpreter.CheckProjection(projection, aliases)
-
-	return err != nil
-}
-
-// reportsFirst reports whether the core reports the size or the syntax of one of the expressions
-// before it checks the placeholders: one over 4096 bytes, a text of whitespace, or one the request
-// sent as "". Callers pass the set of exactly the expressions they pass in expressions, not a
-// request-wide set, since any bit counts.
-func reportsFirst(empty types.ExpressionSet, expressions []string) bool {
-	return empty != 0 || interpreter.HasOversizedExpression(expressions...) || interpreter.HasBlankExpression(expressions...)
-}
-
 // hasExpression reports whether the request has an expression: a text that is not "", or one the
 // request sent as "".
 func hasExpression(empty types.ExpressionSet, expressions []string) bool {
@@ -228,26 +153,4 @@ func sortedKeyList(keys []string) string {
 	}
 
 	return strings.Join(sorted, ", ")
-}
-
-func getMissingSubstrs(s string, substrs []string) []string {
-	missingSubstrs := make([]string, 0, len(substrs))
-
-	for _, substr := range substrs {
-		if strings.Contains(s, substr) {
-			continue
-		}
-
-		missingSubstrs = append(missingSubstrs, substr)
-	}
-
-	return missingSubstrs
-}
-
-// hasUndeclaredName reports whether the expressions use a name placeholder that is not among the
-// declared ExpressionAttributeNames keys.
-func hasUndeclaredName(expression string, declared []string) bool {
-	return interpreter.HasUndeclaredExpressionAttributeNames(expression, func(name string) bool {
-		return slices.Contains(declared, name)
-	})
 }

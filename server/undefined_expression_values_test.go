@@ -7,7 +7,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
-	"github.com/truora/minidyn/core"
 )
 
 func undefinedValueMsg(label, value string) string {
@@ -63,11 +62,4 @@ func TestServerUndefinedExpressionAttributeValues(t *testing.T) {
 
 	_, err = srv.client.Query(ctx, &QueryInput{TableName: table, KeyConditionExpression: aws.String("id = :nope")})
 	c.EqualError(err, undefinedValueMsg("KeyConditionExpression", ":nope"))
-}
-
-func TestValidateExpressionAttributesSkipsUnusedWhenUndefined(t *testing.T) {
-	c := require.New(t)
-
-	c.NoError(core.ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "#nope"))
-	c.Error(core.ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "b"))
 }

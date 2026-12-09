@@ -137,6 +137,6 @@ func TestReadsRejectReservedWordsInProjectionPaths(t *testing.T) {
 	_, err = table.GetItem(nkwItem(), new("a, b[1].timestamp"), nil)
 	require.EqualError(t, err, "ValidationException: Invalid ProjectionExpression: "+staticReserved+"timestamp")
 
-	_, err = table.BatchGetItem([]map[string]*types.Item{nkwItem()}, new("a.NAME"), nil)
+	_, err = batchGetOne(table, []map[string]*types.Item{nkwItem()}, new("a.NAME"), nil)
 	require.EqualError(t, err, "ValidationException: Invalid ProjectionExpression: "+staticReserved+"NAME")
 }

@@ -298,14 +298,13 @@ type ReadItem struct {
 	Stored, Projected map[string]*types.Item
 }
 
-// ValidateReadExpressions is what DynamoDB checks of a read's projection and names ahead of its
-// key, once the front end has checked the placeholder keys: the entries of ExpressionAttributeNames,
-// their 2 MiB, the size of the ProjectionExpression and its syntax. A TransactGetItems item is
-// checked with it before its key (#140, #181), as GetItem checks the projection before its key.
-// It returns the checked projection, which Table.ReadChecked reads with, so the expression is
-// parsed once; it is nil when the request sent none. A projection sent as "" (a pointer to "") is
-// an error at that step (#336).
-func ValidateReadExpressions(projectionExpr *string, aliases map[string]string) (*CheckedProjection, error) {
+// validateReadExpressions is what DynamoDB checks of a read's projection and names once the keys of
+// the placeholders are checked (validateExpressionKeys, or checkNameKeys in ReadBatchGet): the
+// entries of ExpressionAttributeNames, their 2 MiB, the size of the ProjectionExpression and its
+// syntax. It returns the checked projection, which Table.ReadChecked reads with, so the expression
+// is parsed once; it is nil when the request sent none. A projection sent as "" (a pointer to "")
+// is an error at that step (#336).
+func validateReadExpressions(projectionExpr *string, aliases map[string]string) (*CheckedProjection, error) {
 	if err := ValidateExpressionNames(aliases); err != nil {
 		return nil, err
 	}
@@ -317,10 +316,10 @@ func ValidateReadExpressions(projectionExpr *string, aliases map[string]string) 
 	return checkProjection(derefString(projectionExpr), projectionExpr != nil && *projectionExpr == "", aliases)
 }
 
-// CheckedProjection is a ProjectionExpression that ValidateReadExpressions has parsed and checked.
+// CheckedProjection is a ProjectionExpression that ValidateReadProjection has parsed and checked.
 type CheckedProjection = interpreter.CheckedProjection
 
-// ReadChecked reads the item stored under key with a projection ValidateReadExpressions returned,
+// ReadChecked reads the item stored under key with a projection ValidateReadProjection returned,
 // for a read whose expressions were checked already. Like GetItem it rejects a bad key.
 func (t *Table) ReadChecked(key map[string]*types.Item, checked *CheckedProjection) (ReadItem, error) {
 	storageKey, err := t.CheckedKeyOf(key)
@@ -331,10 +330,12 @@ func (t *Table) ReadChecked(key map[string]*types.Item, checked *CheckedProjecti
 	return t.readItem(storageKey, checked)
 }
 
-// ValidateReadNamesNeedProjection is the check of GetItem that DynamoDB Local runs before it looks
-// the table up: names sent with no projection to use them (#243). A front end calls it ahead of
-// the table lookup. GetItem needs no second call: it runs ValidateExpressionKeys, which holds the
-// same check, before anything else, so core never runs with such a request.
+// ValidateReadNamesNeedProjection is the check of GetItem and of each table of a BatchGetItem that
+// DynamoDB Local runs before it looks the table up: names sent with no projection to use them
+// (#243, #446). A GetItem front end calls it ahead of the table lookup; a BatchGetItem front end
+// calls ValidateBatchGetNamesNeedProjection, which runs it for each entry. The core needs no
+// second call for a GetItem: ValidateReadProjection runs validateExpressionKeys, which holds the
+// same check, so core never runs with such a request.
 func ValidateReadNamesNeedProjection(projectionExpr *string, aliases map[string]string) error {
 	return validateMapsNeedExpression(types.EmptyOf(projectionExpr, types.ProjectionExpr), aliases, nil, derefString(projectionExpr))
 }
@@ -342,29 +343,47 @@ func ValidateReadNamesNeedProjection(projectionExpr *string, aliases map[string]
 // GetItem reads the item stored under key. Like DynamoDB's GetItem it rejects a bad
 // ProjectionExpression (its syntax, then an undeclared #name) before it looks at the key.
 func (t *Table) GetItem(key map[string]*types.Item, projectionExpr *string, aliases map[string]string) (ReadItem, error) {
-	projection := derefString(projectionExpr)
-
-	// The placeholders of the maps come first, then the projection, then the names it does not use
-	// (#243), then the key.
-	if err := ValidateExpressionKeys(types.EmptyOf(projectionExpr, types.ProjectionExpr), aliases, nil, projection); err != nil {
-		return ReadItem{}, err
-	}
-
-	checked, err := ValidateReadExpressions(projectionExpr, aliases)
+	checked, err := ValidateReadProjection(projectionExpr, aliases)
 	if err != nil {
-		return ReadItem{}, err
-	}
-
-	if err := validateUnusedPlaceholders(aliases, nil, []string{projection}, nil); err != nil {
 		return ReadItem{}, err
 	}
 
 	return t.ReadChecked(key, checked)
 }
 
-// BatchGetItem reads the keys of one table of a BatchGetItem, one ReadItem per key in order. As in
-// DynamoDB it validates every key before the ProjectionExpression, which it checks once.
-func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr *string, aliases map[string]string) ([]ReadItem, error) {
+// ValidateReadProjection is what DynamoDB checks of the names and the ProjectionExpression of a
+// read, in its order (#243): the placeholders of the maps, the projection (validateReadExpressions),
+// then the names it does not use. GetItem runs it before the key, a TransactGetItems item before
+// its key too; ReadBatchGet runs its parts after the keys of every entry (#446). It returns the checked
+// projection, nil when the request sent none.
+func ValidateReadProjection(projectionExpr *string, aliases map[string]string) (*CheckedProjection, error) {
+	projection := derefString(projectionExpr)
+
+	if err := validateExpressionKeys(types.EmptyOf(projectionExpr, types.ProjectionExpr), aliases, nil, projection); err != nil {
+		return nil, err
+	}
+
+	return checkReadProjection(projectionExpr, aliases)
+}
+
+// checkReadProjection is ValidateReadProjection after the placeholders of the maps: the projection
+// and then the names it does not use.
+func checkReadProjection(projectionExpr *string, aliases map[string]string) (*CheckedProjection, error) {
+	checked, err := validateReadExpressions(projectionExpr, aliases)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := validateUnusedPlaceholders(aliases, nil, []string{derefString(projectionExpr)}, nil); err != nil {
+		return nil, err
+	}
+
+	return checked, nil
+}
+
+// checkedKeysOf validates the keys of one table of a BatchGetItem in order and returns the storage
+// key of each.
+func (t *Table) checkedKeysOf(keys []map[string]*types.Item) ([]string, error) {
 	storageKeys := make([]string, len(keys))
 
 	for i, key := range keys {
@@ -376,22 +395,103 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr *stri
 		storageKeys[i] = storageKey
 	}
 
-	// The entries of ExpressionAttributeNames come after the keys (#344).
-	checked, err := ValidateReadExpressions(projectionExpr, aliases)
-	if err != nil {
-		return nil, err
-	}
+	return storageKeys, nil
+}
 
-	items := make([]ReadItem, len(keys))
+// readStorageKeys reads the items under storageKeys with a checked projection, one ReadItem per
+// key in order.
+func (t *Table) readStorageKeys(storageKeys []string, checked *CheckedProjection) ([]ReadItem, error) {
+	items := make([]ReadItem, len(storageKeys))
 
 	for i, storageKey := range storageKeys {
-		items[i], err = t.readItem(storageKey, checked)
+		item, err := t.readItem(storageKey, checked)
 		if err != nil {
 			return nil, err
 		}
+
+		items[i] = item
 	}
 
 	return items, nil
+}
+
+// BatchGetEntry is one entry of a BatchGetItem for ReadBatchGet: the name of its table, its keys,
+// and the ProjectionExpression and ExpressionAttributeNames it sent. ReadBatchGet sets Read, one
+// ReadItem per key in order, and keeps what it checks in the entry, so a batch allocates nothing
+// but the items.
+type BatchGetEntry struct {
+	Table      string
+	Keys       []map[string]*types.Item
+	Projection *string
+	Names      map[string]string
+	Read       []ReadItem
+
+	table       *Table
+	storageKeys []string
+}
+
+// ValidateBatchGetNamesNeedProjection is the first thing DynamoDB Local checks of a BatchGetItem,
+// ahead of the legacy parameters and of ValidateBatchGetKeys: the names sent with no projection to
+// use them, in any entry, in the order of the entries (#446). Only the Projection and Names of the
+// entries are read.
+func ValidateBatchGetNamesNeedProjection(entries []BatchGetEntry) error {
+	for i := range entries {
+		if err := ValidateReadNamesNeedProjection(entries[i].Projection, entries[i].Names); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// ReadBatchGet reads the entries of a BatchGetItem into their Read, and checks them as DynamoDB
+// Local does, in two passes over all the entries (#446): first each table, looked up with lookup
+// when its entry is reached so that a missing one is reported at its place, and its keys; then,
+// entry by entry, the names sent as {}, the keys of the names, the projection and the names it does
+// not use. So a missing table or a bad key in any entry is reported ahead of a problem of the
+// projection of an earlier one. The checks that come before, the names sent with no projection
+// (ValidateBatchGetNamesNeedProjection) and the keys of the request (ValidateBatchGetKeys), are the
+// callers' to run first.
+func ReadBatchGet(entries []BatchGetEntry, lookup func(name string) (*Table, error)) error {
+	for i := range entries {
+		entry := &entries[i]
+
+		table, err := lookup(entry.Table)
+		if err != nil {
+			return err
+		}
+
+		keys, err := table.checkedKeysOf(entry.Keys)
+		if err != nil {
+			return err
+		}
+
+		entry.table, entry.storageKeys = table, keys
+	}
+
+	for i := range entries {
+		entry := &entries[i]
+
+		// The names were checked against the projection by the caller: only the rest is left.
+		if err := ValidateEmptyAttributeMaps(EmptyMap(entry.Names), false, entry.Projection != nil); err != nil {
+			return err
+		}
+
+		if err := checkNameKeys(entry.Names); err != nil {
+			return err
+		}
+
+		checked, err := checkReadProjection(entry.Projection, entry.Names)
+		if err != nil {
+			return err
+		}
+
+		if entry.Read, err = entry.table.readStorageKeys(entry.storageKeys, checked); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // batchGetKeyCount is the number of keys a BatchGetItem names, over all its tables.
@@ -408,8 +508,9 @@ func batchGetKeyCount(requests map[string][]map[string]*types.Item) int {
 // ValidateBatchGetKeys runs the checks DynamoDB makes on a BatchGetItem before it looks at the
 // keys' values, the tables or any ProjectionExpression: a request without tables, a table without
 // keys, and a key named twice for one table (#246) or more keys than the limit allows. A front end
-// calls it after ReturnConsumedCapacity and the emulated failure (D13), as BatchWriteItem does
-// ValidateBatchWrite, then Table.BatchGetItem for each table. The count stays with the duplicate
+// calls it after the names sent with no projection (ValidateBatchGetNamesNeedProjection, #446),
+// ReturnConsumedCapacity and the emulated failure (D13), as BatchWriteItem does
+// ValidateBatchWrite, then ReadBatchGet for the tables. The count stays with the duplicate
 // check, not with the shape checks of the front end, because Local reports a duplicate ahead of
 // the limit: a batch of 101 keys with a duplicate must say duplicate.
 //

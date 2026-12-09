@@ -93,11 +93,11 @@ func TestEmptyExpressionIsReadAtItsSyntaxStep(t *testing.T) {
 	})
 
 	t.Run("BatchGetItem", func(t *testing.T) {
-		_, err := table.BatchGetItem([]map[string]*types.Item{key}, empty, nil)
+		_, err := batchGetOne(table, []map[string]*types.Item{key}, empty, nil)
 		require.ErrorContains(t, err, emptyProjection)
 
 		// The keys are read first.
-		_, err = table.BatchGetItem([]map[string]*types.Item{missingRange}, empty, nil)
+		_, err = batchGetOne(table, []map[string]*types.Item{missingRange}, empty, nil)
 		require.ErrorContains(t, err, wrongKeyCountMsg)
 	})
 

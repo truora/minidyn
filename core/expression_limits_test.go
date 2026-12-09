@@ -172,15 +172,15 @@ func TestGetItem_expressionLimits(t *testing.T) {
 	_, err = table.GetItem(badKey, new("a"), bigNames(33))
 	require.ErrorContains(t, err, namesBig)
 
-	_, err = table.BatchGetItem([]map[string]*types.Item{key}, new(spaces("a", 5000)), nil)
+	_, err = batchGetOne(table, []map[string]*types.Item{key}, new(spaces("a", 5000)), nil)
 	require.ErrorContains(t, err, sizeProj)
 
 	// A batch validates its keys before the projection.
-	_, err = table.BatchGetItem([]map[string]*types.Item{badKey}, new(spaces("a", 5000)), nil)
+	_, err = batchGetOne(table, []map[string]*types.Item{badKey}, new(spaces("a", 5000)), nil)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), sizeProj)
 
-	_, err = table.BatchGetItem([]map[string]*types.Item{key}, new("a"), bigNames(33))
+	_, err = batchGetOne(table, []map[string]*types.Item{key}, new("a"), bigNames(33))
 	require.ErrorContains(t, err, namesBig)
 }
 

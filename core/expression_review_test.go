@@ -144,23 +144,23 @@ func TestAttributeBytes(t *testing.T) {
 	require.Equal(t, int64(7), namesSize(map[string]string{"#a": "bc", "#d": "e"}))
 }
 
-// ValidateReadExpressions checks the names of a read, their 2 MiB and the size of its projection
+// validateReadExpressions checks the names of a read, their 2 MiB and the size of its projection
 // before the key, as GetItem does (#140).
 func TestValidateReadExpressions(t *testing.T) {
-	checked, err := ValidateReadExpressions(new("a"), map[string]string{"#n": "x"})
+	checked, err := validateReadExpressions(new("a"), map[string]string{"#n": "x"})
 	require.NoError(t, err)
 	require.NotNil(t, checked)
 
-	checked, err = ValidateReadExpressions(nil, nil)
+	checked, err = validateReadExpressions(nil, nil)
 	require.NoError(t, err)
 	require.Nil(t, checked)
 
 	// A projection sent as "" is an error, not no projection (#336).
-	_, err = ValidateReadExpressions(new(""), nil)
+	_, err = validateReadExpressions(new(""), nil)
 	require.ErrorContains(t, err, "ValidationException: Invalid ProjectionExpression: The expression can not be empty;")
 
 	readErr := func(expr string, names map[string]string) error {
-		_, rErr := ValidateReadExpressions(&expr, names)
+		_, rErr := validateReadExpressions(&expr, names)
 
 		return rErr
 	}

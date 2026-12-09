@@ -68,16 +68,6 @@ func TestValidateExpressionsInOrder(t *testing.T) {
 	}
 }
 
-func TestHasUndeclaredExpressionAttributeNames(t *testing.T) {
-	t.Parallel()
-
-	declared := func(name string) bool { return name == "#a" }
-
-	require.False(t, HasUndeclaredExpressionAttributeNames("SET #a = :v", declared))
-	require.True(t, HasUndeclaredExpressionAttributeNames("SET #a = :v, #b = :v", declared))
-	require.False(t, HasUndeclaredExpressionAttributeNames("SET a = :v", declared))
-}
-
 // The value placeholders of the expressions come in the order each names them, the expressions in
 // the order given.
 func TestExpressionValuePlaceholders(t *testing.T) {

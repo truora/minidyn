@@ -89,9 +89,8 @@ func TestE2E_ValidationOrderCoreSteps(t *testing.T) { //nolint:gocognit // one t
 		{name: "GetNamesNoProjBadNameKeyMissingTable", table: missing, names: badNameKey},
 		{name: "GetBadNameKeySyntax", table: tbl, proj: aws.String("#a,"), names: badNameKey},
 		{name: "GetUnusedSubstringName", table: tbl, proj: aws.String("#aa"), names: map[string]string{"#a": "a", "#aa": "b"}},
-		// Local reports the overlap of the two paths of a projection first; minidyn has no such
-		// check for a projection at all, in a GetItem or in a Query.
-		{name: "GetOverlapUnusedName", table: tbl, proj: aws.String("a, a"), names: unusedName, known: "#435"},
+		// Local reports the overlap of the two paths of a projection before an unused name (#435).
+		{name: "GetOverlapUnusedName", table: tbl, proj: aws.String("a, a"), names: unusedName},
 	}
 
 	for _, p := range puts {

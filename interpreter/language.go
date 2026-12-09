@@ -145,8 +145,11 @@ type CheckedProjection struct {
 }
 
 // CheckProjection returns the error DynamoDB reports for a projection expression: the syntax
-// first, then a #name missing from aliases. It needs no item, so a request can reject a bad
-// projection up front and project with the result afterwards.
+// first, then a #name missing from aliases, two paths that overlap ("Two document paths overlap
+// with each other") or two paths that conflict, one stepping into a map and the other into a list
+// ("Two document paths conflict with each other"), found from the last path to the first (#435). It
+// needs no item, so a request can reject a bad projection up front and project with the result
+// afterwards.
 func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection, error) {
 	if err := CheckExpressionSize("ProjectionExpression", expr); err != nil {
 		return nil, err
@@ -162,7 +165,9 @@ func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection
 		return nil, &expressionMessageError{expressionType: "ProjectionExpression", message: pp.staticErr}
 	}
 
-	if err := ValidateExpressionAttributeNamesDeclared(aliases, LabeledExpression{Label: "ProjectionExpression", Expression: expr}); err != nil {
+	// The paths come last to first: a #name the request does not declare and two paths that overlap
+	// are found in the one walk, as Local does (#435).
+	if err := wrapOperandError(language.CheckDocumentPaths(pp.exprs, aliases), "ProjectionExpression"); err != nil {
 		return nil, err
 	}
 

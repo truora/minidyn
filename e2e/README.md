@@ -716,6 +716,23 @@ engine's behavior separately:
   the undeclared names and values, a repeated clause and the overlapping
   paths, is compared (#407).
 
+- **The pair a projection with three or more paths names** (#435,
+  `parity_projection_overlap_test.go`). Two paths of a ProjectionExpression
+  where one is the other or lies inside it are rejected with `Two document
+  paths overlap with each other; ... path one: [...], path two: [...]`, on all
+  five reads, ahead of an unused name and after the reserved words. Local
+  walks the paths from the last to the first for an undeclared name and for
+  the overlap (the same order as the targets of an update). With two paths it
+  names them in the order of the text; with more it names a pair of its own
+  that is not always an overlapping pair (`a, b, a` names `[a]` and `[b]`),
+  so those texts are compared up to `path one`, and minidyn names the first
+  overlapping pair of its walk. Two paths that step into the same parent once
+  as a map and once as a list (`a[0], a.b`) are rejected the same way with
+  `Two document paths conflict with each other`, in a projection and in the
+  targets of an update (`TestE2E_UpdateTargetConflict`), where the same walk
+  applies. The update cases leave out the unused names and values, which
+  UpdateItem still reports before any problem of its expression (#243).
+
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped
 following DynamoDB's documented behavior, or Local changed: fix minidyn, don't

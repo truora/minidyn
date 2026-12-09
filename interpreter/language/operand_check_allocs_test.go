@@ -3,6 +3,8 @@
 package language
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/truora/minidyn/types"
@@ -43,6 +45,43 @@ func TestCheckUpdateOperandsDoesNotAllocate(t *testing.T) {
 	}
 
 	if allocs := testing.AllocsPerRun(100, func() { _ = CheckUpdateOperands(stmt, chk) }); allocs != 0 {
+		t.Fatalf("got %v allocations, want 0", allocs)
+	}
+}
+
+// The check of the paths of a valid projection allocates nothing (#435).
+func TestCheckDocumentPathsDoesNotAllocate(t *testing.T) {
+	paths := NewParser(NewLexer("a, b.c, b.d, e[0], e[1], #n.f, g")).ParseProjectionExpression()
+	aliases := map[string]string{"#n": "x"}
+
+	if err := CheckDocumentPaths(paths, aliases); err != nil {
+		t.Fatalf("got %v", err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckDocumentPaths(paths, aliases) }); allocs != 0 {
+		t.Fatalf("got %v allocations, want 0", allocs)
+	}
+}
+
+// The walk of the targets reads them where they are: an update of more actions than any buffer
+// holds (40) allocates nothing for the targets either.
+func TestCheckTargetsOfManyActionsDoNotAllocate(t *testing.T) {
+	var text strings.Builder
+
+	text.WriteString("SET a0 = :w")
+
+	for i := 1; i < 40; i++ {
+		text.WriteString(", a" + strconv.Itoa(i) + ".b[" + strconv.Itoa(i) + "] = :w")
+	}
+
+	stmt := NewUpdateParser(NewLexer(text.String())).ParseUpdateExpression()
+	aliases := map[string]string{"#n": "x"}
+
+	if err := CheckUpdateTargets(stmt, aliases); err != nil {
+		t.Fatalf("got %v", err)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() { _ = CheckUpdateTargets(stmt, aliases) }); allocs != 0 {
 		t.Fatalf("got %v allocations, want 0", allocs)
 	}
 }

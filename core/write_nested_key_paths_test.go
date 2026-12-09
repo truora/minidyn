@@ -175,9 +175,11 @@ func TestUpdateRejectsNestedKeyPaths(t *testing.T) { //nolint:gocognit // one ta
 				values := nkwValues(":v")
 				values[":n"] = &types.Item{N: new("1")}
 
+				names, used := usedOnly(tt.aliases, values, tt.update, tt.cond)
+
 				in := &types.UpdateItemInput{
 					TableName: &table.Name, Key: nkwItem(), UpdateExpression: tt.update,
-					ExpressionAttributeNames: tt.aliases, ExpressionAttributeValues: values,
+					ExpressionAttributeNames: names, ExpressionAttributeValues: used,
 				}
 				if tt.cond != "" {
 					in.ConditionExpression = &tt.cond
@@ -212,9 +214,11 @@ func TestUpdateTableKeyTargetCancelsAsValidationError(t *testing.T) {
 }
 
 func errFor(table *Table, update string, values map[string]*types.Item) error {
+	names, used := usedOnly(map[string]string{"#n": "name"}, values, update)
+
 	_, err := table.Update(&types.UpdateItemInput{
-		TableName: &table.Name, Key: nkwItem(), UpdateExpression: update, ExpressionAttributeValues: values,
-		ExpressionAttributeNames: map[string]string{"#n": "name"},
+		TableName: &table.Name, Key: nkwItem(), UpdateExpression: update, ExpressionAttributeValues: used,
+		ExpressionAttributeNames: names,
 	})
 
 	return err

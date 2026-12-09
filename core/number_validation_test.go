@@ -131,16 +131,21 @@ func TestPut_validatesNumbers(t *testing.T) {
 	}
 }
 
-// The key check the front ends run ahead of the expressions reports a number before the shape.
-func TestValidatePrimaryKeyMap_numbersBeforeShape(t *testing.T) {
+// The key check of every operation reports a number before the shape.
+func TestCheckedKeyOf_numbersBeforeShape(t *testing.T) {
 	t.Parallel()
 
 	table := numValidationTable()
+	check := func(key map[string]*types.Item) error {
+		_, err := table.CheckedKeyOf(key)
 
-	require.ErrorContains(t, table.ValidatePrimaryKeyMap(numKey("abc")), msgInvalidNumber)
-	require.ErrorContains(t, table.ValidatePrimaryKeyMap(map[string]*types.Item{"pk": emptyS(), "sk": nItem("1e126")}), msgOverflow)
-	require.ErrorContains(t, table.ValidatePrimaryKeyMap(map[string]*types.Item{"pk": emptyS(), "sk": nItem("1")}), emptyStringKeyMsg)
-	require.NoError(t, table.ValidatePrimaryKeyMap(numKey("1")))
+		return err
+	}
+
+	require.ErrorContains(t, check(numKey("abc")), msgInvalidNumber)
+	require.ErrorContains(t, check(map[string]*types.Item{"pk": emptyS(), "sk": nItem("1e126")}), msgOverflow)
+	require.ErrorContains(t, check(map[string]*types.Item{"pk": emptyS(), "sk": nItem("1")}), emptyStringKeyMsg)
+	require.NoError(t, check(numKey("1")))
 }
 
 func TestPut_numberErrorNamesTheAttribute(t *testing.T) {

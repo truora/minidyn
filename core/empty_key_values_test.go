@@ -136,9 +136,10 @@ func TestTable_emptyKeyValuesInItems(t *testing.T) {
 
 	t.Run("key maps", func(t *testing.T) {
 		key := map[string]*types.Item{"id": {S: new("a")}, "name": emptyS()}
-		require.ErrorContains(t, table.ValidatePrimaryKeyMap(key), emptyStringKeyMsg+" Key: name")
+		_, err := table.CheckedKeyOf(key)
+		require.ErrorContains(t, err, emptyStringKeyMsg+" Key: name")
 
-		_, err := table.Delete(&types.DeleteItemInput{Key: key})
+		_, err = table.Delete(&types.DeleteItemInput{Key: key})
 		require.ErrorContains(t, err, emptyStringKeyMsg+" Key: name")
 
 		_, err = table.Update(&types.UpdateItemInput{Key: key, UpdateExpression: "SET x = :v", ExpressionAttributeValues: map[string]*types.Item{":v": {S: new("v")}}})

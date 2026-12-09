@@ -142,24 +142,6 @@ func NewTable(name string) *Table {
 	}
 }
 
-// ValidatePrimaryKeyMap checks the Key map of an UpdateItem (the front ends call it before the rest
-// of the request): first that its attribute names are not empty (#344) and its numbers are ones
-// DynamoDB stores, then that it contains exactly the table's primary key attribute names (hash and
-// range when defined) with values. GetItem and DeleteItem go through CheckedKeyOf, which makes the
-// same checks.
-func (t *Table) ValidatePrimaryKeyMap(key map[string]*types.Item) error {
-	if err := validateItemValues(key); err != nil {
-		return err
-	}
-
-	// every error leaves as a ValidationException, so a front end maps it without wrapping it again
-	if err := t.KeySchema.validatePrimaryKeyMap(t.AttributesDef, key); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
-	}
-
-	return nil
-}
-
 // IndexKind classifies a secondary index by name: "GSI" for a global secondary index,
 // "LSI" for a local one. It returns "" for the primary index or an unknown name. Used to
 // place per-index entries when reporting ConsumedCapacity at the INDEXES level.
@@ -3874,16 +3856,21 @@ func buildUpdateItemReturnAttributes(rv *string, paths [][]language.PathElement,
 
 // Update updates an item in the table based on the input
 func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional writes, interpreter update, GSI updates
-	// minidyn reports ReturnValues, then the Key, then the numbers of the expression values, then
-	// RVOCCF, then the placeholders. DynamoDB Local reports ReturnValues, the Key and the
-	// numbers first too, but puts RVOCCF after the unused names and values and the undefined
-	// placeholders; see #243.
+	// DynamoDB Local reports ReturnValues, the legacy parameters (#156), the names or values sent
+	// with no expression to use them, the key, the keys of the placeholders, the numbers and sizes
+	// of the values, the update expression in full, the condition, the names and values no
+	// expression uses, and only then RVOCCF (#243).
 	if err := ValidateUpdateItemReturnValues(input.ReturnValues); err != nil {
 		return nil, err
 	}
 
-	// DynamoDB reports the legacy parameters right after ReturnValues (#156).
 	if err := ValidateLegacyParameters(input.Legacy); err != nil {
+		return nil, err
+	}
+
+	// The update's text is "" when it was not sent, which EmptyExpressions tells from one sent as "".
+	if err := validateMapsNeedExpression(input.EmptyExpressions|types.EmptyOf(input.ConditionExpression, types.ConditionExpr),
+		input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.UpdateExpression, derefString(input.ConditionExpression)); err != nil {
 		return nil, err
 	}
 
@@ -3892,14 +3879,13 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, keyErr
 	}
 
-	// DynamoDB reports the numbers and sizes of the values, the entries of ExpressionAttributeNames
-	// and the size of the SET and ADD operands before RVOCCF, the unused names and values and the
-	// condition.
-	if err := t.ValidateUpdateLimits(input); err != nil {
+	if err := validatePlaceholderKeys(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
 		return nil, err
 	}
 
-	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
+	// The numbers and sizes of the values, the entries of ExpressionAttributeNames and the size of
+	// the SET and ADD operands come before the expressions' own problems.
+	if err := t.validateUpdateLimits(input); err != nil {
 		return nil, err
 	}
 
@@ -3916,9 +3902,19 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		return nil, err
 	}
 
-	// DynamoDB Local reports a nested key path of the condition first, then a target on the
-	// table's key, then a nested key path of the update (#322).
+	// DynamoDB Local reports, after the expressions' own problems: a name or a value no expression
+	// uses, a nested key path of the condition, RVOCCF, a target on the table's key, then a nested
+	// key path of the update (#243, #322).
+	expressions := []string{input.UpdateExpression, derefString(input.ConditionExpression)}
+	if err := validateUnusedPlaceholders(input.ExpressionAttributeNames, input.ExpressionAttributeValues, expressions, expressions); err != nil {
+		return nil, err
+	}
+
 	if err := t.validateNestedKeyPathsInCondition(input.ExpressionAttributeNames, input.ConditionExpression); err != nil {
+		return nil, err
+	}
+
+	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
 		return nil, err
 	}
 

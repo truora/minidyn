@@ -88,9 +88,11 @@ its placeholder keys, the numbers and sets of its values, the entries of its nam
 2 MiB, and before its item or key. Each item of a `TransactGetItems` is checked like a
 GetItem, ahead of its key: the placeholder keys, the entries of the names, their 2 MiB and the
 size of the projection (`core.ValidateReadExpressions`). `interpreter.PlaceholderKeyProblem` is the one check of a key,
-used by `core`'s Query and Scan, by `ValidateWriteValues` and by both front ends, which now
-run it before the unused names and values and, in an UpdateItem, before `ValidateUpdateLimits`,
-as Local does. `core.validateExpressionAttributesSize` rejects
+used by `core`'s Query, Scan, PutItem, DeleteItem, GetItem and UpdateItem (#243, which moved
+the checks of the front ends into `core`: an UpdateItem runs it before `validateUpdateLimits`, as
+Local does), by `ValidateWriteValues` and by both front ends' pre-check of a transaction's items and
+of a BatchGetItem (`core.ValidateProjectionAttributes`, before the table lookup), which runs it
+before the unused names and values. `core.validateExpressionAttributesSize` rejects
 names, then values, over 2 MiB, in the order above, in every operation. Texts are
 Local's; what they do not say (the empty key, a value placeholder's size) goes after
 ` | ` (D4): for names or values sent with no expression the text is Local's bare one and the

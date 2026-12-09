@@ -759,8 +759,10 @@ const noLimit int64 = -1
 
 // UpdateTable applies the changes of an UpdateTable request. DynamoDB Local reads it in this order:
 // the entries of the index changes, then, when an index changes, the attribute definitions of the
-// request, then each index to create (its capacity, name, projection, key schema and key
-// attributes), and last the settings of the table. Nothing changes when a check fails.
+// request, then, when the table goes back to provisioned and the request changes indexes, the
+// indexes it keeps without capacity (#434), then each index to create (its capacity, name,
+// projection, key schema and key attributes), and last the settings of the table. Nothing changes
+// when a check fails.
 func (t *Table) UpdateTable(name string, in *types.UpdateTableInput) (*types.TableDescription, error) {
 	return t.updateTable(name, in, true)
 }
@@ -774,6 +776,11 @@ func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinit
 	}
 
 	definitions, err := t.updatedDefinitions(in, needDefinitions)
+	if err != nil {
+		return t.Description(name), err
+	}
+
+	err = t.validateIndexSet(in, onDemand)
 	if err != nil {
 		return t.Description(name), err
 	}
@@ -962,7 +969,9 @@ func (t *Table) validateTableUpdate(in *types.UpdateTableInput) (bool, error) {
 }
 
 // validateTableSettings checks the capacity and the limits of an UpdateTable request, which
-// DynamoDB reads after the indexes to create.
+// DynamoDB reads after the indexes to create. When the request changes indexes, the indexes the
+// table keeps without capacity were read before (see validateKeptIndexes); without index changes
+// they come last, as minidyn's own check.
 func (t *Table) validateTableSettings(in *types.UpdateTableInput, onDemand bool) error {
 	if err := t.validateTableThroughput(in, onDemand); err != nil {
 		return err
@@ -990,33 +999,46 @@ func (t *Table) validateTableThroughput(in *types.UpdateTableInput, onDemand boo
 		return validationError(msgNoTableThroughput)
 	}
 
+	// with index changes the kept indexes were read before the table's capacity (see
+	// validateKeptIndexes)
+	if len(in.GlobalSecondaryIndexUpdates) > 0 {
+		return nil
+	}
+
+	return t.validateKeptIndexes(in, onDemand)
+}
+
+// validateKeptIndexes checks, when the table goes back to provisioned, that every global index
+// that stays has capacity. DynamoDB Local reads it when the request changes indexes, after the
+// capacity the index updates give, the attribute definitions and the limit of global indexes,
+// and before the one of an index to create and the one of the table: it answers with the
+// missing-capacity text of CreateTable. Without index changes Local goes straight to the table
+// (and answers a 500 when that is fine), so minidyn's check, with the same text and a reason,
+// comes last. The index named is the smallest name, so it does not vary.
+func (t *Table) validateKeptIndexes(in *types.UpdateTableInput, onDemand bool) error {
 	if onDemand || !t.isOnDemand() {
 		return nil
 	}
 
-	// back to provisioned: every index that stays needs capacity. Local answers with a 500, so
-	// the text is borrowed from CreateTable and the reason says what happened here. The indexes
-	// are checked in name order so the one named does not vary.
-	names := make([]string, 0, len(t.Indexes))
-	for indexName := range t.Indexes {
-		names = append(names, indexName)
-	}
+	// only the smallest offending name is kept, so a valid switch allocates nothing
+	offending := ""
 
-	sort.Strings(names)
-
-	for _, indexName := range names {
-		idx := t.Indexes[indexName]
+	for indexName, idx := range t.Indexes {
 		if idx.typ != indexTypeGlobal || idx.provisionedThroughput != nil {
 			continue
 		}
 
-		if !gainsThroughput(indexName, in.GlobalSecondaryIndexUpdates) {
-			return validationError(msgNoGSIThroughput, "reason", "the table goes back to provisioned and the index has no capacity",
-				"index", indexName, "table", t.Name)
+		if (offending == "" || indexName < offending) && !gainsThroughput(indexName, in.GlobalSecondaryIndexUpdates) {
+			offending = indexName
 		}
 	}
 
-	return nil
+	if offending == "" {
+		return nil
+	}
+
+	return validationError(msgNoGSIThroughput, "reason", "the table goes back to provisioned and the index has no capacity",
+		"index", offending, "table", t.Name)
 }
 
 // gainsThroughput reports whether the changes give the index capacity, or drop it.
@@ -1333,14 +1355,26 @@ func (t *Table) validateGlobalIndexCount(changes []*types.GlobalSecondaryIndexUp
 	return nil
 }
 
+// validateIndexSet checks the indexes of the table as the request leaves them, once the attribute
+// definitions are read and before any index to create: the number of global indexes, then, when
+// the table goes back to provisioned and the request changes indexes, the ones it keeps without
+// capacity (#434).
+func (t *Table) validateIndexSet(in *types.UpdateTableInput, onDemand bool) error {
+	if err := t.validateGlobalIndexCount(in.GlobalSecondaryIndexUpdates); err != nil {
+		return err
+	}
+
+	if len(in.GlobalSecondaryIndexUpdates) == 0 {
+		return nil
+	}
+
+	return t.validateKeptIndexes(in, onDemand)
+}
+
 // buildCreatedIndexes builds, without registering them, the indexes the changes create, checking
 // each one against the attribute definitions the table has once the request applies.
 func (t *Table) buildCreatedIndexes(changes []*types.GlobalSecondaryIndexUpdate, definitions map[string]string, onDemand bool) (map[string]*index, error) {
 	created := map[string]*index{}
-
-	if err := t.validateGlobalIndexCount(changes); err != nil {
-		return nil, err
-	}
 
 	for _, change := range changes {
 		if change.Create == nil {

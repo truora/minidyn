@@ -215,7 +215,7 @@ func TestTransactGetItemsKeyTypeMismatchOrder(t *testing.T) {
 		{name: "BeforeAMissingTable", items: []dynamodbtypes.TransactGetItem{get(tableName, wrong), get("nope", good)}, want: mismatch + "N"},
 		{name: "AfterABadNumber", items: []dynamodbtypes.TransactGetItem{get(tableName, badNumber), get(tableName, wrong)}, invalid: "A value provided cannot be converted into a number | path: id; number: abc"},
 		{name: "AfterAMissingTable", items: []dynamodbtypes.TransactGetItem{get("nope", good), get(tableName, wrong)}},
-		{name: "AfterADuplicate", items: []dynamodbtypes.TransactGetItem{get(tableName, good), get(tableName, good), get(tableName, wrong)}, invalid: "Transaction request cannot include multiple operations on one item"},
+		{name: "AfterADuplicate", items: []dynamodbtypes.TransactGetItem{get(tableName, good), get(tableName, good), get(tableName, wrong)}, invalid: "Transaction request cannot include multiple operations on one item | table: pokemons; key: id=001"},
 		{name: "ASetIsNotAMismatch", items: []dynamodbtypes.TransactGetItem{get(tableName, set)}, invalid: "Invalid attribute value type | field: id; expected: S; actual: SS"},
 	}
 

@@ -2,6 +2,7 @@ package core
 
 import (
 	"cmp"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,7 +25,6 @@ const (
 	msgBatchDuplicateKeys   = "Provided list of item keys contains duplicates"
 	msgBatchGetNoRequests   = "BatchGetItem must have some requests set"
 	msgBatchGetEmptyKeys    = "The list of keys in RequestItems for BatchGetItem is required: %s has empty list"
-	msgBatchGetTooMany      = "Too many items requested for the BatchGetItem call"
 	msgBatchWriteNoRequests = "BatchWriteItem cannot have a null or no requests set"
 	msgBatchWriteEmptyList  = "The batch write request list for a table cannot be null or empty: %s"
 	msgBatchWriteNullValue  = "The supplied Item contains a null AttributeValue"
@@ -392,6 +392,17 @@ func (t *Table) BatchGetItem(keys []map[string]*types.Item, projectionExpr *stri
 	return items, nil
 }
 
+// batchGetKeyCount is the number of keys a BatchGetItem names, over all its tables.
+func batchGetKeyCount(requests map[string][]map[string]*types.Item) int {
+	count := 0
+
+	for _, keys := range requests {
+		count += len(keys)
+	}
+
+	return count
+}
+
 // ValidateBatchGetKeys runs the checks DynamoDB makes on a BatchGetItem before it looks at the
 // keys' values, the tables or any ProjectionExpression: a request without tables, a table without
 // keys, and a key named twice for one table (#246) or more keys than the limit allows. A front end
@@ -441,7 +452,7 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 
 			count++
 			if count > batchGetKeyLimit {
-				return validationError(msgBatchGetTooMany)
+				return TooManyItemsError("BatchGetItem", batchGetKeyCount(requests), batchGetKeyLimit)
 			}
 		}
 	}
@@ -599,6 +610,81 @@ func (t *Table) checkAttributeDefinitions(attrs []*types.AttributeDefinition, un
 // detail as alternating keys and values (see types.WithDetail).
 func validationError(message string, detail ...string) types.Error {
 	return types.NewError("ValidationException", types.WithDetail(message, detail...), nil)
+}
+
+// Messages of errors the front ends raise from core, so both say the same (D2).
+const (
+	msgTableNotFound         = "Cannot do operations on a non-existent table"
+	msgTableInUse            = "Cannot create preexisting table"
+	msgTransactDuplicateItem = "Transaction request cannot include multiple operations on one item"
+	msgBatchWriteShape       = "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes"
+)
+
+// TableNotFoundError is DynamoDB's error for an operation on a table that does not exist.
+func TableNotFoundError(table string) types.Error {
+	return types.NewError("ResourceNotFoundException", types.WithDetail(msgTableNotFound, "table", table), nil)
+}
+
+// TableInUseMessage is the message of the ResourceInUseException of a CreateTable of a table that
+// already exists.
+func TableInUseMessage(table string) string {
+	return types.WithDetail(msgTableInUse, "table", table)
+}
+
+// DuplicateTransactItemError is the error of a transaction with two operations on the item of the
+// table with the given primary key.
+func (t *Table) DuplicateTransactItemError(key map[string]*types.Item) types.Error {
+	return validationError(msgTransactDuplicateItem, "table", t.Name, "key", t.keyText(key))
+}
+
+// keyText renders the primary key of the item as "name=value" pairs, hash key first.
+func (t *Table) keyText(item map[string]*types.Item) string {
+	names := []string{t.KeySchema.HashKey}
+	if t.KeySchema.RangeKey != "" {
+		names = append(names, t.KeySchema.RangeKey)
+	}
+
+	parts := make([]string, 0, len(names))
+
+	for _, name := range names {
+		var value string
+
+		switch v := item[name]; {
+		case v == nil:
+		case v.S != nil:
+			value = *v.S
+		case v.N != nil:
+			value = *v.N
+		case v.B != nil:
+			value = base64.StdEncoding.EncodeToString(v.B)
+		}
+
+		parts = append(parts, name+"="+value)
+	}
+
+	return strings.Join(parts, ", ")
+}
+
+// BatchWriteShapeError is the error of the i-th (0-based) write request of a table that sets both
+// a put and a delete, or neither.
+func BatchWriteShapeError(table string, i int) types.Error {
+	return validationError(msgBatchWriteShape, "table", table, "request", strconv.Itoa(i))
+}
+
+// TooManyItemsError is the error of a batch of count items for a call that takes at most limit.
+// call is the name of the operation.
+func TooManyItemsError(call string, count, limit int) types.Error {
+	return validationError("Too many items requested for the "+call+" call",
+		"count", strconv.Itoa(count), "limit", strconv.Itoa(limit))
+}
+
+// conditionalCheckFailed is ConditionalCheckFailed with the table and the condition that failed as
+// detail. A transaction reports its own per-item message, so the detail never reaches its reasons.
+func (t *Table) conditionalCheckFailed(condition *string, mode *string, item map[string]*types.Item) *types.ConditionalCheckFailedException {
+	checkErr := ConditionalCheckFailed(mode, item)
+	checkErr.MessageText = types.WithDetail(checkErr.MessageText, "table", t.Name, "condition", types.StringValue(condition))
+
+	return checkErr
 }
 
 func validBillingMode(mode string) bool {
@@ -3279,7 +3365,7 @@ func ValidateBatchWrite(lookup func(name string) (*Table, bool), requests map[st
 		table, ok := lookup(name)
 		if !ok {
 			if missing == nil {
-				missing = types.NewError("ResourceNotFoundException", "Cannot do operations on a non-existent table", nil)
+				missing = TableNotFoundError(name)
 			}
 
 			continue
@@ -3543,7 +3629,7 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		}
 
 		if !matched {
-			return nil, ConditionalCheckFailed(input.ReturnValuesOnConditionCheckFailure, t.getItem(key))
+			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, t.getItem(key))
 		}
 	}
 
@@ -3756,7 +3842,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		}
 
 		if !matched {
-			return nil, ConditionalCheckFailed(input.ReturnValuesOnConditionCheckFailure, item)
+			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, item)
 		}
 	}
 
@@ -3881,7 +3967,7 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		}
 
 		if !matched {
-			return nil, ConditionalCheckFailed(input.ReturnValuesOnConditionCheckFailure, item)
+			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, item)
 		}
 	}
 

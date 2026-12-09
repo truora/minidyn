@@ -98,7 +98,7 @@ func TestAddIndex(t *testing.T) {
 	client := NewClient()
 
 	err := AddIndex(context.Background(), client, tableName, "bad-index", "hk", "rk")
-	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table", err.Error())
+	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table | table: "+tableName, err.Error())
 
 	err = ensurePokemonTable(client)
 	c.NoError(err)

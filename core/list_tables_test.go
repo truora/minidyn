@@ -33,8 +33,8 @@ func TestListTableNames(t *testing.T) {
 	require.Nil(t, last)
 
 	for n, msg := range map[int32]string{
-		0:   "Limit must be greater than or equal to 1",
-		101: "Limit in ListTables must be <= 100",
+		0:   "Limit must be greater than or equal to 1 | limit: 0",
+		101: "Limit in ListTables must be <= 100 | limit: 101",
 	} {
 		_, _, err = ListTableNames(tables, nil, limit(n))
 

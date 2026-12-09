@@ -105,7 +105,7 @@ func TestClientRejectsInvalidTableNames(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d/%s", op, len(name), name[:min(len(name), 8)]), func(t *testing.T) {
 				if op == "TransactGetItems" {
 					// DynamoDB Local does not check the format of a name in a TransactGetItems
-					requireAPIError(t, err, "ResourceNotFoundException", missingTable)
+					requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
 					return
 				}
@@ -126,7 +126,7 @@ func TestClientTableNamesThatAreValidAreLookedUp(t *testing.T) {
 			case "CreateTable", "ListTables":
 				require.NoError(t, err, op+" "+name)
 			default:
-				requireAPIError(t, err, "ResourceNotFoundException", missingTable)
+				requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 			}
 		}
 	}
@@ -142,7 +142,7 @@ func TestClientTableARNsAreNotRejectedByTheNameFormat(t *testing.T) {
 		case "CreateTable", "ListTables":
 			requireAPIError(t, err, "ValidationException", invalidTableName)
 		default:
-			requireAPIError(t, err, "ResourceNotFoundException", missingTable)
+			requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 		}
 	}
 }
@@ -176,14 +176,14 @@ func TestClientTableNameChecksComeFirst(t *testing.T) {
 	}
 
 	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{put("zzz"), put("x")}})
-	requireAPIError(t, err, "ResourceNotFoundException", missingTable)
+	requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
 	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{put("orders"), put("x")}})
 	requireAPIError(t, err, "ValidationException", invalidTableName)
 
 	// ListTables checks Limit first
 	_, err = cli.ListTables(ctx, &dynamodb.ListTablesInput{ExclusiveStartTableName: aws.String("x"), Limit: aws.Int32(0)})
-	requireAPIError(t, err, "ValidationException", "Limit must be greater than or equal to 1")
+	requireAPIError(t, err, "ValidationException", "Limit must be greater than or equal to 1 | limit: 0")
 }
 
 func TestClientCreateTableChecksTheNameBeforeTheRest(t *testing.T) {

@@ -684,7 +684,9 @@ ADRs for the layers:
     attribute or path, the index, the table, the operator or function, the
     operand position, the actual type.
   - Reuse the existing keys: `index`, `table`, `attribute`, `field`, `path`,
-    `operand`, `operator`, `function`, `operand type`, `target type`, `reason`.
+    `operand`, `operator`, `function`, `operand type`, `target type`, `reason`,
+    `key`, `condition`, `count`, `limit`, `request`, `expression`,
+    `operand types`.
   - When you change a minidyn-only message to DynamoDB's text, **keep the old
     context** by moving it into the detail. Never drop it.
   - Do not reuse a DynamoDB message for a condition it was not written for. If
@@ -705,8 +707,9 @@ ADRs for the layers:
     of their own left. A transactional `ConditionCheck` reads its item with
     `Table.GetItem`, and the keys of a `TransactGetItems` go through
     `Table.CheckedKeyOf`, so they use the same key check.
-  - `ResourceNotFoundException` comes from `core` only for a missing index.
-    The front ends build the SDK error for a missing table themselves.
+  - `ResourceNotFoundException` comes from `core` for a missing index and for
+    a missing table (`core.TableNotFoundError`); the front ends map it with
+    `mapKnownError`.
   - `ErrUnsupportedFeature` is what `Native` returns when nothing is
     registered, which drives the `Match` fallback. `Language` returns it for an
     attribute type it cannot evaluate.
@@ -718,6 +721,19 @@ ADRs for the layers:
     `Delete` and transactional `ConditionCheck` all use it (#157).
   - The parity normalizer strips everything from the last ` | `, so detail
     never affects parity.
+  - The errors whose DynamoDB text names nothing carry the context in scope
+    (#192): a missing table (`table`), `CreateTable` of an existing table
+    (`table`), a second operation on one item in a transaction (`table`,
+    `key`), a failed condition on `Put`, `Update` and `Delete` (`table`,
+    `condition`), a batch over its limit (`count`, `limit`), a write request
+    without exactly one operation (`table`, `request`), a `ListTables` limit
+    out of range (`limit`), a `BETWEEN` of two types (`operand types`) and a
+    malformed expression node (`expression`). Both front ends build the
+    table, transaction, batch and write-request errors through the `core`
+    helpers (`TableNotFoundError`,
+    `TableInUseMessage`, `Table.DuplicateTransactItemError`,
+    `BatchWriteShapeError`, `TooManyItemsError`). The per-item reasons of a
+    transaction stay DynamoDB's own text, with no detail.
 - **Why:** the parity tests can compare messages exactly, and people still
   get a useful message when debugging their tests.
 - **Check:** is any new or changed error a bare DynamoDB message where the code

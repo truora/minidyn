@@ -877,7 +877,7 @@ func TestErrorHandling(t *testing.T) {
 		},
 		{
 			":y BETWEEN :x AND :str",
-			"mismatch type: BETWEEN operands must have the same type",
+			"mismatch type: BETWEEN operands must have the same type | operand types: N, S",
 		},
 		{
 			":y.:str",
@@ -1925,8 +1925,8 @@ func TestEvalStaticOperandTypeErrors(t *testing.T) {
 		"begins_with(absent, :n)":   "invalid substr type N",
 		"begins_with(:n, s)":        "invalid type N",
 		"attribute_type(s, :n)":     "invalid type N",
-		"s BETWEEN :s AND :n":       "mismatch type: BETWEEN operands must have the same type",
-		"absent BETWEEN :s AND :n":  "mismatch type: BETWEEN operands must have the same type",
+		"s BETWEEN :s AND :n":       "mismatch type: BETWEEN operands must have the same type | operand types: S, N",
+		"absent BETWEEN :s AND :n":  "mismatch type: BETWEEN operands must have the same type | operand types: S, N",
 		"s BETWEEN :flag AND :flag": "unexpected type: \":flag\" should be a comparable type(N,S,B) got \"BOOL\"",
 		"s < :flag":                 "type mismatch: S < BOOL",
 		"n >= :flag":                "type mismatch: N >= BOOL",

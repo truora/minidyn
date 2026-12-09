@@ -226,7 +226,7 @@ func TestServerTransactGetItemsKeyTypeMismatchOrder(t *testing.T) {
 		{name: "BeforeAMissingTable", items: []ddbtypes.TransactGetItem{get("pokemons", wrong), get("nope", good)}, want: mismatch + "N"},
 		{name: "AfterABadNumber", items: []ddbtypes.TransactGetItem{get("pokemons", badNumber), get("pokemons", wrong)}, invalid: "A value provided cannot be converted into a number | path: id; number: abc"},
 		{name: "AfterAMissingTable", items: []ddbtypes.TransactGetItem{get("nope", good), get("pokemons", wrong)}},
-		{name: "AfterADuplicate", items: []ddbtypes.TransactGetItem{get("pokemons", good), get("pokemons", good), get("pokemons", wrong)}, invalid: "Transaction request cannot include multiple operations on one item"},
+		{name: "AfterADuplicate", items: []ddbtypes.TransactGetItem{get("pokemons", good), get("pokemons", good), get("pokemons", wrong)}, invalid: "Transaction request cannot include multiple operations on one item | table: pokemons; key: id=001"},
 		{name: "ASetIsNotAMismatch", items: []ddbtypes.TransactGetItem{get("pokemons", set)}, invalid: "Invalid attribute value type | field: id; expected: S; actual: SS"},
 	}
 

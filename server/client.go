@@ -383,7 +383,7 @@ func checkTableName(name *string) error {
 func (c *Client) getTable(tableName string) (*core.Table, error) {
 	table, ok := c.tables[tableName]
 	if !ok {
-		return nil, &ddbtypes.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
+		return nil, mapKnownError(core.TableNotFoundError(tableName))
 	}
 
 	return table, nil
@@ -406,7 +406,7 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	}
 
 	if _, ok := c.tables[tableName]; ok {
-		return nil, &ddbtypes.ResourceInUseException{Message: aws.String("Cannot create preexisting table")}
+		return nil, &ddbtypes.ResourceInUseException{Message: aws.String(core.TableInUseMessage(tableName))}
 	}
 
 	table := core.NewTable(tableName)
@@ -472,7 +472,7 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 
 	table, ok := c.tables[tableName]
 	if !ok {
-		return nil, &ddbtypes.ResourceNotFoundException{Message: aws.String("Cannot do operations on a non-existent table")}
+		return nil, mapKnownError(core.TableNotFoundError(tableName))
 	}
 
 	updates := mapGSIUpdate(input.GlobalSecondaryIndexUpdates)
@@ -1177,21 +1177,10 @@ const (
 	batchWriteItemRequestsLimit = 25
 )
 
-// DynamoDB returns this message when a WriteRequest has both Put and Delete, or neither.
-var errBatchWriteRequestShape = &smithy.GenericAPIError{
-	Code:    "ValidationException",
-	Message: "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes",
-}
-
-func validateWriteRequest(req WriteRequest) error {
-	hasPut := req.PutRequest != nil
-
-	hasDel := req.DeleteRequest != nil
-	if hasPut == hasDel {
-		return errBatchWriteRequestShape
-	}
-
-	return nil
+// malformedWriteRequest is the shape check of a write request: DynamoDB rejects a WriteRequest that
+// has both Put and Delete, or neither.
+func malformedWriteRequest(req WriteRequest) bool {
+	return (req.PutRequest != nil) == (req.DeleteRequest != nil)
 }
 
 func validateBatchWriteItemInput(input *BatchWriteItemInput) error {
@@ -1205,21 +1194,29 @@ func validateBatchWriteItemInput(input *BatchWriteItemInput) error {
 
 	count := 0
 
-	for _, reqs := range input.RequestItems {
-		for _, req := range reqs {
-			if err := validateWriteRequest(req); err != nil {
-				return err
+	// The map has no order: the first malformed request by table name and position is the one named.
+	var (
+		badTable string
+		badIndex int
+		bad      bool
+	)
+
+	for table, reqs := range input.RequestItems {
+		for i, req := range reqs {
+			if malformedWriteRequest(req) && (!bad || table < badTable || (table == badTable && i < badIndex)) {
+				badTable, badIndex, bad = table, i, true
 			}
 
 			count++
 		}
 	}
 
+	if bad {
+		return mapKnownError(core.BatchWriteShapeError(badTable, badIndex))
+	}
+
 	if count > batchWriteItemRequestsLimit {
-		return &smithy.GenericAPIError{
-			Code:    "ValidationException",
-			Message: "Too many items requested for the BatchWriteItem call",
-		}
+		return mapKnownError(core.TooManyItemsError("BatchWriteItem", count, batchWriteItemRequestsLimit))
 	}
 
 	return nil
@@ -2085,10 +2082,7 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (projecti
 		id := tableName + "|" + key
 
 		if _, exists := seenKeys[id]; exists {
-			return nil, nil, &smithy.GenericAPIError{
-				Code:    "ValidationException",
-				Message: "Transaction request cannot include multiple operations on one item",
-			}
+			return nil, nil, mapKnownError(table.DuplicateTransactItemError(mapAttributeValueMapToTypes(get.Key)))
 		}
 
 		seenKeys[id] = struct{}{}
@@ -2199,15 +2193,14 @@ func (r *transactRun) Target(i int) (string, bool) {
 	return r.c.tables[name].TransactTarget(mapAttributeValueMapToTypes(key))
 }
 
-func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
-	return r.c.runTransactItem(r.items[i])
+func (r *transactRun) Duplicate(i int) error {
+	name, key, _, _ := transactWriteItemTarget(r.items[i])
+
+	return mapKnownError(r.c.tables[name].DuplicateTransactItemError(mapAttributeValueMapToTypes(key)))
 }
 
-func (r *transactRun) Duplicate() error {
-	return &smithy.GenericAPIError{
-		Code:    "ValidationException",
-		Message: "Transaction request cannot include multiple operations on one item",
-	}
+func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
+	return r.c.runTransactItem(r.items[i])
 }
 
 func (c *Client) runTransactPut(put *Put) (core.CancellationReason, bool, error) {

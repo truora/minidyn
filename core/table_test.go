@@ -1281,6 +1281,12 @@ func TestPutItem(t *testing.T) {
 		":id": {S: new("456")},
 	}
 
+	// a value no expression uses is rejected, once the condition has passed its own checks (#243)
+	_, err = newTable.Put(input)
+	c.EqualError(err, "ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:id} | keys: :id")
+
+	input.ExpressionAttributeValues = nil
+
 	_, err = newTable.Put(input)
 	c.NoError(err)
 }

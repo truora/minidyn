@@ -665,19 +665,41 @@ ADRs for the layers:
     of the request. After an `UpdateTable` that changes an index Local lists
     them in the order of its own hash map and keeps the ones the request
     declared even if no key uses them; minidyn lists those, sorted by name.
-- **Gap (#243):** the front ends of the write operations run their own
-  pre-check of unused names and values before `core`, where Local reports a
-  missing table and the checks of `core` first. #243 moves that pre-check into
-  `core`. Query and
-  Scan have no pre-check any more (#242): `SearchData` orders every check. The
-  pre-check of the writes (`core.ValidateExpressionAttributes`, shared by both front ends) carries the skips for a list index
-  DynamoDB rejects (`interpreter.HasInvalidListIndex`) and for an undefined
-  value (`hasUndefinedValue`), and for an expression over the 300-operator or
-  100 `IN`-operand limit (`interpreter.HasOperatorLimitExceeded`, #387, computed there only for update and condition texts, never for a projection), so #243
-  removes them all together. Until then a
-  write whose expression has a syntax error or a static error (#338) and also
-  declares an unused name or value reports the unused one, where Local reports the
-  expression's problem; a Query or a Scan reports the problem, as Local does.
+- **Gap (#243), in three steps:** the front ends used to run their own
+  pre-check of unused names and values, ReturnValuesOnConditionCheckFailure
+  and ReturnConsumedCapacity before `core`, in an order Local does not use.
+  Query and Scan have no pre-check any more (#242): `SearchData` orders every
+  check. Step 1 moved PutItem, DeleteItem and GetItem: the checks live in
+  `core.Table.Put`, `Delete` and `GetItem` (`validateMapsNeedExpression`,
+  `validatePlaceholderKeys`, `validateUnusedPlaceholders`), shared by both
+  front ends, in the order Local answers them:
+  - PutItem: the table, ReturnValues, names or values sent with no condition,
+    the item's numbers and size, its key values and missing key, RVOCCF, the
+    keys of the placeholders, the numbers of the condition values, the
+    condition's own problems, then the names and values it does not use.
+  - DeleteItem: the table, ReturnValues, names or values sent with no
+    condition, RVOCCF, the key, the keys of the placeholders, the numbers, the
+    condition's own problems, then the unused names and values.
+  - GetItem: names sent with no projection (before the table; a front end
+    calls `core.ValidateReadNamesNeedProjection`), the table, the keys of the
+    names, the projection's own problems, the unused names, then the key. The
+    projection's problems are its size, syntax, reserved words and undeclared
+    names; two overlapping paths (`a, a`) are not checked for a projection at
+    all, so Local reports the overlap where minidyn reports an unused name (a
+    known issue of `TestE2E_ValidationOrderCoreSteps`, tracked in #435).
+
+  A placeholder is unused when no expression has it as a token
+  (`interpreter.UnusedPlaceholders`, shared with Query and Scan): `#aa` does
+  not use `#a`.
+
+  Still open: UpdateItem and the transaction items keep the front-end
+  pre-check (`core.ValidateExpressionAttributes`, with its skips for a list
+  index, an undefined value and the operator limits), so an update with an
+  unused name or value and a problem of its own reports the unused one, and
+  RVOCCF and the bad placeholder keys come before the table (step 2); a bad
+  ReturnConsumedCapacity is still reported first by every operation, where
+  Local reports it after every other check, even the table (step 3).
+  `TestE2E_ValidationOrderCore` keeps the open cases as known issues.
 - **Why:** with per-item checks, the same bad request passes on an empty table
   and fails on a full one, and the error depends on the data.
 - **Check:** is a new validation reachable on an empty table? Does a unit test

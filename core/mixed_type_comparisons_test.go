@@ -21,7 +21,9 @@ func TestMixedTypeComparisonsAreFalse(t *testing.T) {
 
 		cond := text
 
-		_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: nkwItem(), ConditionExpression: &cond, ExpressionAttributeValues: values})
+		used := onlyUsedPlaceholders(QueryInput{ConditionExpression: &cond, ExpressionAttributeValues: values}).ExpressionAttributeValues
+
+		_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: nkwItem(), ConditionExpression: &cond, ExpressionAttributeValues: used})
 		require.Equal(t, "ConditionalCheckFailedException", errorCode(err), text)
 
 		matched, err := table.MatchConditionCheck(text, nil, values, nkwItem())

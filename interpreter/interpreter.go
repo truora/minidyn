@@ -506,31 +506,21 @@ func HasUndeclaredExpressionAttributeNames(expression string, declared func(stri
 // ":pp"). valueExprs are the expressions that can use a value, nameExprs the ones that can use a
 // name.
 func UnusedPlaceholders(aliases map[string]string, values map[string]*types.Item, nameExprs, valueExprs []string) (names, vals []string) {
-	usedNames := map[string]bool{}
-	usedValues := map[string]bool{}
+	// The placeholders of an expression are cached; each expression is looked up once, into a small
+	// stack array, so a request whose placeholders are all used allocates nothing here (D6).
+	var nameBuf, valueBuf [4][]string
 
-	for _, e := range nameExprs {
-		n, _ := exprPlaceholders(e)
-		for _, name := range n {
-			usedNames[name] = true
-		}
-	}
-
-	for _, e := range valueExprs {
-		_, v := exprPlaceholders(e)
-		for _, name := range v {
-			usedValues[name] = true
-		}
-	}
+	usedNames := appendPlaceholders(nameBuf[:0], nameExprs, true)
+	usedValues := appendPlaceholders(valueBuf[:0], valueExprs, false)
 
 	for name := range aliases {
-		if !usedNames[name] {
+		if !placeholderUsed(name, usedNames) {
 			names = append(names, name)
 		}
 	}
 
 	for name := range values {
-		if !usedValues[name] {
+		if !placeholderUsed(name, usedValues) {
 			vals = append(vals, name)
 		}
 	}
@@ -539,6 +529,36 @@ func UnusedPlaceholders(aliases map[string]string, values map[string]*types.Item
 	slices.Sort(vals)
 
 	return names, vals
+}
+
+// appendPlaceholders appends the #names (or the :values) of each non-empty expression, from the
+// cache. The lists are shared and must not be modified.
+func appendPlaceholders(dst [][]string, expressions []string, isName bool) [][]string {
+	for _, e := range expressions {
+		if e == "" {
+			continue
+		}
+
+		n, v := exprPlaceholders(e)
+		if isName {
+			dst = append(dst, n)
+		} else {
+			dst = append(dst, v)
+		}
+	}
+
+	return dst
+}
+
+// placeholderUsed reports whether one of the lists has the placeholder.
+func placeholderUsed(placeholder string, lists [][]string) bool {
+	for _, list := range lists {
+		if slices.Contains(list, placeholder) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // HasUndeclaredExpressionAttributeValues reports whether expression references a value

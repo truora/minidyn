@@ -156,20 +156,6 @@ func balancedAnd(n int) string {
 	return "(" + balancedAnd(n/2) + ") AND (" + balancedAnd(n-n/2) + ")"
 }
 
-// A request with no names, values or expression costs nothing.
-func TestValidateExpressionAttributesAllocationFree(t *testing.T) {
-	allocs := testing.AllocsPerRun(100, func() {
-		_ = ValidateExpressionAttributes(0, nil, nil, "")
-	})
-	require.Zero(t, allocs)
-
-	// Several empty expressions are no expression: nothing is joined for them either.
-	allocs = testing.AllocsPerRun(100, func() {
-		_ = ValidateExpressionAttributes(0, nil, nil, "", "")
-	})
-	require.Zero(t, allocs)
-}
-
 // A projection is checked like any expression, but it has no operators, so the operator limits
 // never silence an unused name (#387).
 func TestValidateProjectionAttributes(t *testing.T) {

@@ -561,15 +561,6 @@ func placeholderUsed(placeholder string, lists [][]string) bool {
 	return false
 }
 
-// HasUndeclaredExpressionAttributeValues reports whether expression references a value
-// placeholder that declared rejects. Front ends use it to let the undefined-value error win
-// over the unused-value one, as DynamoDB does.
-func HasUndeclaredExpressionAttributeValues(expression string, declared func(string) bool) bool {
-	_, values := exprPlaceholders(expression)
-
-	return slices.ContainsFunc(values, func(name string) bool { return !declared(name) })
-}
-
 // ExpressionType type of the evaluated expression
 type ExpressionType string
 

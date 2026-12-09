@@ -23,7 +23,8 @@ func TestUpdateWithoutUpdateExpression(t *testing.T) {
 
 	t.Run("LeavesStoredItemAsItIs", func(t *testing.T) {
 		table := orderTable(t)
-		item := map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}}
+		// a non-key attribute, so the test tells an item left alone from one rebuilt from the key
+		item := map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}, "type": {S: new("grass")}}
 		_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: item})
 		require.NoError(t, err)
 

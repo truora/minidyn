@@ -333,8 +333,9 @@ func TestE2E_UpdateTargetConflictNamesValues(t *testing.T) {
 }
 
 // An overlap, with an unused name, in the Update of a TransactWriteItems against the table and the
-// key of that item, and as the second item of two (#435). The pre-check of the items must leave the
-// overlap to the core, which reports the table and the key before it.
+// key of that item, and as the second item of two (#435). The overlap is part of the item's own
+// walk in core (#444): a transaction's Update reports it before the table and the key, and an
+// UpdateItem reports the table and the key before it.
 func TestE2E_UpdateTargetConflictTransactOrder(t *testing.T) {
 	tbl, missing := aws.String(emptyKeyTable), aws.String("no-such-table")
 	okKey := ekItem{"pk": ekS("a"), "sk": ekS("1")}
@@ -382,8 +383,8 @@ func TestE2E_UpdateTargetConflictTransactOrder(t *testing.T) {
 				suffix = "UnusedName"
 			}
 
-			// Local reports the overlap of a transaction's Update before its table and its key, as
-			// UpdateItem does, and so does minidyn (#444, #243).
+			// Local reports the overlap of a transaction's Update before its table and its key, but
+			// UpdateItem reports the table and the key before the overlap; minidyn does both (#444, #243).
 			t.Run("Transact"+tg.name+suffix, func(t *testing.T) {
 				RunE2E(t, voRun(func(ctx context.Context, c *dynamodb.Client) string {
 					u := update(tg.table, tg.key)

@@ -21,6 +21,24 @@ Local with the parity cases of `e2e/parity_validation_order_test.go` and
 - #438: an UpdateItem with no `UpdateExpression` is valid in Local (a condition only, or a key
   only) and was rejected by minidyn.
 
+**Update 2026-12-09 (follow-up to #449, review of #449):** this ADR has three slips, two in this
+Context and one in the Decision, which the text keeps. (1) UpdateItem's legacy parameters already
+ran in `core.Table.Update` before #449; the check of UpdateItem that moved from the front ends into
+`core` was its names or values sent as `{}` (`validateEmptyMaps`), which neither this Context nor
+the Decision names. (2) `ReturnValuesOnConditionCheckFailure` is not something Local checks after
+the walk: Local does not validate it in a TransactWriteItems at all, and only minidyn checks it,
+after the walk and the `ClientRequestToken` lookup
+(`TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue`). (3) Decision 2 names the
+removed per-item calls wrongly: they were `validateExpressionAttributes`, not
+`validateExpressionKeys`, which both front ends still use for the ProjectionExpression of a
+TransactGetItems.
+
+**Update 2026-12-09 (follow-up to #449):** a ConditionCheck with no ConditionExpression, which a
+raw request can send, is Local's required-member error once the item's table and key are fine; both
+front ends answer it the same way (`core.RequireConditionCheckExpression`). One case differs
+(#450): minidyn looks every table up first, so the missing table of a later item is reported before
+that error.
+
 ## Decision
 
 1. The unused names and values are checked in `core`, after the expression's own problem. A

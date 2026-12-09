@@ -2,8 +2,6 @@ package e2e
 
 import (
 	"context"
-	"sort"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,24 +24,8 @@ func wclRun(seeded bool, call func(ctx context.Context, c *dynamodb.Client) erro
 
 		err := call(ctx, client)
 
-		return fuzzErrString(err) + " | " + wclItem(parityGetPokemon(ctx, t, client, "k1"))
+		return fuzzErrString(err) + " | " + uweItem(parityGetPokemon(ctx, t, client, "k1"))
 	}
-}
-
-// wclItem renders an item as its sorted attributes, "-" for none.
-func wclItem(item map[string]dynamodbtypes.AttributeValue) string {
-	if len(item) == 0 {
-		return "-"
-	}
-
-	parts := make([]string, 0, len(item))
-	for name, value := range item {
-		parts = append(parts, name+"="+parityAttrValueString(value))
-	}
-
-	sort.Strings(parts)
-
-	return strings.Join(parts, ",")
 }
 
 // DynamoDB Local accepts a ReturnConsumedCapacity outside INDEXES, TOTAL and NONE and answers as if it

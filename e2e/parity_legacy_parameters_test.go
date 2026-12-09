@@ -408,7 +408,9 @@ func TestE2E_LegacyParametersWithExpressions(t *testing.T) {
 
 // An expression sent as "" is no expression for the mixed-parameter check, and Local accepts the
 // legacy parameter, so it reports the empty expression. minidyn rejects a legacy parameter before
-// it reads an expression (#156), so it reports the parameter. Both reject the request.
+// it reads an expression (#156), so it reports the parameter. Both reject the request. UpdateItem
+// is not here: it reports the empty expression as Local does
+// (TestE2E_UpdateLegacyParameterWithEmptyExpression, #449); Put and Delete still differ (#447).
 func TestE2E_LegacyParametersWithEmptyExpression(t *testing.T) {
 	tests := []struct {
 		name    string

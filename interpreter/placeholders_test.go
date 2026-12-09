@@ -90,12 +90,3 @@ func TestValidateExpressionPlaceholders(t *testing.T) {
 			"FilterExpression", ":x")
 	})
 }
-
-func TestHasUndeclaredExpressionAttributeValues(t *testing.T) {
-	t.Parallel()
-
-	declared := func(n string) bool { return n == ":v" }
-
-	require.True(t, HasUndeclaredExpressionAttributeValues("a = :x", declared))
-	require.False(t, HasUndeclaredExpressionAttributeValues("a = :v", declared))
-}

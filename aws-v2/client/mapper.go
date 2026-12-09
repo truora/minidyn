@@ -277,6 +277,16 @@ func mapDynamoToTypesStartKey(input map[string]dynamodbtypes.AttributeValue) map
 	return mapDynamoToTypesMapItem(input)
 }
 
+// mapValuesKeepEmpty is mapDynamoToTypesMapItem, except that a values map sent as {} stays an
+// empty non-nil map, which core tells from none (#336, #243).
+func mapValuesKeepEmpty(m map[string]dynamodbtypes.AttributeValue) map[string]*types.Item {
+	if m != nil && len(m) == 0 {
+		return map[string]*types.Item{}
+	}
+
+	return mapDynamoToTypesMapItem(m)
+}
+
 func mapDynamoToTypesMapItem(input map[string]dynamodbtypes.AttributeValue) map[string]*types.Item {
 	if len(input) == 0 {
 		return nil
@@ -503,18 +513,13 @@ func mapDynamoToTypesExpectedAttributeValueMap(input map[string]dynamodbtypes.Ex
 // UpdateExpression: it is rejected before the expression is read (#156). A values map sent as {}
 // stays an empty map, which core tells from none (#336, #243).
 func mapDynamoToTypesUpdateItemInput(input *dynamodb.UpdateItemInput) *types.UpdateItemInput {
-	values := mapDynamoToTypesMapItem(input.ExpressionAttributeValues)
-	if values == nil && input.ExpressionAttributeValues != nil {
-		values = map[string]*types.Item{}
-	}
-
 	return &types.UpdateItemInput{
 		Legacy:                              updateItemLegacy(input),
 		ConditionExpression:                 input.ConditionExpression,
 		ConditionalOperator:                 toString(string(input.ConditionalOperator)),
 		Expected:                            mapDynamoToTypesExpectedAttributeValueMap(input.Expected),
 		ExpressionAttributeNames:            input.ExpressionAttributeNames,
-		ExpressionAttributeValues:           values,
+		ExpressionAttributeValues:           mapValuesKeepEmpty(input.ExpressionAttributeValues),
 		Key:                                 mapDynamoToTypesMapItem(input.Key),
 		ReturnConsumedCapacity:              toString(string(input.ReturnConsumedCapacity)),
 		ReturnItemCollectionMetrics:         toString(string(input.ReturnItemCollectionMetrics)),

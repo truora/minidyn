@@ -44,10 +44,39 @@ func TestE2E_ValidationOrderUpdateSteps(t *testing.T) { //nolint:gocognit // one
 	withRVOCCF := func(in *dynamodb.UpdateItemInput) { in.ReturnValuesOnConditionCheckFailure = rvoccf }
 	withBadRV := func(in *dynamodb.UpdateItemInput) { in.ReturnValues = dynamodbtypes.ReturnValue("BOGUS") }
 
+	// An AttributeUpdates (or another legacy parameter) next to names or values only, and to an
+	// expression, is answered as Local does: the maps sent with no expression, then Local's own
+	// error for a legacy parameter next to an expression. AttributeUpdates alone is still rejected
+	// by minidyn (TestE2E_LegacyParametersAreRejectedOnlyInMinidyn).
+	withAU := func(in *dynamodb.UpdateItemInput) {
+		in.AttributeUpdates = map[string]dynamodbtypes.AttributeValueUpdate{"n": {Action: dynamodbtypes.AttributeActionPut, Value: ekS("x")}}
+	}
+	withExpected := func(in *dynamodb.UpdateItemInput) {
+		in.Expected = map[string]dynamodbtypes.ExpectedAttributeValue{"n": {Exists: aws.Bool(false)}}
+	}
+	withAUAndExpected := func(in *dynamodb.UpdateItemInput) { withAU(in); withExpected(in) }
+
 	tests := []struct {
 		name string
 		fn   func(ctx context.Context, c *dynamodb.Client) string
 	}{
+		{"UpdateAttributeUpdatesValuesNoExpression", update(okKey, "", nil, uy, withAU)},
+		{"UpdateAttributeUpdatesNamesNoExpression", update(okKey, "", unusedName, nil, withAU)},
+		{"UpdateAttributeUpdatesExpressionAndValues", update(okKey, "SET a = :v", nil, vx, withAU)},
+		{"UpdateAttributeUpdatesExpressionWrongKey", update(noSK, "REMOVE a", nil, nil, withAU)},
+		{"UpdateAttributeUpdatesExpressionBadReturnValues", update(okKey, "REMOVE a", nil, nil, func(in *dynamodb.UpdateItemInput) { withAU(in); withBadRV(in) })},
+		{"UpdateAttributeUpdatesExpectedExpression", update(okKey, "REMOVE a", nil, nil, withAUAndExpected)},
+		{"UpdateExpectedUpdateAndConditionExpressions", update(okKey, "REMOVE a", nil, nil, func(in *dynamodb.UpdateItemInput) {
+			withExpected(in)
+			in.ConditionExpression = aws.String("attribute_exists(pk)")
+		})},
+		{"UpdateAttributeUpdatesConditionExpression", update(okKey, "", nil, nil, func(in *dynamodb.UpdateItemInput) {
+			withAU(in)
+			in.ConditionExpression = aws.String("attribute_exists(pk)")
+		})},
+		{"UpdateConditionalOperatorExpression", update(okKey, "REMOVE a", nil, nil, func(in *dynamodb.UpdateItemInput) {
+			in.ConditionalOperator = dynamodbtypes.ConditionalOperatorAnd
+		})},
 		{"UpdateBadReturnValuesValuesNoExpression", update(okKey, "", nil, uy, withBadRV)},
 		{"UpdateBadReturnValuesNamesNoExpression", update(okKey, "", unusedName, nil, withBadRV)},
 		{"UpdateMissingKeyValuesNoExpression", update(noSK, "", nil, uy, nil)},
@@ -118,9 +147,8 @@ func TestE2E_ValidationOrderUpdateSteps(t *testing.T) { //nolint:gocognit // one
 		}))
 	})
 
-	// The names or values map sent as {} is still checked by the front ends, ahead of the table and
-	// of the other checks (known issue of #243, PR 3): Local looks at the table, ReturnValues, the
-	// legacy parameters and the key first.
+	// The names or values map sent as {} comes after the table, ReturnValues, the legacy parameters
+	// and the key (#243).
 	emptyMaps := func(table *string, key ekItem, mod func(*dynamodb.UpdateItemInput)) func(ctx context.Context, c *dynamodb.Client) string {
 		return func(ctx context.Context, c *dynamodb.Client) string {
 			in := &dynamodb.UpdateItemInput{
@@ -156,7 +184,7 @@ func TestE2E_ValidationOrderUpdateSteps(t *testing.T) { //nolint:gocognit // one
 		in.Expected = map[string]dynamodbtypes.ExpectedAttributeValue{"n": {Exists: aws.Bool(false)}}
 	}
 
-	known := []struct {
+	emptyMapTests := []struct {
 		name string
 		fn   func(ctx context.Context, c *dynamodb.Client) string
 	}{
@@ -170,7 +198,7 @@ func TestE2E_ValidationOrderUpdateSteps(t *testing.T) { //nolint:gocognit // one
 		{"UpdateEmptyValuesLegacyExpected", emptyValues(tbl, okKey, legacy)},
 	}
 
-	for _, tt := range known {
-		t.Run(tt.name, func(t *testing.T) { RunE2EKnown(t, "#243", voRun(tt.fn)) })
+	for _, tt := range emptyMapTests {
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
 	}
 }

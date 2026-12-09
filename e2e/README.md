@@ -97,8 +97,8 @@ expression from left to right, after the syntax and before the placeholders and
 the operand counts, and so does minidyn. The unused names and values of a write
 are not mixed in here: PutItem, UpdateItem, DeleteItem and GetItem report them
 after the expression's own problem, as Local does (`TestE2E_ValidationOrderCore`
-and `TestE2E_ValidationOrderUpdateSteps`, #243), while the transaction items
-still report them first (the open cases of that test are known issues), nor is
+and `TestE2E_ValidationOrderUpdateSteps`, #243), and so do the items of a transaction, in
+the item's turn. Nor is
 an operand count against an undefined placeholder (Local reads them in text
 order in a condition and from the last action in an update, minidyn counts
 after the placeholders).
@@ -281,9 +281,13 @@ engine's behavior separately:
   Verifying the behavior against real DynamoDB is tracked in #224.
 - **`ReturnConsumedCapacity` outside `INDEXES`, `TOTAL` and `NONE`**
   (`TestE2E_ConsumedCapacityInvalidMode`). DynamoDB Local accepts any value
-  and answers as if it were `NONE`. minidyn rejects it with a
+  and answers as if it were `NONE`, on every operation (reads, writes,
+  batches and transactions). minidyn rejects it with a
   `ValidationException` ("Member must satisfy enum value set: [INDEXES, TOTAL,
-  NONE]") before the operation runs, as the
+  NONE]"), but only when nothing else in the request would fail: a failing
+  condition or an update that fails when it is evaluated is what both report
+  (`TestE2E_ConsumedCapacityInvalidModeAfterOtherFailures`, #243). A
+  `BatchWriteItem` and a `TransactWriteItems` read it before their items (#448). It is the answer, as the
   [Query reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html)
   requires for `ReturnConsumedCapacity` ("Valid Values: `INDEXES | TOTAL |
   NONE`"; the value is case sensitive, so `total` is
@@ -732,10 +736,9 @@ engine's behavior separately:
   targets of an update (`TestE2E_UpdateTargetConflict`), where the same walk
   applies. An overlap or a conflict comes before an unused name or value, on
   UpdateItem and on the Update of a TransactWriteItems alike
-  (`TestE2E_UpdateTargetConflictNamesValues`). Known divergence #444: for the
-  Update of a TransactWriteItems Local reports the overlap before the table and
-  the key, and minidyn after them (UpdateItem matches); the cases are
-  `TestE2E_UpdateTargetConflictTransactOrder/Transact*`.
+  (`TestE2E_UpdateTargetConflictNamesValues`), and, for the Update of a
+  TransactWriteItems, before the table and the key of that item
+  (`TestE2E_UpdateTargetConflictTransactOrder`, #444, #243).
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

@@ -81,16 +81,17 @@ func TestEmptyMap(t *testing.T) {
 }
 
 // A transaction item that sends an empty map next to an expression is rejected with its operation
-// count, ahead of its numbers and placeholders. An expression sent as "" is read when the item is
-// applied, at its syntax step (#336), so it passes here.
+// count, ahead of its numbers and placeholders. An expression sent as "" is the item's own problem,
+// reported in its turn after those (#336, #444).
 func TestValidateWriteValuesEmptyMaps(t *testing.T) {
 	empty := ""
 	ok := LabeledWriteExpressions(nil, new("a = :v"))
 	emptyCondition := LabeledWriteExpressions(nil, &empty)
+	declared := map[string]*types.Item{":v": {S: new("x")}}
 
-	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok}}))
+	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok, Expression: declared}}))
 	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Names: map[string]string{}}}))
-	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: emptyCondition}}))
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: emptyCondition}}), "The expression can not be empty")
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok, Names: map[string]string{}}}),
 		"ExpressionAttributeNames must not be empty")
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok, Expression: map[string]*types.Item{}}}),
@@ -99,7 +100,7 @@ func TestValidateWriteValuesEmptyMaps(t *testing.T) {
 		"ExpressionAttributeNames must not be empty")
 
 	// The first item with a problem is the one reported.
-	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok}, {Operations: 1, Sized: ok, Names: map[string]string{}}}),
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: ok, Expression: declared}, {Operations: 1, Sized: ok, Names: map[string]string{}}}),
 		"ExpressionAttributeNames must not be empty")
 }
 

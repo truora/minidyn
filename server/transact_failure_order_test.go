@@ -167,10 +167,14 @@ func TestServerTransactGetItemsCheckOrder(t *testing.T) {
 					transactGetNullMessage)
 			})
 
-			t.Run("InvalidModeBeatsFailure", func(t *testing.T) {
-				requireValidation(t, run(&TransactGetItemsInput{
+			// An invalid ReturnConsumedCapacity is rejected only when the read has nothing else to
+			// report (#243): the failure comes first.
+			t.Run("FailureBeatsInvalidMode", func(t *testing.T) {
+				err := run(&TransactGetItemsInput{
 					ReturnConsumedCapacity: "FOO", TransactItems: []TransactGetItem{getTransactItem("pokemons", "001")},
-				}), invalidModeMessage)
+				})
+
+				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
 
 			t.Run("FailureBeatsMissingTable", func(t *testing.T) {
@@ -208,14 +212,15 @@ func TestServerTransactGetItemsCheckOrder(t *testing.T) {
 			})
 
 			// A key of the wrong type cancels the transaction, but the table is looked up to know
-			// it, so it is an item error: it answers after the mode and the failure (#367, D13).
+			// it, so it is an item error: it answers after the failure, and before an invalid mode (#367, #243, D13).
 			wrongType := []TransactGetItem{{Get: &Get{
 				TableName: aws.String("pokemons"), Key: map[string]*AttributeValue{"id": {N: aws.String("1")}},
 			}}}
 
-			t.Run("InvalidModeBeatsKeyTypeMismatch", func(t *testing.T) {
-				requireValidation(t, run(&TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: wrongType}),
-					invalidModeMessage)
+			t.Run("FailureBeatsInvalidModeAndKeyTypeMismatch", func(t *testing.T) {
+				err := run(&TransactGetItemsInput{ReturnConsumedCapacity: "FOO", TransactItems: wrongType})
+
+				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
 
 			t.Run("FailureBeatsKeyTypeMismatch", func(t *testing.T) {
@@ -245,6 +250,7 @@ func TestServerTransactGetItemsEntriesAreCheckedInOrder(t *testing.T) {
 	requireValidation(t, run("", TransactGetItem{}, noTable), transactGetNullMessage)
 	require.ErrorContains(t, run("", noTable, TransactGetItem{}), "non-existent table")
 	require.ErrorContains(t, run("", noTable), "non-existent table")
-	requireValidation(t, run("FOO", noTable), invalidModeMessage)
-	requireValidation(t, run("FOO", getTransactItem("missing", "001")), invalidModeMessage)
+	// the invalid mode is rejected only when nothing else fails: a missing table answers first (#243)
+	require.ErrorContains(t, run("FOO", noTable), "non-existent table")
+	require.ErrorContains(t, run("FOO", getTransactItem("missing", "001")), "non-existent table")
 }

@@ -12,35 +12,14 @@ func validateEmptyMaps(names map[string]string, values map[string]*AttributeValu
 	return mapKnownError(core.ValidateEmptyAttributeMaps(core.EmptyMap(names), core.EmptyMap(values), core.AnySent(exprs...)))
 }
 
-// validateExpressionKeys is core.ValidateExpressionKeys with the keys of the values of a request
-// (see there for the order, TransactGetItems). empty is the expressions the request
-// sent as "".
-func validateExpressionKeys(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
-	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, exprValueKeys, genericExpressions...))
-}
-
-// validateExpressionAttributes is core.ValidateExpressionAttributes: the pre-checks of the names
-// and values of a request live once in the core (D2, D10). exprValueKeys are the map keys of
-// ExpressionAttributeValues; pass nil when unused.
-func validateExpressionAttributes(empty types.ExpressionSet, exprNames map[string]string, exprValueKeys []string, genericExpressions ...string) error {
-	return mapKnownError(core.ValidateExpressionAttributes(empty, exprNames, exprValueKeys, genericExpressions...))
+// validateExpressionKeys is core.ValidateExpressionKeys for the ProjectionExpression of a
+// TransactGetItems item (see there for the order). empty is the expressions the request sent as "".
+func validateExpressionKeys(empty types.ExpressionSet, exprNames map[string]string, projection string) error {
+	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, nil, projection))
 }
 
 // validateProjectionAttributes is core.ValidateProjectionAttributes: a ProjectionExpression has no
 // operators to count.
 func validateProjectionAttributes(empty types.ExpressionSet, exprNames map[string]string, projection string) error {
 	return mapKnownError(core.ValidateProjectionAttributes(empty, exprNames, projection))
-}
-
-func keysFromAttributeValueMap(m map[string]*AttributeValue) []string {
-	if len(m) == 0 {
-		return nil
-	}
-
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-
-	return keys
 }

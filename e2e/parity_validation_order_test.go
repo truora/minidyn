@@ -131,9 +131,13 @@ func TestE2E_ValidationOrder_Writes(t *testing.T) {
 		name string
 		fn   func(ctx context.Context, c *dynamodb.Client) string
 	}{
-		// UpdateItem: ReturnValues, the key, RVOCCF, then the placeholders is what minidyn does.
-		// Local reports RVOCCF after the unused names and values and the undefined placeholders
-		// (#243), so no case here sends an invalid RVOCCF together with a placeholder problem.
+		// UpdateItem: ReturnValues, the key, the placeholders, then RVOCCF, as Local does (#243):
+		// the cases with an invalid RVOCCF together with a placeholder problem are the
+		// UpdateInvalidRVOCCF* ones below.
+		{"UpdateInvalidRVOCCFUndefinedValue", update(okKey, "SET n = :x", nil, func(u *dynamodb.UpdateItemInput) { u.ReturnValuesOnConditionCheckFailure = rvoccf })},
+		{"UpdateInvalidRVOCCFUnusedValue", update(okKey, "SET n = :v", ekItem{":v": ekS("x"), ":unused": ekS("y")}, func(u *dynamodb.UpdateItemInput) { u.ReturnValuesOnConditionCheckFailure = rvoccf })},
+		{"UpdateInvalidRVOCCFUndeclaredName", update(okKey, "SET #n = :v", vx, func(u *dynamodb.UpdateItemInput) { u.ReturnValuesOnConditionCheckFailure = rvoccf })},
+		{"UpdateInvalidRVOCCFSyntaxError", update(okKey, "SET", nil, func(u *dynamodb.UpdateItemInput) { u.ReturnValuesOnConditionCheckFailure = rvoccf })},
 		{"UpdateEmptyKeyUndefinedValue", update(emptySK, "SET n = :v", nil, nil)},
 		{"UpdateEmptyKeyUndeclaredName", update(emptySK, "SET #n = :v", vx, nil)},
 		{"UpdateEmptyKeySyntaxError", update(emptySK, "SET", nil, nil)},

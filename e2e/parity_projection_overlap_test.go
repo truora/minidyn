@@ -382,10 +382,10 @@ func TestE2E_UpdateTargetConflictTransactOrder(t *testing.T) {
 				suffix = "UnusedName"
 			}
 
-			// Local reports the overlap of a transaction's Update before its table and its key, minidyn
-			// after them (#444). UpdateItem matches.
+			// Local reports the overlap of a transaction's Update before its table and its key, as
+			// UpdateItem does, and so does minidyn (#444, #243).
 			t.Run("Transact"+tg.name+suffix, func(t *testing.T) {
-				RunE2EKnown(t, "#444", voRun(func(ctx context.Context, c *dynamodb.Client) string {
+				RunE2E(t, voRun(func(ctx context.Context, c *dynamodb.Client) string {
 					u := update(tg.table, tg.key)
 					if !withName {
 						u.Update.ExpressionAttributeNames = nil

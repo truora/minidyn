@@ -500,15 +500,21 @@ func mapDynamoToTypesExpectedAttributeValueMap(input map[string]dynamodbtypes.Ex
 }
 
 // mapDynamoToTypesUpdateItemInput maps an UpdateItem. A legacy request (AttributeUpdates) has no
-// UpdateExpression: it is rejected before the expression is read (#156).
+// UpdateExpression: it is rejected before the expression is read (#156). A values map sent as {}
+// stays an empty map, which core tells from none (#336, #243).
 func mapDynamoToTypesUpdateItemInput(input *dynamodb.UpdateItemInput) *types.UpdateItemInput {
+	values := mapDynamoToTypesMapItem(input.ExpressionAttributeValues)
+	if values == nil && input.ExpressionAttributeValues != nil {
+		values = map[string]*types.Item{}
+	}
+
 	return &types.UpdateItemInput{
 		Legacy:                              updateItemLegacy(input),
 		ConditionExpression:                 input.ConditionExpression,
 		ConditionalOperator:                 toString(string(input.ConditionalOperator)),
 		Expected:                            mapDynamoToTypesExpectedAttributeValueMap(input.Expected),
 		ExpressionAttributeNames:            input.ExpressionAttributeNames,
-		ExpressionAttributeValues:           mapDynamoToTypesMapItem(input.ExpressionAttributeValues),
+		ExpressionAttributeValues:           values,
 		Key:                                 mapDynamoToTypesMapItem(input.Key),
 		ReturnConsumedCapacity:              toString(string(input.ReturnConsumedCapacity)),
 		ReturnItemCollectionMetrics:         toString(string(input.ReturnItemCollectionMetrics)),

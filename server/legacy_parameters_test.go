@@ -301,7 +301,9 @@ func TestServerLegacyParametersComeBeforeThePlaceholders(t *testing.T) {
 		{"UpdateBadNameKeyMissingTable", updates("missing", func(in *dynamodb.UpdateItemInput) { in.ExpressionAttributeNames = badKey }), "ResourceNotFoundException"},
 		{"UpdateBadRVOCCFMissingTable", updates("missing", func(in *dynamodb.UpdateItemInput) { in.ReturnValuesOnConditionCheckFailure = "FOO" }), "ResourceNotFoundException"},
 		{"UpdateBadReturnValuesMissingTable", updates("missing", func(in *dynamodb.UpdateItemInput) { in.ReturnValues = "FOO" }), "ResourceNotFoundException"},
-		{"UpdateUnusedName", updates("orders", func(in *dynamodb.UpdateItemInput) { in.ExpressionAttributeNames = unused }), legacyMessage + "AttributeUpdates"},
+		// Local reports names sent with no expression ahead of the legacy parameter, which it accepts
+		// when no expression is next to it (#243).
+		{"UpdateUnusedName", updates("orders", func(in *dynamodb.UpdateItemInput) { in.ExpressionAttributeNames = unused }), "ExpressionAttributeNames can only be specified when using expressions"},
 		{"DeleteUndeclaredName", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ConditionExpression = undeclared }), legacyMessage + "Expected"},
 		{"DeleteUnusedName", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = unused }), legacyMessage + "Expected"},
 		{"DeleteBadNameKey", deletes("orders", func(in *dynamodb.DeleteItemInput) { in.ExpressionAttributeNames = badKey }), legacyMessage + "Expected"},

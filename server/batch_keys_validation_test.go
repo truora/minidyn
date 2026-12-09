@@ -202,9 +202,9 @@ func TestServerBatchGetItemRejectsDuplicateKeys(t *testing.T) {
 	})
 }
 
-// BatchGetItem runs its checks in the order BatchWriteItem does (D13): ReturnConsumedCapacity,
-// then the emulated failure, then the keys. The 100 key limit goes with the duplicate check, as
-// Local reports a duplicate ahead of the limit.
+// BatchGetItem runs its checks in the order BatchWriteItem does (D13): the emulated failure, then
+// the keys, and an invalid ReturnConsumedCapacity after them, which Local never checks (#243). The 100 key limit goes
+// with the duplicate check, as Local reports a duplicate ahead of the limit.
 func TestServerBatchGetItemChecksInTheOrderOfBatchWriteItem(t *testing.T) {
 	ctx := context.Background()
 	errEmulated := errors.New("emulated")
@@ -218,13 +218,27 @@ func TestServerBatchGetItemChecksInTheOrderOfBatchWriteItem(t *testing.T) {
 		require.ErrorIs(t, err, errEmulated)
 	})
 
-	t.Run("an invalid ReturnConsumedCapacity comes before a duplicate and an emulated failure", func(t *testing.T) {
+	t.Run("an emulated failure and a duplicate come before an invalid ReturnConsumedCapacity", func(t *testing.T) {
 		client := newServerWithPokemonTable(t)
 		client.setFailureCondition(errEmulated)
 
 		_, err := client.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: dup, ReturnConsumedCapacity: "FOO"})
+		require.ErrorIs(t, err, errEmulated)
+
+		client = newServerWithPokemonTable(t)
+
+		_, err = client.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: dup, ReturnConsumedCapacity: "FOO"})
+		require.ErrorContains(t, err, batchDuplicateKeys)
+	})
+
+	t.Run("an invalid ReturnConsumedCapacity is reported once the keys were read", func(t *testing.T) {
+		client := newServerWithPokemonTable(t)
+
+		_, err := client.BatchGetItem(ctx, &BatchGetItemInput{
+			RequestItems:           map[string]KeysAndAttributes{"pokemons": {Keys: []map[string]*AttributeValue{idKey("1")}}},
+			ReturnConsumedCapacity: "FOO",
+		})
 		require.ErrorContains(t, err, "returnConsumedCapacity")
-		require.NotErrorIs(t, err, errEmulated)
 	})
 
 	t.Run("a duplicate follows both", func(t *testing.T) {

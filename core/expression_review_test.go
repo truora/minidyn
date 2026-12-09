@@ -88,8 +88,9 @@ func TestValidateWriteValues_blankExpressionIsChecked(t *testing.T) {
 	// With a bad entry of the names, it is the names that come first, so they were looked at.
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: blank, Names: map[string]string{"#n": ""}}}), "Empty attribute name for key #n")
 
+	// a blank expression passes its size and has a syntax error, reported in the item's turn (#444)
 	small := []interpreter.LabeledExpression{{Label: "ConditionExpression", Expression: " "}}
-	require.NoError(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: small}}))
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: small}}), "Invalid ConditionExpression: Syntax error")
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Sized: small, Expression: map[string]*types.Item{"": {S: new("x")}}}}), emptyKey)
 }
 

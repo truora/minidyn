@@ -143,7 +143,7 @@ func TestServerDeleteItemConditionMatchingOtherItemFails(t *testing.T) {
 }
 
 // UpdateItem reports the table, then ReturnValues, then the problems of its expressions, and the
-// mode last, as DynamoDB Local does (#243): a missing table and an undeclared expression name
+// mode, which Local never checks, only when nothing else fails (#243): a missing table and an undeclared expression name
 // come before an invalid ReturnValuesOnConditionCheckFailure.
 func TestServerUpdateItemReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) {
 	ctx := context.Background()

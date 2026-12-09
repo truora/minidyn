@@ -15,10 +15,6 @@ import (
 // values, ReturnValuesOnConditionCheckFailure, ReturnValues, ReturnConsumedCapacity, the bad
 // placeholder keys) is checked where DynamoDB checks it, one request with two problems at a
 // time. Every case sends two problems and asserts the one DynamoDB Local reports first.
-//
-// PutItem, DeleteItem, GetItem and UpdateItem answer in Local's order. The cases that still differ
-// (the transaction items, and ReturnConsumedCapacity, which Local checks last on every operation)
-// are in validationOrderCoreKnown and run as known issues.
 func TestE2E_ValidationOrderCore(t *testing.T) { //nolint:gocognit // one table of independent parity cases
 	tbl := aws.String(emptyKeyTable)
 	missing := aws.String("no-such-table")
@@ -315,31 +311,6 @@ func TestE2E_ValidationOrderCore(t *testing.T) { //nolint:gocognit // one table 
 	}
 
 	for _, tt := range tests {
-		issue := ""
-		if _, ok := validationOrderCoreKnown[tt.name]; ok {
-			issue = "#243"
-		}
-
-		t.Run(tt.name, func(t *testing.T) { RunE2EKnown(t, issue, voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
 	}
-}
-
-// validationOrderCoreKnown are the cases above where minidyn still answers in another order than
-// DynamoDB Local (#243): ReturnConsumedCapacity is checked ahead of everything, and a
-// TransactWriteItems with an empty item reports the shape first. Each moves out of this set when
-// the check moves into core.
-var validationOrderCoreKnown = map[string]struct{}{
-	// ReturnConsumedCapacity, the last check of every operation
-	"PutBadCapacityMissingTable": {}, "UpdateBadCapacityMissingTable": {}, "DeleteBadCapacityMissingTable": {},
-	"GetBadCapacityMissingTable": {}, "QueryBadCapacityMissingTable": {}, "ScanBadCapacityMissingTable": {},
-	"BatchGetBadCapacityMissingTable": {}, "TransactGetBadCapacityMissingTable": {}, "PutBadCapacityMissingKey": {},
-	"UpdateBadCapacityMissingKey": {}, "DeleteBadCapacityMissingKey": {}, "GetBadCapacityMissingKey": {},
-	"PutBadCapacityUnusedValue": {}, "UpdateBadCapacityUnusedValue": {}, "DeleteBadCapacityUnusedValue": {},
-	"GetBadCapacityUnusedName": {}, "QueryBadCapacityUnusedValue": {}, "PutBadCapacityRVOCCF": {},
-	"UpdateBadCapacityRVOCCF": {}, "DeleteBadCapacityRVOCCF": {}, "PutBadCapacityBadReturnValues": {},
-	"UpdateBadCapacityBadReturnValues": {}, "DeleteBadCapacityBadReturnValues": {}, "PutBadCapacitySyntaxError": {},
-	"UpdateBadCapacitySyntaxError": {}, "DeleteBadCapacitySyntaxError": {}, "GetBadCapacitySyntaxError": {},
-	"PutBadCapacityUndefinedValue": {}, "UpdateBadCapacityUndefinedValue": {},
-	// a TransactWriteItems with an unused name and an empty item
-	"TransactWriteUnusedNameEmptyItem": {},
 }

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"strings"
+
 	"github.com/truora/minidyn/types"
 )
 
@@ -38,6 +40,61 @@ func ValidateLegacyParameters(legacy types.LegacyParameters) error {
 	}
 
 	return nil
+}
+
+// validateUpdateLegacyParameters is ValidateLegacyParameters for an UpdateItem, which DynamoDB Local
+// answers in two ways (#243). A legacy parameter next to an expression (a non-empty UpdateExpression
+// or ConditionExpression: one sent as "" is read at its syntax step) is Local's own error, "Can not
+// use both expression and non-expression parameters in the same request", which lists the legacy
+// parameters and the expressions present, the legacy ones by name order. Local accepts one with no
+// expression, so minidyn's rejection of it (ValidateLegacyParameters) stands, and it stays behind
+// the names and values sent with no expression to use them, which Local reports for such a request.
+// An expression sent as "" is no expression for the mixed-parameter error: with a legacy parameter
+// and nothing else, Local reports that expression's error ("The expression can not be empty"), so
+// the legacy parameter is left alone then (updateSentEmpty is true when the UpdateExpression was
+// sent as ""). With a non-empty expression beside it, the mixed-parameter error lists only the
+// non-empty ones: an UpdateExpression "" next to a ConditionExpression is still the mixed error,
+// with {ConditionExpression} (probed, TestE2E_UpdateLegacyParameterWithEmptyExpression).
+func validateUpdateLegacyParameters(legacy types.LegacyParameters, update string, updateSentEmpty bool, condition *string) error {
+	if !legacy.AttributeUpdates && !legacy.ConditionalOperator && !legacy.Expected {
+		return ValidateLegacyParameters(legacy)
+	}
+
+	var expressions []string
+
+	if update != "" {
+		expressions = append(expressions, "UpdateExpression")
+	}
+
+	if derefString(condition) != "" {
+		expressions = append(expressions, "ConditionExpression")
+	}
+
+	if len(expressions) == 0 {
+		if updateSentEmpty || (condition != nil && *condition == "") {
+			return nil
+		}
+
+		return ValidateLegacyParameters(legacy)
+	}
+
+	var present []string
+
+	if legacy.AttributeUpdates {
+		present = append(present, "AttributeUpdates")
+	}
+
+	if legacy.ConditionalOperator {
+		present = append(present, "ConditionalOperator")
+	}
+
+	if legacy.Expected {
+		present = append(present, "Expected")
+	}
+
+	return validationError("Can not use both expression and non-expression parameters in the same request: "+
+		"Non-expression parameters: {"+strings.Join(present, ", ")+"} Expression parameters: {"+strings.Join(expressions, ", ")+"}",
+		"unsupported", "minidyn does not support the legacy parameters")
 }
 
 func legacyParameterError(parameter, replacement string) error {

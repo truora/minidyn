@@ -158,6 +158,39 @@ func TestPlaceholderKeyProblem(t *testing.T) {
 	}
 }
 
+// The syntax of a placeholder key: its prefix, then one or more ASCII letters, digits or
+// underscores, and nothing else.
+func TestPlaceholderKeySyntax(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		isName bool
+		key    string
+		ok     bool
+	}{
+		{true, "#", false},
+		{false, ":", false},
+		{true, "#a", true},
+		{false, ":_1", true},
+		{true, "#a-b", false},
+		{true, "#é", false},
+		{false, ":a b", false},
+		{true, ":a", false},
+		{false, "#a", false},
+		{true, "a", false},
+		{true, "#a\n", false},
+		{true, "#Az09_", true},
+	}
+
+	for _, tt := range tests {
+		got := PlaceholderKeyProblem(tt.isName, tt.key) == ""
+		require.Equal(t, tt.ok, got, tt.key)
+	}
+
+	require.Equal(t, `Syntax error; key: "#é"`, PlaceholderKeyProblem(true, "#é"))
+	require.NotEmpty(t, PlaceholderKeyProblem(true, ""))
+}
+
 // The detail of a bad placeholder key says what its text does not: the key when it is empty, the
 // size and the limit when it is too long, nothing for a syntax error, whose text quotes the key.
 func TestPlaceholderKeyDetail(t *testing.T) {

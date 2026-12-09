@@ -487,10 +487,9 @@ func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opt
 
 // putItemLocked is PutItem for callers that hold fd.mu.
 func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: core reports it right before the write (#243).
+	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
 		return nil, ferr
@@ -541,10 +540,9 @@ func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInpu
 
 // deleteItemLocked is DeleteItem for callers that hold fd.mu.
 func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: core reports it right before the write (#243).
+	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
 		return nil, ferr
@@ -597,10 +595,9 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: core reports it right before the write (#243).
+	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
 		return nil, ferr
@@ -610,13 +607,8 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 		return nil, err
 	}
 
-	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.UpdateExpression, input.ConditionExpression); err != nil {
-		return nil, err
-	}
-
 	// DynamoDB looks the table up before the rest of the request, which Table.Update checks in
-	// its order (#243). The maps sent as {} are checked above, ahead of the table, which Local
-	// does not do (a known case of #243).
+	// its order (#243).
 	table, err := fd.getTable(aws.ToString(input.TableName))
 	if err != nil {
 		return nil, mapKnownError(err)
@@ -681,10 +673,10 @@ func (fd *Client) getItemLocked(ctx context.Context, input *dynamodb.GetItemInpu
 // getItemStoredLocked is getItemLocked that also returns the item a read is billed by: the stored
 // item, whatever the projection, or the key when nothing is stored.
 func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, map[string]*mtypes.Item, error) {
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: after the read answered
+	// (#243).
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, nil, mapKnownError(modeErr)
-	}
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
 		return nil, nil, ferr
@@ -721,6 +713,10 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 		return nil, nil, mapKnownError(err)
 	}
 
+	if modeErr != nil {
+		return nil, nil, mapKnownError(modeErr)
+	}
+
 	item := mapTypesToDynamoMapItem(read.Projected)
 
 	output := &dynamodb.GetItemOutput{
@@ -750,10 +746,10 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: after the search
+	// answered (#243).
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), aws.ToString(input.IndexName)); ferr != nil {
 		return nil, ferr
@@ -792,6 +788,10 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 		return nil, mapKnownError(err)
 	}
 
+	if modeErr != nil {
+		return nil, mapKnownError(modeErr)
+	}
+
 	// ScannedCount is never smaller than Count, so checking it covers both conversions.
 	count := len(res.Items)
 	if res.ScannedCount > math.MaxInt32 {
@@ -826,10 +826,10 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: after the search
+	// answered (#243).
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
 
 	if ferr := fd.failureErrFor(aws.ToString(input.TableName), aws.ToString(input.IndexName)); ferr != nil {
 		return nil, ferr
@@ -881,6 +881,10 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 	})
 	if err != nil {
 		return nil, mapKnownError(err)
+	}
+
+	if modeErr != nil {
+		return nil, mapKnownError(modeErr)
 	}
 
 	// ScannedCount is never smaller than Count, so checking it covers both conversions.
@@ -1096,10 +1100,10 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 		}
 	}
 
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: after every table was
+	// read (#243).
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
 
 	emulation := fd.batchEmulationLocked(names...)
 	if emulation.failErr != nil {
@@ -1136,6 +1140,10 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 		if len(unprocessedKeys) > 0 {
 			unprocessed[tableName] = withUnprocessedKeys(unprocessed, tableName, reqs, unprocessedKeys)
 		}
+	}
+
+	if modeErr != nil {
+		return nil, mapKnownError(modeErr)
 	}
 
 	return &dynamodb.BatchGetItemOutput{
@@ -1444,12 +1452,20 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 
-	// The order is the batches' (D13): the item count, the ClientRequestToken length
-	// (#319), ReturnConsumedCapacity, the emulated failure, then each item. The first pass checks the
-	// numbers and that the item sets exactly one operation together, in request order, as DynamoDB
-	// Local does (#291), and it comes before the ClientRequestToken lookup (#345). A
-	// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is an item-level check, as in
-	// the single-item operations.
+	// The order (D13, #243):
+	//  1. the item count and the ClientRequestToken length (#319);
+	//  2. ReturnConsumedCapacity (#448) and the emulated failure;
+	//  3. the walk of the items in request order (core.ValidateWriteValues, #291): for each item its
+	//     operation count, empty maps, placeholder keys, numbers and values, then its own expressions
+	//     (syntax, static checks, undefined placeholders, update targets that overlap or conflict),
+	//     then the names and values it does not use;
+	//  4. the ClientRequestToken lookup, which an error of the walk's numbers or operation count
+	//     precedes but one of an item's expressions or unused names follows (#345);
+	//  5. ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE, per item
+	//     (validateTransactReturnValuesOnConditionCheckFailure): an intentional divergence from
+	//     Local, which does not check the value in a transaction (see e2e/README.md, "Intentional
+	//     divergences", TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue);
+	//  6. the tables, the keys of each item, then the writes and conditions (core.ApplyTransactWrite).
 	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -1469,13 +1485,20 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 
 	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
 	// item by item, before the ClientRequestToken is looked up and before any other problem (#345).
-	if err := core.ValidateWriteValues(transactWriteValues(input.TransactItems)); err != nil {
-		return nil, mapKnownError(err)
+	// The names or values an item does not use are in that walk too, in the item's turn, but they
+	// are reported after the token lookup (core.IsInItemTurn, #243).
+	valuesErr := core.ValidateWriteValues(fd.transactWriteValues(input.TransactItems))
+	if valuesErr != nil && !core.IsInItemTurn(valuesErr) {
+		return nil, mapKnownError(valuesErr)
 	}
 
 	fingerprint, replay, tokenErr := fd.checkClientRequestToken(written, input, mode)
 	if tokenErr != nil || replay != nil {
 		return replay, tokenErr
+	}
+
+	if valuesErr != nil {
+		return nil, mapKnownError(valuesErr)
 	}
 
 	if err := validateTransactReturnValuesOnConditionCheckFailure(input.TransactItems); err != nil {
@@ -1699,7 +1722,7 @@ func checkTransactGetExpressions(get *types.Get) (*core.CheckedProjection, error
 	projection := aws.ToString(get.ProjectionExpression)
 	empty := mtypes.EmptyOf(get.ProjectionExpression, mtypes.ProjectionExpr)
 
-	if err := validateExpressionKeys(empty, get.ExpressionAttributeNames, nil, projection); err != nil {
+	if err := validateExpressionKeys(empty, get.ExpressionAttributeNames, projection); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -1790,10 +1813,10 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 		return nil, entryErr
 	}
 
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else in the request fails: after every item was
+	// read (#243).
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
 
 	if emulation := fd.batchEmulationLocked(transactGetTableNames(input)...); emulation.failErr != nil {
 		return nil, emulation.failErr
@@ -1828,6 +1851,10 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 		if mode != capacity.ModeNone {
 			unitsByTable[aws.ToString(get.TableName)] += capacity.TransactReadUnits(capacity.Size(stored))
 		}
+	}
+
+	if modeErr != nil {
+		return nil, mapKnownError(modeErr)
 	}
 
 	return &dynamodb.TransactGetItemsOutput{
@@ -1877,11 +1904,8 @@ func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
 }
 
 func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool, error) {
-	if vErr := validateExpressionAttributes(mtypes.EmptyOf(put.ConditionExpression, mtypes.ConditionExpr),
-		put.ExpressionAttributeNames, put.ExpressionAttributeValues, aws.ToString(put.ConditionExpression)); vErr != nil {
-		return core.CancellationReason{}, false, vErr
-	}
-
+	// The keys of the names and values were checked in the item's turn of the walk
+	// (core.ValidateWriteValues), so they are not checked again here.
 	table, tErr := fd.getTable(aws.ToString(put.TableName))
 	if tErr != nil {
 		return core.CancellationReason{}, false, mapKnownError(tErr)
@@ -1895,12 +1919,6 @@ func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool,
 }
 
 func (fd *Client) runTransactUpdate(update *types.Update) (core.CancellationReason, bool, error) {
-	empty := core.EmptyWriteExpressions(update.UpdateExpression, update.ConditionExpression)
-
-	if vErr := validateExpressionAttributes(empty, update.ExpressionAttributeNames, update.ExpressionAttributeValues, aws.ToString(update.UpdateExpression), aws.ToString(update.ConditionExpression)); vErr != nil {
-		return core.CancellationReason{}, false, vErr
-	}
-
 	table, tErr := fd.getTable(aws.ToString(update.TableName))
 	if tErr != nil {
 		return core.CancellationReason{}, false, mapKnownError(tErr)
@@ -1924,8 +1942,10 @@ func mapValuesKeepEmpty(m map[string]types.AttributeValue) map[string]*mtypes.It
 	return mapDynamoToTypesMapItem(m)
 }
 
-// transactWriteValues lists the attribute values of every operation of a transaction, in order.
-func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
+// transactWriteValues lists the attribute values of every operation of a transaction, in order. Each
+// item's expressions are labeled with what the table it names registered in the native interpreter,
+// so the walk of core.ValidateWriteValues does not read a native text as DynamoDB syntax.
+func (fd *Client) transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 	ops := make([]core.WriteValues, 0, len(items))
 
 	for _, item := range items {
@@ -1942,19 +1962,19 @@ func transactWriteValues(items []types.TransactWriteItem) []core.WriteValues {
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.Put.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Put.Item)
-			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Put.ConditionExpression)
+			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.Put.TableName))], nil, item.Put.ConditionExpression)
 			op.Put = true
 		case item.Update != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
-			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressions(item.Update.UpdateExpression, item.Update.ConditionExpression)
+			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.Update.TableName))], item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
 			op.Update, op.UpdateExpression = true, aws.ToString(item.Update.UpdateExpression)
 		case item.Delete != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
-			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.Delete.ConditionExpression)
+			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.Delete.TableName))], nil, item.Delete.ConditionExpression)
 		case item.ConditionCheck != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.ConditionCheck.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.ConditionCheck.Key)
-			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressions(nil, item.ConditionCheck.ConditionExpression)
+			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.ConditionCheck.TableName))], nil, item.ConditionCheck.ConditionExpression)
 		}
 
 		ops = append(ops, op)
@@ -2007,11 +2027,6 @@ func validateTransactReturnValuesOnConditionCheckFailure(items []types.TransactW
 }
 
 func (fd *Client) runTransactDelete(del *types.Delete) (core.CancellationReason, bool, error) {
-	if vErr := validateExpressionAttributes(mtypes.EmptyOf(del.ConditionExpression, mtypes.ConditionExpr),
-		del.ExpressionAttributeNames, del.ExpressionAttributeValues, aws.ToString(del.ConditionExpression)); vErr != nil {
-		return core.CancellationReason{}, false, vErr
-	}
-
 	table, tErr := fd.getTable(aws.ToString(del.TableName))
 	if tErr != nil {
 		return core.CancellationReason{}, false, mapKnownError(tErr)
@@ -2025,11 +2040,6 @@ func (fd *Client) runTransactDelete(del *types.Delete) (core.CancellationReason,
 }
 
 func (fd *Client) runTransactConditionCheck(check *types.ConditionCheck) (core.CancellationReason, bool, error) {
-	if vErr := validateExpressionAttributes(mtypes.EmptyOf(check.ConditionExpression, mtypes.ConditionExpr),
-		check.ExpressionAttributeNames, check.ExpressionAttributeValues, aws.ToString(check.ConditionExpression)); vErr != nil {
-		return core.CancellationReason{}, false, vErr
-	}
-
 	table, tErr := fd.getTable(aws.ToString(check.TableName))
 	if tErr != nil {
 		return core.CancellationReason{}, false, mapKnownError(tErr)
@@ -2296,33 +2306,16 @@ func validateEmptyMaps(names map[string]string, values map[string]types.Attribut
 	return mapKnownError(core.ValidateEmptyAttributeMaps(core.EmptyMap(names), core.EmptyMap(values), core.AnySent(exprs...)))
 }
 
-// validateExpressionKeys is core.ValidateExpressionKeys with the keys of the values of a request
-// (see there for the order, TransactGetItems). empty is the expressions the request
-// sent as "".
-func validateExpressionKeys(empty mtypes.ExpressionSet, exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
-	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, getKeysFromExpressionValues(exprValues), genericExpressions...))
-}
-
-// validateExpressionAttributes is core.ValidateExpressionAttributes: the pre-checks of the names
-// and values of a request live once in the core (D2, D10).
-func validateExpressionAttributes(empty mtypes.ExpressionSet, exprNames map[string]string, exprValues map[string]types.AttributeValue, genericExpressions ...string) error {
-	return mapKnownError(core.ValidateExpressionAttributes(empty, exprNames, getKeysFromExpressionValues(exprValues), genericExpressions...))
+// validateExpressionKeys is core.ValidateExpressionKeys for the ProjectionExpression of a
+// TransactGetItems item (see there for the order). empty is the expressions the request sent as "".
+func validateExpressionKeys(empty mtypes.ExpressionSet, exprNames map[string]string, projection string) error {
+	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, nil, projection))
 }
 
 // validateProjectionAttributes is core.ValidateProjectionAttributes: a ProjectionExpression has no
 // operators to count.
 func validateProjectionAttributes(empty mtypes.ExpressionSet, exprNames map[string]string, projection string) error {
 	return mapKnownError(core.ValidateProjectionAttributes(empty, exprNames, projection))
-}
-
-func getKeysFromExpressionValues(m map[string]types.AttributeValue) []string {
-	keys := make([]string, 0, len(m))
-
-	for k := range m {
-		keys = append(keys, k)
-	}
-
-	return keys
 }
 
 // orEmpty returns the empty input for a nil one, as every operation of the SDK

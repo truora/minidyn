@@ -8,6 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/core"
 )
 
 const undefinedValuePrefix = "api error ValidationException: Invalid "
@@ -71,8 +72,7 @@ func TestUndefinedExpressionAttributeValues(t *testing.T) {
 
 func TestValidateExpressionAttributesSkipsUnusedWhenUndefined(t *testing.T) {
 	c := require.New(t)
-	values := map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberS{Value: "x"}}
 
-	c.NoError(validateExpressionAttributes(0, nil, values, "b = :nope"))
-	c.Error(validateExpressionAttributes(0, nil, values, "a = b"))
+	c.NoError(core.ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "#nope"))
+	c.Error(core.ValidateProjectionAttributes(0, map[string]string{"#a": "a"}, "b"))
 }

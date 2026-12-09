@@ -11,16 +11,10 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-// A request with no names, values or expression costs nothing.
-func TestValidateExpressionAttributesAllocationFree(t *testing.T) {
+// A request with no names or projection costs nothing, and neither does one whose names are all used.
+func TestValidateProjectionAttributesAllocationFree(t *testing.T) {
 	allocs := testing.AllocsPerRun(100, func() {
-		_ = ValidateExpressionAttributes(0, nil, nil, "")
-	})
-	require.Zero(t, allocs)
-
-	// Several empty expressions are no expression: nothing is joined for them either.
-	allocs = testing.AllocsPerRun(100, func() {
-		_ = ValidateExpressionAttributes(0, nil, nil, "", "")
+		_ = ValidateProjectionAttributes(0, nil, "")
 	})
 	require.Zero(t, allocs)
 }

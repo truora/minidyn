@@ -290,7 +290,7 @@ func (t *Table) validateQueryRequest(input *QueryInput) error {
 		return nil
 	}
 
-	if shapeErr := validateKeyConditionShape(*input); shapeErr != nil {
+	if shapeErr := t.validateKeyConditionShape(*input); shapeErr != nil {
 		return shapeErr
 	}
 

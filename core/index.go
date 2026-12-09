@@ -13,19 +13,16 @@ import (
 )
 
 const (
-	msgInvalidGSIName    = "Invalid global secondary index name"
-	msgNotAGlobalIndex   = "Cannot delete an index that is not a GlobalSecondaryIndex"
-	msgInvalidIndexName  = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
-	msgNoProjection      = "Indexes must have a projection specified"
-	msgNoKeySchema       = "No defined key schema.  A key schema containing at least a hash key must be defined for all tables"
-	msgKeySchemaTooBig   = "Key Schema too big.  Key Schema must at most consist of the hash and range key of a table"
-	msgKeyNotHashOrRange = "One or more keys is not specified as being hash or range."
-	msgTwoKeysSameName   = "Two keys can not have the same name"
-	msgNoHashKey         = "No Hash Key specified in schema.  All Dynamo DB tables must have exactly one hash key"
-	msgTooManyHashKeys   = "Too many hash keys specified.  All Dynamo DB tables must have exactly one hash key"
-	// msgMultiAttributeKey is minidyn's own text: DynamoDB Local takes up to four attributes in
-	// each part of a global index key, and minidyn does not support that yet (#239).
-	msgMultiAttributeKey    = "Multi-attribute global secondary index keys are not supported yet (#239)"
+	msgInvalidGSIName       = "Invalid global secondary index name"
+	msgNotAGlobalIndex      = "Cannot delete an index that is not a GlobalSecondaryIndex"
+	msgInvalidIndexName     = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
+	msgNoProjection         = "Indexes must have a projection specified"
+	msgNoKeySchema          = "No defined key schema.  A key schema containing at least a hash key must be defined for all tables"
+	msgKeySchemaTooBig      = "Key Schema too big.  Key Schema must at most consist of the hash and range key of a table"
+	msgKeyNotHashOrRange    = "One or more keys is not specified as being hash or range."
+	msgTwoKeysSameName      = "Two keys can not have the same name"
+	msgNoHashKey            = "No Hash Key specified in schema.  All Dynamo DB tables must have exactly one hash key"
+	msgTooManyHashKeys      = "Too many hash keys specified.  All Dynamo DB tables must have exactly one hash key"
 	msgKeyOrder             = "Invalid key order. Hash Key must be specified first in key schema, Range Key must be specifed second"
 	msgNoAttributeSchema    = "No Attribute Schema Defined"
 	msgDuplicateGSI         = "Two global secondary indices have the same name"
@@ -268,17 +265,6 @@ func withReason(detail []string, count int, what string, limit int) []string {
 	reason := strconv.Itoa(count) + " " + what + ", at most " + strconv.Itoa(limit)
 
 	return append(slices.Clone(detail), "reason", reason)
-}
-
-// rejectMultiAttribute rejects a global index key with several attributes in a part, which DynamoDB
-// Local takes (up to four of each) and minidyn can't key an index by yet (#239). It is minidyn's
-// own error, read after everything Local rejects, so that no key is silently cut to one attribute.
-func rejectMultiAttribute(ks keySchema, indexName string) error {
-	if ks.isMultiAttribute() {
-		return validationError(msgMultiAttributeKey, "index", indexName)
-	}
-
-	return nil
 }
 
 type indexType string

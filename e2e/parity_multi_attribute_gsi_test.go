@@ -17,10 +17,9 @@ import (
 // have several attributes in a part of their key (#239): a partition key of up to 4 attributes
 // and a sort key of up to 4, 8 elements in all, the HASH elements first.
 //
-// A global index that DynamoDB Local accepts carries knownIssue "#239" until minidyn can key an
-// index by several attributes: it rejects them for now, so that no key is silently reduced. The
-// requests Local rejects are compared in full, in pairs where two problems share a request, so
-// the order of the checks is pinned too.
+// The requests Local rejects are compared in full, in pairs where two problems share a request,
+// so the order of the checks is pinned too. The Query, paging, Scan and write cases of an index
+// with several attributes follow the creation cases.
 
 // maKS builds a key schema from "attr:H" and "attr:R" elements, separated by spaces.
 func maKS(elements string) []dynamodbtypes.KeySchemaElement {
@@ -138,28 +137,25 @@ func maCreate(t *testing.T, client *dynamodb.Client, in *dynamodb.CreateTableInp
 
 // A global index of up to 4 + 4 attributes of any scalar types, in the order of the request.
 func TestE2E_MultiAttributeGSI_CreateTableAccepted(t *testing.T) {
-	// the guard that rejects every case until minidyn keys an index by several attributes
-	const guard = "#239"
-
 	tests := []struct {
-		name       string
-		knownIssue string
-		defs       string
-		keys       string
+		name string
+		defs string
+		keys string
 	}{
-		{"TwoHashTwoRange", guard, "pk a b c:N d:N", "a:H b:H c:R d:R"},
-		{"ThreeHashOnly", guard, "pk a b c", "a:H b:H c:H"},
-		{"OneHashTwoRange", guard, "pk a b c", "a:H b:R c:R"},
-		{"FourHashFourRange", guard, "pk a b c d e f g h", "a:H b:H c:H d:H e:R f:R g:R h:R"},
-		{"OneHashFourRange", guard, "pk a b c d e", "a:H b:R c:R d:R e:R"},
-		{"MixedScalarTypes", guard, "pk a b:N c:B d e:N f:B", "a:H b:H c:H d:R e:R f:R"},
-		{"HashIncludesTableKey", guard, "pk a", "pk:H a:H"},
-		{"OneAttributeEach", "", "pk a b", "a:H b:R"},
+		{"TwoHashTwoRange", "pk a b c:N d:N", "a:H b:H c:R d:R"},
+		{"TwoHashOnly", "pk a b", "a:H b:H"},
+		{"ThreeHashOnly", "pk a b c", "a:H b:H c:H"},
+		{"OneHashTwoRange", "pk a b c", "a:H b:R c:R"},
+		{"FourHashFourRange", "pk a b c d e f g h", "a:H b:H c:H d:H e:R f:R g:R h:R"},
+		{"OneHashFourRange", "pk a b c d e", "a:H b:R c:R d:R e:R"},
+		{"MixedScalarTypes", "pk a b:N c:B d e:N f:B", "a:H b:H c:H d:R e:R f:R"},
+		{"HashIncludesTableKey", "pk a", "pk:H a:H"},
+		{"OneAttributeEach", "pk a b", "a:H b:R"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2EKnown(t, tt.knownIssue, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				return maCreate(t, client, &dynamodb.CreateTableInput{
@@ -272,7 +268,7 @@ func TestE2E_MultiAttributeGSI_CreateTableElementsInOrder(t *testing.T) {
 		})
 	})
 
-	// the first index is the one minidyn can't hold yet, and the second one is the problem
+	// the first index is fine, and the second one is the problem
 	t.Run("SecondIndexRejectedAfterAcceptedFirst", func(t *testing.T) {
 		RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 			t.Helper()
@@ -284,7 +280,7 @@ func TestE2E_MultiAttributeGSI_CreateTableElementsInOrder(t *testing.T) {
 		})
 	})
 
-	// minidyn's own limit is its last check: an unused definition is Local's error
+	// an unused definition is an error even next to a valid multi-attribute key
 	t.Run("UnusedDefinitionBeforeMultiAttributeKey", func(t *testing.T) {
 		RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 			t.Helper()
@@ -332,24 +328,23 @@ func TestE2E_MultiAttributeGSI_TableAndLocalIndexKeys(t *testing.T) {
 // UpdateTable reads the key schema of an index to create as CreateTable does.
 func TestE2E_MultiAttributeGSI_UpdateTable(t *testing.T) {
 	tests := []struct {
-		name       string
-		knownIssue string
-		defs       string
-		keys       string
+		name string
+		defs string
+		keys string
 	}{
-		{"TwoHashTwoRange", "#239", "a b c:N d:N", "a:H b:H c:R d:R"},
-		{"FiveHash", "", "a b c d e", "a:H b:H c:H d:H e:H"},
-		{"FiveRange", "", "a b c d e f", "a:H b:R c:R d:R e:R f:R"},
-		{"NineElements", "", "a b c d e f g h i", "a:H b:H c:H d:H e:R f:R g:R h:R i:R"},
-		{"Duplicate", "", "a b", "a:H a:H b:R"},
-		{"MissingDefinition", "", "a c", "a:H b:H c:R"},
-		{"KeyOrder", "", "a b", "b:R a:H"},
-		{"BoolDefinition", "", "a b:BOOL", "a:H b:H"},
+		{"TwoHashTwoRange", "a b c:N d:N", "a:H b:H c:R d:R"},
+		{"FiveHash", "a b c d e", "a:H b:H c:H d:H e:H"},
+		{"FiveRange", "a b c d e f", "a:H b:R c:R d:R e:R f:R"},
+		{"NineElements", "a b c d e f g h i", "a:H b:H c:H d:H e:R f:R g:R h:R i:R"},
+		{"Duplicate", "a b", "a:H a:H b:R"},
+		{"MissingDefinition", "a c", "a:H b:H c:R"},
+		{"KeyOrder", "a b", "b:R a:H"},
+		{"BoolDefinition", "a b:BOOL", "a:H b:H"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2EKnown(t, tt.knownIssue, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				ctx := context.Background()
@@ -375,6 +370,34 @@ func TestE2E_MultiAttributeGSI_UpdateTable(t *testing.T) {
 			})
 		})
 	}
+
+	t.Run("AlongsideAnExistingIndex", func(t *testing.T) {
+		RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			t.Helper()
+
+			ctx := context.Background()
+
+			_, err := client.CreateTable(ctx, &dynamodb.CreateTableInput{
+				TableName: aws.String(parityPokemonTable), KeySchema: maKS("pk:H"), AttributeDefinitions: maDefs("pk gk"),
+				GlobalSecondaryIndexes: []dynamodbtypes.GlobalSecondaryIndex{maGSI("existing", "gk:H")},
+				BillingMode:            dynamodbtypes.BillingModePayPerRequest,
+			})
+			require.NoError(t, err)
+
+			_, err = client.UpdateTable(ctx, &dynamodb.UpdateTableInput{
+				TableName:                   aws.String(parityPokemonTable),
+				AttributeDefinitions:        maDefs("pk gk q r"),
+				GlobalSecondaryIndexUpdates: []dynamodbtypes.GlobalSecondaryIndexUpdate{defCreateIndex("fresh", maKS("q:H r:H")...)},
+			}, skipClientValidation)
+			if err != nil {
+				return normalizeSDKErrorString(err.Error())
+			}
+
+			parityWaitUntilGSIActive(ctx, t, client, parityPokemonTable, "fresh")
+
+			return maDescribe(ctx, t, client, true)
+		})
+	})
 }
 
 // An attribute definition whose type is not B, N or S is rejected: in its entry for a CreateTable,
@@ -469,8 +492,7 @@ func TestE2E_MultiAttributeGSI_AttributeType(t *testing.T) {
 	})
 }
 
-// minidyn's own limit is the last thing it reports: the capacity of the table, which both engines
-// reject, comes first.
+// The capacity of the table is read before the capacity of an index with a multi-attribute key.
 func TestE2E_MultiAttributeGSI_CapacityBeforeTheLimit(t *testing.T) {
 	t.Run("CreateTableWithNoTableCapacity", func(t *testing.T) {
 		RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {

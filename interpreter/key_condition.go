@@ -8,24 +8,24 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-// KeyConditionHashPlaceholder returns the expression attribute value placeholder (":v") that a
-// key condition compares the partition key hashKey to, as in "pk = :v AND sk > :s". Aliases
+// KeyConditionEquality returns the expression attribute value placeholder (":v") that a key
+// condition compares the key attribute attr to, as in "pk = :v AND sk > :s" for pk. Aliases
 // resolve "#name" references.
 //
 // It reports ok only when the equality is required for the whole condition (it is the
-// condition, or a top-level AND operand), so callers may restrict a search to that partition.
-// Any other shape, including invalid conditions, returns ok=false: callers then evaluate the
-// condition on every item and report errors as before.
-func KeyConditionHashPlaceholder(expr string, aliases map[string]string, hashKey string) (string, bool) {
+// condition, or a top-level AND operand), so callers may restrict a search to the keys that
+// start with the value. Any other shape, including invalid conditions, returns ok=false:
+// callers then evaluate the condition on every item and report errors as before.
+func KeyConditionEquality(expr string, aliases map[string]string, attr string) (string, bool) {
 	parsed := parseCondition(expr)
 	if len(parsed.errs) != 0 || parsed.conditional == nil || parsed.conditional.Expression == nil {
 		return "", false
 	}
 
-	return hashEquality(parsed.conditional.Expression, aliases, hashKey)
+	return keyEquality(parsed.conditional.Expression, aliases, attr)
 }
 
-func hashEquality(e language.Expression, aliases map[string]string, hashKey string) (string, bool) {
+func keyEquality(e language.Expression, aliases map[string]string, attr string) (string, bool) {
 	infix, ok := e.(*language.InfixExpression)
 	if !ok {
 		return "", false
@@ -33,17 +33,17 @@ func hashEquality(e language.Expression, aliases map[string]string, hashKey stri
 
 	switch strings.ToUpper(infix.Operator) {
 	case "AND":
-		if v, ok := hashEquality(infix.Left, aliases, hashKey); ok {
+		if v, ok := keyEquality(infix.Left, aliases, attr); ok {
 			return v, true
 		}
 
-		return hashEquality(infix.Right, aliases, hashKey)
+		return keyEquality(infix.Right, aliases, attr)
 	case "=":
-		if attributeName(infix.Left, aliases) == hashKey {
+		if attributeName(infix.Left, aliases) == attr {
 			return placeholder(infix.Right)
 		}
 
-		if attributeName(infix.Right, aliases) == hashKey {
+		if attributeName(infix.Right, aliases) == attr {
 			return placeholder(infix.Left)
 		}
 	}
@@ -99,31 +99,52 @@ type keyCondition struct {
 }
 
 // ValidateKeyCondition checks a Query key condition against the key schema of the table or
-// index being queried: exactly one equality condition on hashKey, plus optionally one
-// condition (=, <, <=, >, >=, BETWEEN, begins_with) on rangeKey ("" for none). Aliases
-// resolve "#name" references. The first violation is returned as a *KeyConditionError;
-// syntax errors return nil, as evaluating the condition reports them.
-func ValidateKeyCondition(expr string, aliases map[string]string, hashKey, rangeKey string) error {
-	conds, err := validateKeyConditionShape(expr, aliases)
+// index being queried, whose partition key attributes are hash and sort key attributes rng, in
+// schema order. A schema with one of each, or one attribute, wants an equality condition on the
+// hash attribute, plus optionally one condition (=, <, <=, >, >=, BETWEEN, begins_with) on the
+// range attribute. A global index with several attributes in a part wants an equality on every
+// hash attribute and, on the range attributes, equalities on a leading run of them and one
+// condition of any of those kinds on the next. Aliases resolve "#name" references. The first
+// violation is returned as a *KeyConditionError; syntax errors return nil, as evaluating the
+// condition reports them.
+func ValidateKeyCondition(expr string, aliases map[string]string, hash, rng []string) error {
+	conds, err := validateKeyConditionShape(expr, aliases, hash, rng)
 	if err != nil || conds == nil {
 		return err
 	}
 
-	return checkKeySchema(conds, hashKey, rangeKey)
+	if isMultiAttribute(hash, rng) {
+		return checkMultiAttributeKeySchema(conds, hash, rng)
+	}
+
+	return checkKeySchema(conds, firstOrEmpty(hash), firstOrEmpty(rng))
 }
 
 // ValidateKeyConditionShape checks what ValidateKeyCondition does of a key condition without
-// the key schema: its operators, operands and the conditions per attribute. DynamoDB reports
-// these before ConsistentRead on a global index, and the key schema after it (#316).
-func ValidateKeyConditionShape(expr string, aliases map[string]string) error {
-	_, err := validateKeyConditionShape(expr, aliases)
+// the key schema: its operators, operands and the conditions per attribute (the schema only
+// says how many conditions are too many). DynamoDB reports these before ConsistentRead on a
+// global index, and the key schema after it (#316).
+func ValidateKeyConditionShape(expr string, aliases map[string]string, hash, rng []string) error {
+	_, err := validateKeyConditionShape(expr, aliases, hash, rng)
 
 	return err
 }
 
+// isMultiAttribute reports whether a part of the key has more than one attribute: DynamoDB words
+// the errors of such a schema differently.
+func isMultiAttribute(hash, rng []string) bool { return len(hash) > 1 || len(rng) > 1 }
+
+func firstOrEmpty(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+
+	return names[0]
+}
+
 // validateKeyConditionShape returns the conditions of expr, nil for one that is empty or does
 // not parse.
-func validateKeyConditionShape(expr string, aliases map[string]string) ([]keyCondition, error) {
+func validateKeyConditionShape(expr string, aliases map[string]string, hash, rng []string) ([]keyCondition, error) {
 	parsed := parseCondition(expr)
 	if len(parsed.errs) != 0 || parsed.conditional == nil || parsed.conditional.Expression == nil {
 		return nil, nil
@@ -144,11 +165,120 @@ func validateKeyConditionShape(expr string, aliases map[string]string) ([]keyCon
 		seen[c.attribute] = true
 	}
 
-	if len(conds) > 2 {
+	// A schema with several attributes in a part has as many conditions as key attributes at
+	// most, and says so as an unsupported condition.
+	switch multi := isMultiAttribute(hash, rng); {
+	case multi && len(conds) > len(hash)+len(rng):
+		return nil, &KeyConditionError{Message: keyConditionNotSupported}
+	case !multi && len(conds) > 2:
 		return nil, &KeyConditionError{Message: keyConditionTooLong}
 	}
 
 	return conds, nil
+}
+
+// checkMultiAttributeKeySchema is checkKeySchema for a key with several attributes in a part. It
+// reports, in this order: the hash attributes with no condition, then the ones whose condition
+// is not an equality, the first run of range attributes with no condition that a later one
+// follows, the range attributes before the last one with a condition that are not equalities,
+// and a condition on an attribute that is not a key attribute.
+func checkMultiAttributeKeySchema(conds []keyCondition, hash, rng []string) error {
+	var missing, unequal []string
+
+	for _, attr := range hash {
+		switch c := conditionOn(conds, attr); {
+		case c == nil:
+			missing = append(missing, attr)
+		case c.operator != "=":
+			unequal = append(unequal, attr)
+		}
+	}
+
+	if len(missing) > 0 {
+		return hashEqualityError(missing)
+	}
+
+	if len(unequal) > 0 {
+		return hashEqualityError(unequal)
+	}
+
+	if err := checkRangeConditions(conds, rng); err != nil {
+		return err
+	}
+
+	for _, c := range conds {
+		if !slices.Contains(hash, c.attribute) && !slices.Contains(rng, c.attribute) {
+			return &KeyConditionError{Message: keyConditionMissedKeySchema, Detail: []string{
+				"attribute", c.attribute, "schema", strings.Join(slices.Concat(hash, rng), ", "),
+			}}
+		}
+	}
+
+	return nil
+}
+
+// checkRangeConditions checks the conditions on the range attributes rng: a run of them without
+// one before an attribute that has one, then an attribute that is not an equality before the last
+// one that has a condition.
+func checkRangeConditions(conds []keyCondition, rng []string) error {
+	var run []string
+
+	last := -1
+
+	for i, attr := range rng {
+		if conditionOn(conds, attr) == nil {
+			run = append(run, attr)
+
+			continue
+		}
+
+		if len(run) > 0 {
+			return rangeEqualityError(run, attr)
+		}
+
+		last = i
+	}
+
+	var unequal []string
+
+	for _, attr := range rng[:max(last, 0)] {
+		if c := conditionOn(conds, attr); c != nil && c.operator != "=" {
+			unequal = append(unequal, attr)
+		}
+	}
+
+	if len(unequal) > 0 {
+		return rangeEqualityError(unequal, rng[last])
+	}
+
+	return nil
+}
+
+// conditionOn is the condition of conds on attr, nil when there is none (a valid key condition
+// has one per attribute).
+func conditionOn(conds []keyCondition, attr string) *keyCondition {
+	for i := range conds {
+		if conds[i].attribute == attr {
+			return &conds[i]
+		}
+	}
+
+	return nil
+}
+
+func hashEqualityError(attrs []string) error {
+	return &KeyConditionError{
+		Message: "HASH key attributes " + strings.Join(attrs, ", ") + " must have equality conditions specified in the query",
+		Detail:  []string{"attributes", strings.Join(attrs, ", ")},
+	}
+}
+
+func rangeEqualityError(attrs []string, present string) error {
+	return &KeyConditionError{
+		Message: "RANGE key attributes " + strings.Join(attrs, ", ") + " must have equality conditions specified in the query" +
+			" because a condition is present on key attribute " + present,
+		Detail: []string{"attributes", strings.Join(attrs, ", "), "present", present},
+	}
 }
 
 func checkKeySchema(conds []keyCondition, hashKey, rangeKey string) error {

@@ -791,11 +791,6 @@ func (t *Table) updateTable(name string, in *types.UpdateTableInput, needDefinit
 		return t.Description(name), err
 	}
 
-	// minidyn's own limit, after every check DynamoDB Local makes (#239)
-	if err := validateCreatedKeys(in.GlobalSecondaryIndexUpdates, created); err != nil {
-		return t.Description(name), err
-	}
-
 	previous, previousOrder, previousDeclared := t.AttributesDef, t.attributeOrder, t.declaredAttributes
 	if definitions != nil {
 		t.AttributesDef, t.attributeOrder, t.declaredAttributes = definitions, nil, declaredNames(in.AttributeDefinitions)
@@ -831,24 +826,6 @@ func (t *Table) validateCreatedCapacity(changes []*types.GlobalSecondaryIndexUpd
 	for _, change := range changes {
 		if change.Create != nil && change.Create.ProvisionedThroughput != nil {
 			return t.onDemandCapacityError(*change.Create.IndexName)
-		}
-	}
-
-	return nil
-}
-
-// validateCreatedKeys rejects the first index to create whose key has several attributes in a part,
-// which minidyn can't key an index by yet (#239).
-func validateCreatedKeys(changes []*types.GlobalSecondaryIndexUpdate, created map[string]*index) error {
-	for _, change := range changes {
-		if change.Create == nil {
-			continue
-		}
-
-		name := *change.Create.IndexName
-
-		if err := rejectMultiAttribute(created[name].keySchema, name); err != nil {
-			return err
 		}
 	}
 
@@ -1430,25 +1407,13 @@ func (t *Table) CreatePrimaryIndex(input *types.CreateTableInput) error {
 // ValidateCreate finishes the checks of a CreateTable request that need the indexes: that every
 // attribute definition is a key of the table or of an index, then the capacity of the table and
 // its on-demand limits. DynamoDB Local reports them in this order, after every problem with
-// the key schema and the indexes. A global index key with several attributes in a part is the last
-// thing it rejects, as it is minidyn's own limit (#239). Call it after CreatePrimaryIndex and
-// AddIndexes.
+// the key schema and the indexes. Call it after CreatePrimaryIndex and AddIndexes.
 func (t *Table) ValidateCreate(input *types.CreateTableInput) error {
 	if err := t.validateAttributeDefinitionsUsed(); err != nil {
 		return err
 	}
 
-	if err := t.validateCreateCapacity(input); err != nil {
-		return err
-	}
-
-	for _, name := range t.sortedIndexNames() {
-		if err := rejectMultiAttribute(t.Indexes[name].keySchema, name); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return t.validateCreateCapacity(input)
 }
 
 // validateCreateCapacity checks the capacity of the table and its on-demand limits.
@@ -1853,7 +1818,7 @@ func (t *Table) validateKeyCondition(input QueryInput) error {
 		schema = idx.keySchema
 	}
 
-	if err := interpreter.ValidateKeyCondition(input.KeyConditionExpression, input.Aliases, schema.hashName(), schema.rangeName()); err != nil {
+	if err := interpreter.ValidateKeyCondition(input.KeyConditionExpression, input.Aliases, schema.Hash, schema.Range); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
@@ -1866,13 +1831,19 @@ func (t *Table) validateKeyCondition(input QueryInput) error {
 
 // validateKeyConditionShape rejects a key condition whose operators, operands or conditions per
 // attribute are wrong whatever the key schema, which DynamoDB reports ahead of ConsistentRead on
-// a GSI. The key schema is checked later, by validateKeyCondition.
-func validateKeyConditionShape(input QueryInput) error {
+// a GSI. The key schema is checked later, by validateKeyCondition; the shape only needs it for how
+// many conditions are too many.
+func (t *Table) validateKeyConditionShape(input QueryInput) error {
 	if input.KeyConditionExpression == "" {
 		return nil
 	}
 
-	if err := interpreter.ValidateKeyConditionShape(input.KeyConditionExpression, input.Aliases); err != nil {
+	schema := t.KeySchema
+	if idx, ok := t.Indexes[input.Index]; ok {
+		schema = idx.keySchema
+	}
+
+	if err := interpreter.ValidateKeyConditionShape(input.KeyConditionExpression, input.Aliases, schema.Hash, schema.Range); err != nil {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
@@ -1897,8 +1868,8 @@ type startKeyAttr struct {
 }
 
 // startKeyAttrs lists the key attributes of an ExclusiveStartKey in the order DynamoDB checks
-// them: the table's hash and range key, then the index's when it adds any. idx is nil for the
-// table.
+// them: the table's hash and range key, then those of the index, in schema order, that it adds.
+// idx is nil for the table.
 func (t *Table) startKeyAttrs(idx *index, indexName string) []startKeyAttr {
 	attrs := []startKeyAttr{{Name: t.KeySchema.hashName(), Hash: true}}
 
@@ -1910,15 +1881,17 @@ func (t *Table) startKeyAttrs(idx *index, indexName string) []startKeyAttr {
 		return attrs
 	}
 
-	for _, attr := range []startKeyAttr{
-		{Name: idx.keySchema.hashName(), Hash: true, Index: indexName},
-		{Name: idx.keySchema.rangeName(), Index: indexName},
-	} {
-		if attr.Name == "" || slices.ContainsFunc(attrs, func(a startKeyAttr) bool { return a.Name == attr.Name }) {
-			continue
-		}
+	for _, part := range idx.keySchema.parts() {
+		for i, name := range part.names {
+			if slices.ContainsFunc(attrs, func(a startKeyAttr) bool { return a.Name == name }) {
+				continue
+			}
 
-		attrs = append(attrs, attr)
+			// Only the first hash attribute is "the hash key" of the index: Local words an
+			// empty value of any other attribute as an invalid key, not as a query that cannot
+			// be restarted.
+			attrs = append(attrs, startKeyAttr{Name: name, Hash: part.hash && i == 0, Index: indexName})
+		}
 	}
 
 	return attrs
@@ -2078,8 +2051,8 @@ type keyAttribute struct {
 
 // keyAttributesInCheckOrder lists the key attributes of the table and of every index, read
 // or not, in the order DynamoDB Local looks at them: the table's hash and range key, then the
-// local indexes and then the global ones, each kind by index name, the hash key of an index
-// before its range key. Local walks a Java HashMap of the names within a kind, which minidyn
+// local indexes and then the global ones, each kind by index name, the key attributes of an index
+// in schema order. Local walks a Java HashMap of the names within a kind, which minidyn
 // does not copy: the order of several nested keys on indexes of one kind is an intended
 // divergence (see "Intentional divergences" in e2e/README.md).
 func (t *Table) keyAttributesInCheckOrder() []keyAttribute {
@@ -2103,12 +2076,8 @@ func (t *Table) keyAttributesInCheckOrder() []keyAttribute {
 		slices.Sort(names)
 
 		for _, name := range names {
-			ks := t.Indexes[name].keySchema
-
-			for _, key := range []string{ks.hashName(), ks.rangeName()} {
-				if key != "" {
-					attrs = append(attrs, keyAttribute{name: key, index: name})
-				}
+			for key := range t.Indexes[name].keySchema.attrs() {
+				attrs = append(attrs, keyAttribute{name: key, index: name})
 			}
 		}
 	}
@@ -2230,8 +2199,8 @@ func (t *Table) validateFilterKeyAttributes(input QueryInput) error {
 
 	used := interpreter.FilterRootAttributes(input.FilterExpression, input.Aliases)
 
-	for _, key := range []string{schema.hashName(), schema.rangeName()} {
-		if key != "" && slices.Contains(used, key) {
+	for key := range schema.attrs() {
+		if slices.Contains(used, key) {
 			detail := []string{"attribute", key}
 			if input.Index != "" {
 				detail = []string{"index", input.Index, "attribute", key}
@@ -2303,24 +2272,26 @@ const errKeyConditionType = "One or more parameter values were invalid: Conditio
 func (t *Table) validateKeyConditionTypes(input QueryInput, indexName string, schema keySchema) error {
 	placeholders := interpreter.KeyConditionPlaceholders(input.KeyConditionExpression, input.Aliases)
 
-	for _, attr := range []string{schema.hashName(), schema.rangeName()} {
-		phs := placeholders[attr]
+	for _, part := range schema.parts() {
+		for _, attr := range part.names {
+			phs := placeholders[attr]
 
-		// The size of a range key operand is read before its type or whether it is empty. The
-		// partition key has no limit here.
-		if attr == schema.rangeName() {
-			if err := rangeKeyOperandSize(input.ExpressionAttributeValues, phs, indexName, attr); err != nil {
+			// The size of a range key operand is read before its type or whether it is empty. The
+			// partition key has no limit here.
+			if !part.hash {
+				if err := rangeKeyOperandSize(input.ExpressionAttributeValues, phs, indexName, attr); err != nil {
+					return err
+				}
+			}
+
+			values := make([]*types.Item, 0, len(phs))
+			for _, ph := range phs {
+				values = append(values, input.ExpressionAttributeValues[ph])
+			}
+
+			if err := keyConditionValues(values, t.AttributesDef[attr], indexName, attr); err != nil {
 				return err
 			}
-		}
-
-		values := make([]*types.Item, 0, len(phs))
-		for _, ph := range phs {
-			values = append(values, input.ExpressionAttributeValues[ph])
-		}
-
-		if err := keyConditionValues(values, t.AttributesDef[attr], indexName, attr); err != nil {
-			return err
 		}
 	}
 
@@ -2404,7 +2375,7 @@ func getPrimaryKey(index *index, k string) (string, bool) {
 func (t *Table) fetchQueryData(input QueryInput) (idx *index, keys []string, prefix string, seeked bool) {
 	if input.Index != "" {
 		i := t.Indexes[input.Index]
-		prefix, ok := t.partitionPrefix(input, i.keySchema)
+		prefix, ok := t.keyPrefix(input, i.keySchema)
 		i.startSearch(input.ScanIndexForward, prefix, ok)
 
 		if ok {
@@ -2414,7 +2385,7 @@ func (t *Table) fetchQueryData(input QueryInput) (idx *index, keys []string, pre
 		return i, i.sortedKeys, "", false
 	}
 
-	if prefix, ok := t.partitionPrefix(input, t.KeySchema); ok {
+	if prefix, ok := t.keyPrefix(input, t.KeySchema); ok {
 		return nil, keysWithPrefix(t.SortedKeys, prefix), prefix, true
 	}
 
@@ -2472,32 +2443,65 @@ func (t *Table) firstSearchItem(idx *index) (map[string]*types.Item, bool) {
 	return item, ok
 }
 
-// partitionPrefix returns the encoded hash key (see key_encoding.go) of the partition a
-// Query's key condition selects, if it selects exactly one. It is a prefix of the stored
-// key of every item in that partition and of no other: the encoding is self-delimiting, so
-// it can't start another hash value, and every spelling of a number encodes the same.
-// Callers use it to skip keys that can't match.
-func (t *Table) partitionPrefix(input QueryInput, schema keySchema) (string, bool) {
-	if input.Scan || input.KeyConditionExpression == "" {
+// keyPrefix returns the encoded leading part (see key_encoding.go) of every key a Query's key
+// condition can match, if its partition is one: the hash attributes, then the leading range
+// attributes that the condition compares with an equality. It is a prefix of the stored key of
+// every item the condition selects and of no other: each encoded attribute is self-delimiting,
+// so it can't start another value, and every spelling of a number encodes the same. The keys
+// that start with it are one run of the sorted keys. The condition on the range attribute after
+// them, if any, is left to the evaluation of each key. Callers use it to skip keys that can't
+// match.
+func (t *Table) keyPrefix(input QueryInput, schema keySchema) (string, bool) {
+	if input.Scan || input.KeyConditionExpression == "" || len(schema.Hash) == 0 {
 		return "", false
 	}
 
-	ph, ok := interpreter.KeyConditionHashPlaceholder(input.KeyConditionExpression, input.Aliases, schema.hashName())
+	prefix := make([]byte, 0, 32)
+
+	for _, part := range schema.parts() {
+		for _, attr := range part.names {
+			next, ok := t.appendEquality(prefix, input, attr)
+			if !ok && part.hash {
+				return "", false
+			}
+
+			// The first range attribute without an equality ends the prefix.
+			if !ok {
+				return string(prefix), true
+			}
+
+			prefix = next
+		}
+	}
+
+	return string(prefix), true
+}
+
+// appendEquality appends to dst the encoding of the value the key condition requires the key
+// attribute attr to equal. It reports false when the condition does not, or when the value
+// can't be a key value (the evaluation reports that).
+func (t *Table) appendEquality(dst []byte, input QueryInput, attr string) ([]byte, bool) {
+	ph, ok := interpreter.KeyConditionEquality(input.KeyConditionExpression, input.Aliases, attr)
 	if !ok {
-		return "", false
+		return nil, false
 	}
 
 	val, ok := input.ExpressionAttributeValues[ph]
 	if !ok || val == nil {
-		return "", false
+		return nil, false
 	}
 
-	hash, err := schema.encodeHashKey(t.AttributesDef, map[string]*types.Item{schema.hashName(): val})
+	goVal, ok := getGoValue(val, t.AttributesDef[attr])
+	if !ok {
+		return nil, false
+	}
+
+	dst, err := appendKeyPart(dst, attr, t.AttributesDef[attr], goVal)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 
-	return string(hash), true
+	return dst, true
 }
 
 // keysWithPrefix returns the contiguous run of sorted keys that start with prefix.
@@ -2954,10 +2958,13 @@ func (t *Table) setItem(key string, item map[string]*types.Item) {
 // indexKeyViolation is the first index key attribute of an item that DynamoDB rejects: an empty S
 // or B value (empty is the kind), a value of another type than the index declares (actual is
 // that type) or a value over the size limit (size is its bytes, limit the most it can have).
-// index is "" when there is none.
+// index is "" when there is none. A part with several attributes also has a limit for all of them
+// together (aggregate): attr then lists them, comma separated, size is their bytes and hash tells
+// which part it is.
 type indexKeyViolation struct {
 	index, attr, empty, actual string
 	size, limit                int
+	aggregate, hash            bool
 }
 
 // firstIndexKeyViolation reports the first index key attribute of item that is empty, of the
@@ -2969,20 +2976,32 @@ type indexKeyViolation struct {
 // An empty value of another type than the index declares is told by the caller's path: an
 // update expression reports it as empty (emptyOfAnyType), as a whole item put does not, since
 // there it is a type mismatch and only a value of the declared type is empty.
-func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyType bool) indexKeyViolation {
+//
+// aggregate adds the check of the attributes of a part together. Local makes it for a put (also
+// in a batch and a transaction) and not for an update, which stores the item in the index.
+func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyType, aggregate bool) indexKeyViolation {
 	names := t.sortedIndexNames()
 	slices.SortStableFunc(names, func(a, b string) int {
 		return cmp.Compare(indexKindRank(t.Indexes[a]), indexKindRank(t.Indexes[b]))
 	})
 
 	for _, name := range names {
-		ks := t.Indexes[name].keySchema
+		if v := t.firstViolationOfIndex(name, item, emptyOfAnyType, aggregate); v.index != "" {
+			return v
+		}
+	}
 
-		for _, attr := range []string{ks.hashName(), ks.rangeName()} {
-			if attr == "" {
-				continue
-			}
+	return indexKeyViolation{}
+}
 
+// firstViolationOfIndex is firstIndexKeyViolation for the index called name: its attributes one
+// by one in schema order, then, when aggregate, the attributes of each part together, hash part
+// first.
+func (t *Table) firstViolationOfIndex(name string, item map[string]*types.Item, emptyOfAnyType, aggregate bool) indexKeyViolation {
+	ks := t.Indexes[name].keySchema
+
+	for _, part := range ks.parts() {
+		for _, attr := range part.names {
 			actual := wrongTypeName(item[attr], t.AttributesDef[attr])
 
 			if kind := emptyValueKind(item[attr]); kind != "" && (emptyOfAnyType || actual == "") {
@@ -2993,8 +3012,21 @@ func (t *Table) firstIndexKeyViolation(item map[string]*types.Item, emptyOfAnyTy
 				return indexKeyViolation{index: name, attr: attr, actual: actual}
 			}
 
-			if limit, size := keySizeLimit(attr == ks.hashName()), keyBytes(item[attr]); size > limit {
+			if limit, size := keySizeLimit(part.hash), keyBytes(item[attr]); size > limit {
 				return indexKeyViolation{index: name, attr: attr, size: size, limit: limit}
+			}
+		}
+	}
+
+	if !aggregate {
+		return indexKeyViolation{}
+	}
+
+	for _, part := range ks.parts() {
+		if size, limit := aggregateKeySize(part, item), keySizeLimit(part.hash); size > limit {
+			return indexKeyViolation{
+				index: name, attr: strings.Join(presentAttrs(part, item), ", "), size: size, limit: limit,
+				aggregate: true, hash: part.hash,
 			}
 		}
 	}
@@ -3023,7 +3055,7 @@ func (t *Table) validateItemKeyValues(item map[string]*types.Item) error {
 		return err
 	}
 
-	return t.indexKeyViolationError(t.firstIndexKeyViolation(item, false))
+	return t.indexKeyViolationError(t.firstIndexKeyViolation(item, false, true))
 }
 
 // indexKeyViolationError is the error DynamoDB gives for an item put or updated with the
@@ -3036,6 +3068,8 @@ func (t *Table) indexKeyViolationError(v indexKeyViolation) error {
 		return emptyKeyError(v.empty, v.index, v.attr)
 	case v.actual != "":
 		return indexKeyTypeError(v, t.AttributesDef[v.attr])
+	case v.aggregate:
+		return indexKeyAggregateError(v)
 	}
 
 	return indexKeySizeError(v)
@@ -3045,7 +3079,7 @@ func (t *Table) indexKeyViolationError(v indexKeyViolation) error {
 // value, with the message DynamoDB gives for an update expression, one of the wrong type or one
 // over the size limit.
 func (t *Table) validateUpdatedIndexKeys(item map[string]*types.Item) error {
-	v := t.firstIndexKeyViolation(item, true)
+	v := t.firstIndexKeyViolation(item, true, false)
 	if v.empty != "" {
 		return errors.New(types.WithDetail(emptyKeyValuePrefix+updateIndexKeyText+fmt.Sprintf(emptyKeyValueText, v.empty),
 			"index", v.index, "attribute", v.attr))

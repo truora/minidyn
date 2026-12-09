@@ -62,12 +62,6 @@ func (ks keySchema) attrs() iter.Seq[string] {
 	}
 }
 
-// isMultiAttribute reports whether a part of the key has more than one attribute, which only a
-// global index can have.
-func (ks keySchema) isMultiAttribute() bool {
-	return len(ks.Hash) > 1 || len(ks.Range) > 1
-}
-
 // validatePrimaryKeyMap ensures Key-shaped maps (GetItem, DeleteItem, UpdateItem)
 // contain exactly the hash key and, when applicable, the range key attribute names, then checks
 // the values of the key attributes (see firstPrimaryKeyViolation). attrs holds the declared types.
@@ -145,45 +139,55 @@ func itemTypeName(it *types.Item) string { return it.TypeName() }
 // encodeHashKey returns the encoded hash key of item: the prefix shared by every key of its
 // partition.
 func (ks keySchema) encodeHashKey(attrs map[string]string, item map[string]*types.Item) ([]byte, error) {
-	hash := ks.hashName()
-
-	val, err := ks.keyAttrValue(attrs, item, hash)
-	if err != nil {
-		return nil, err
-	}
-
-	return appendKeyPart(make([]byte, 0, 32), hash, attrs[hash], val)
+	return ks.appendKeyParts(make([]byte, 0, 32), attrs, item, ks.hashAttrs())
 }
 
-// getKeyValue returns the encoded key of item (see key_encoding.go): the hash key part,
-// followed by the range key part when the schema has one.
-//
-// It fails for a schema with several attributes in a part: the encoding reads one of each, so
-// storing such an index would reduce its key. A table is only valid once ValidateCreate rejected
-// those (#239), and this keeps a table built by the pieces of core from storing under a cut key.
-func (ks keySchema) getKeyValue(attrs map[string]string, item map[string]*types.Item) (string, error) {
-	if ks.isMultiAttribute() {
-		return "", errors.New(msgMultiAttributeKey) //nolint:stylecheck,staticcheck,ST1005 // minidyn's own text, worded as DynamoDB's
+// noHashAttrs stands for the partition key of a schema that has none (a table that is not created
+// yet): no item has an attribute with no name, so a key is missing.
+var noHashAttrs = []string{""}
+
+// hashAttrs is the partition key attributes, or noHashAttrs when there are none.
+func (ks keySchema) hashAttrs() []string {
+	if len(ks.Hash) == 0 {
+		return noHashAttrs
 	}
 
-	key, err := ks.encodeHashKey(attrs, item)
+	return ks.Hash
+}
+
+// getKeyValue returns the encoded key of item (see key_encoding.go): the hash key attributes, in
+// schema order, followed by the range key attributes. A key attribute the item lacks is
+// errMissingField, so a global index leaves the item out (see GetKey).
+func (ks keySchema) getKeyValue(attrs map[string]string, item map[string]*types.Item) (string, error) {
+	key, err := ks.appendKeyParts(make([]byte, 0, 32), attrs, item, ks.hashAttrs())
 	if err != nil {
 		return "", err
 	}
 
-	if rng := ks.rangeName(); rng != "" {
-		val, verr := ks.keyAttrValue(attrs, item, rng)
-		if verr != nil {
-			return "", verr
-		}
-
-		key, err = appendKeyPart(key, rng, attrs[rng], val)
-		if err != nil {
-			return "", err
-		}
+	key, err = ks.appendKeyParts(key, attrs, item, ks.Range)
+	if err != nil {
+		return "", err
 	}
 
 	return string(key), nil
+}
+
+// appendKeyParts appends to dst the encoding of each of the key attributes in names, in order:
+// the whole hash part, the range part, or a leading run of the key (see Table.keyPrefix).
+func (ks keySchema) appendKeyParts(dst []byte, attrs map[string]string, item map[string]*types.Item, names []string) ([]byte, error) {
+	for _, name := range names {
+		val, err := ks.keyAttrValue(attrs, item, name)
+		if err != nil {
+			return nil, err
+		}
+
+		dst, err = appendKeyPart(dst, name, attrs[name], val)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return dst, nil
 }
 
 // describe is the key schema as DescribeTable lists it: one element per attribute, the HASH ones
@@ -371,25 +375,99 @@ func indexKeySizeError(v indexKeyViolation) error {
 		types.Detail("index", v.index, "attribute", v.attr, "size", strconv.Itoa(v.size), "limit", strconv.Itoa(v.limit)))
 }
 
-// hasEmptyOrOversizedKey reports whether item has, in a key attribute of ks, an empty S or B
-// value or a value of the declared type over the size limit: the violations DynamoDB leaves an
-// item out of a new index for.
-func (ks keySchema) hasEmptyOrOversizedKey(attrs map[string]string, item map[string]*types.Item) bool {
-	for _, attr := range []string{ks.hashName(), ks.rangeName()} {
-		if attr == "" {
+// aggregateKeyTextFormat is Local's text for a part of an index key with several attributes whose
+// values together are over the limit of the part: the partition key attributes together may take
+// 2048 bytes, and the sort key attributes together 1024, each one also within its own limit.
+const aggregateKeyTextFormat = "Aggregate size for %s key attributes %s of index %s has exceeded limit %d bytes, with actual size %d bytes"
+
+// aggregateKeySize is the bytes the attributes of part take in item, when the part has several
+// attributes, and 0 for a part with one, which only has the limit of its attribute. An S and a B
+// count their bytes and an N its size as DynamoDB counts a number (numberBytes), as Local does.
+func aggregateKeySize(part keyPart, item map[string]*types.Item) int {
+	if len(part.names) < 2 {
+		return 0
+	}
+
+	size := 0
+
+	for _, attr := range part.names {
+		if v := item[attr]; v != nil && v.N != nil {
+			size += int(numberBytes(*v.N))
+
 			continue
 		}
 
-		value := item[attr]
+		size += keyBytes(item[attr])
+	}
 
-		if emptyValueKind(value) != "" {
-			return true
+	return size
+}
+
+// presentAttrs is the attributes of part that item has, in schema order: Local names only those
+// in an aggregate size error, so an item that lacks one is told without it.
+func presentAttrs(part keyPart, item map[string]*types.Item) []string {
+	names := make([]string, 0, len(part.names))
+
+	for _, attr := range part.names {
+		if item[attr] != nil {
+			names = append(names, attr)
 		}
+	}
 
-		if wrongTypeName(value, attrs[attr]) == "" && keyBytes(value) > keySizeLimit(attr == ks.hashName()) {
-			return true
+	return names
+}
+
+// aggregateKeySizeError is the error of a part of an index key whose attributes, together, are
+// over its limit. It is an ErrIndexKeySize: it has Local's own text, which names the attributes.
+type aggregateKeySizeError struct{ text string }
+
+func (e *aggregateKeySizeError) Error() string { return e.text }
+
+func (e *aggregateKeySizeError) Unwrap() error { return ErrIndexKeySize }
+
+// indexKeyAggregateError is the error for the part of the index key whose attributes, together,
+// are over the limit of the part.
+func indexKeyAggregateError(v indexKeyViolation) error {
+	kind := "RANGE"
+	if v.hash {
+		kind = "HASH"
+	}
+
+	return &aggregateKeySizeError{text: fmt.Sprintf(aggregateKeyTextFormat, kind, v.attr, v.index, v.limit, v.size) +
+		types.Detail("index", v.index, "attributes", v.attr, "size", strconv.Itoa(v.size), "limit", strconv.Itoa(v.limit))}
+}
+
+// hasEmptyOrOversizedKey reports whether item has, in a key attribute of ks, an empty S or B
+// value or a value of the declared type over the size limit: the violations DynamoDB leaves an
+// item out of a new index for. The attributes of a part together are not one: Local indexes an
+// item over the aggregate limit, which only a put checks.
+func (ks keySchema) hasEmptyOrOversizedKey(attrs map[string]string, item map[string]*types.Item) bool {
+	for _, part := range ks.parts() {
+		for _, attr := range part.names {
+			value := item[attr]
+
+			if emptyValueKind(value) != "" {
+				return true
+			}
+
+			if wrongTypeName(value, attrs[attr]) == "" && keyBytes(value) > keySizeLimit(part.hash) {
+				return true
+			}
 		}
 	}
 
 	return false
+}
+
+// keyPart is the key attributes of one kind, in schema order: the partition key ones when hash is
+// true, the sort key ones otherwise.
+type keyPart struct {
+	names []string
+	hash  bool
+}
+
+// parts is the hash part of the key, then the range part, for the loops that treat the attributes
+// of a part alike. An array, so that a loop over it allocates nothing.
+func (ks keySchema) parts() [2]keyPart {
+	return [2]keyPart{{names: ks.Hash, hash: true}, {names: ks.Range}}
 }

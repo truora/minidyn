@@ -42,62 +42,6 @@ func equals(want string) func(t *testing.T, got string) {
 	}
 }
 
-// DynamoDB Local takes up to four attributes in each part of the key of a global index.
-// minidyn keys an index by one hash and one range attribute, and rejects more (#239).
-func TestE2E_GlobalIndexMultiAttributeKey(t *testing.T) {
-	const message = "Multi-attribute global secondary index keys are not supported yet (#239)"
-
-	create := func(t *testing.T, in dynamodb.CreateTableInput, keys ...dynamodbtypes.KeySchemaElement) func(*testing.T, *dynamodb.Client) string {
-		t.Helper()
-
-		return func(t *testing.T, client *dynamodb.Client) string {
-			t.Helper()
-
-			in.KeySchema = defKeys2(defHash("id"))
-			in.GlobalSecondaryIndexes = defGSIs(defGSI("by-keys", keys...))
-
-			return defCreate(t, client, &in)
-		}
-	}
-
-	tests := []struct {
-		name  string
-		attrs []string
-		keys  []dynamodbtypes.KeySchemaElement
-		local string
-	}{
-		{"TwoHash", []string{"id", "a", "b"}, defKeys2(defHash("a"), defHash("b")), "OK attributes: id:S,a:S,b:S | indexes: G:by-keys"},
-		{"TwoRange", []string{"id", "a", "b", "c"}, defKeys2(defHash("a"), defRange("b"), defRange("c")), "OK attributes: id:S,a:S,b:S,c:S | indexes: G:by-keys"},
-		{
-			"FourAndFour",
-			[]string{"id", "a", "b", "c", "d", "e", "f", "g", "h"},
-			defKeys2(defHash("a"), defHash("b"), defHash("c"), defHash("d"), defRange("e"), defRange("f"), defRange("g"), defRange("h")),
-			"OK attributes: id:S,a:S,b:S,c:S,d:S,e:S,f:S,g:S,h:S | indexes: G:by-keys",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run("CreateTable"+tt.name, func(t *testing.T) {
-			in := dynamodb.CreateTableInput{AttributeDefinitions: unusedAttrs3(tt.attrs...)}
-
-			defOnEach(t, nil, create(t, in, tt.keys...), contains(message), equals(tt.local))
-		})
-	}
-
-	t.Run("UpdateTableCreate", func(t *testing.T) {
-		update := func(t *testing.T, client *dynamodb.Client) string {
-			t.Helper()
-
-			return defUpdate(t, client, false, &dynamodb.UpdateTableInput{
-				AttributeDefinitions:        unusedAttrs3("id", "gk", "q", "r"),
-				GlobalSecondaryIndexUpdates: []dynamodbtypes.GlobalSecondaryIndexUpdate{defCreateIndex("fresh", defHash("q"), defHash("r"))},
-			})
-		}
-
-		defOnEach(t, nil, update, contains(message), equals("OK | attributes: gk:S,id:S,q:S,r:S | indexes: existing,fresh"))
-	})
-}
-
 // DynamoDB Local answers a 500 InternalFailure to these requests, which have no valid answer;
 // minidyn answers a ValidationException. Local logs the same exception on every run, alone on a
 // fresh container with debug logging (-Dlog4j2.level=DEBUG), so the 500 is a property of the

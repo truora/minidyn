@@ -153,9 +153,9 @@ func TestTableAndLocalIndexKeySchemaShapeKeepOneOfEach(t *testing.T) {
 		types.WithDetail(msgTooManyHashKeys, "index", "l"))
 }
 
-// A multi-attribute key is rejected once everything DynamoDB Local rejects is (#239): the
-// definitions of its attributes come first.
-func TestGlobalIndexMultiAttributeKeyIsRejectedLast(t *testing.T) {
+// A global index key with several attributes in a part is accepted (#239), after the checks of its
+// attribute definitions and counts.
+func TestGlobalIndexMultiAttributeKey(t *testing.T) {
 	pk := attrDef("pk", "S")
 	multi := keysOf("a:H", "b:H", "c:R", "d:R")
 
@@ -169,19 +169,19 @@ func TestGlobalIndexMultiAttributeKeyIsRejectedLast(t *testing.T) {
 			"TwoHashTwoRange",
 			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("b", "S"), attrDef("c", "N"), attrDef("d", "B")},
 			multi,
-			types.WithDetail(msgMultiAttributeKey, "index", "by-keys"),
+			"",
 		},
 		{
 			"TwoHash",
 			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("b", "S")},
 			keysOf("a:H", "b:H"),
-			types.WithDetail(msgMultiAttributeKey, "index", "by-keys"),
+			"",
 		},
 		{
 			"TwoRange",
 			[]*types.AttributeDefinition{pk, attrDef("a", "S"), attrDef("b", "S"), attrDef("c", "S")},
 			keysOf("a:H", "b:R", "c:R"),
-			types.WithDetail(msgMultiAttributeKey, "index", "by-keys"),
+			"",
 		},
 		{
 			"FirstUndefinedAttribute",
@@ -208,6 +208,12 @@ func TestGlobalIndexMultiAttributeKeyIsRejectedLast(t *testing.T) {
 			r := onDemandRequest(tt.attrs...)
 			r.gsis = []*types.GlobalSecondaryIndex{gsiOn("by-keys", tt.keys...)}
 
+			if tt.want == "" {
+				require.NoError(t, r.run())
+
+				return
+			}
+
 			requireValidation(t, r.run(), "ValidationException", tt.want)
 		})
 	}
@@ -219,20 +225,15 @@ func TestGlobalIndexMultiAttributeKeyIsRejectedLast(t *testing.T) {
 		_, err := updateIndexes(table, "described", attrs, []*types.GlobalSecondaryIndexUpdate{
 			gsiCreate(new("fresh"), multi, gsiAllProjection()),
 		})
-		requireValidation(t, err, "ValidationException", types.WithDetail(msgMultiAttributeKey, "index", "fresh"))
-		require.NotContains(t, table.Indexes, "fresh")
-	})
-
-	t.Run("OneOfEachIsAccepted", func(t *testing.T) {
-		r := onDemandRequest(pk, attrDef("a", "S"), attrDef("c", "N"))
-		r.gsis = []*types.GlobalSecondaryIndex{gsiOn("by-keys", keysOf("a:H", "c:R")...)}
-
-		require.NoError(t, r.run())
+		require.NoError(t, err)
+		require.Equal(t, []string{"a", "b"}, table.Indexes["fresh"].keySchema.Hash)
+		require.Equal(t, []string{"c", "d"}, table.Indexes["fresh"].keySchema.Range)
 	})
 }
 
-// The capacity of the table is read before the key of a global index that minidyn can't hold yet.
-func TestMultiAttributeKeyIsRejectedAfterTheCapacity(t *testing.T) {
+// The capacity of the table is read before the capacity of a global index with several attributes
+// in a part of its key.
+func TestMultiAttributeKeyCapacityIsReadAfterTheTable(t *testing.T) {
 	r := createRequest{
 		attrs:   []*types.AttributeDefinition{attrDef("pk", "S"), attrDef("a", "S"), attrDef("b", "S")},
 		billing: "PROVISIONED",
@@ -253,26 +254,6 @@ func TestMultiAttributeKeyIsRejectedAfterTheCapacity(t *testing.T) {
 		GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{create},
 	})
 	requireValidation(t, err, "ValidationException", types.WithDetail(msgTableThroughput))
-}
-
-// A table built by the pieces of core, with no ValidateCreate, can't store under a cut key: the
-// index it holds fails every write instead of keeping the last attribute of each part (#239).
-func TestMultiAttributeIndexBuiltWithoutValidateCreateRejectsWrites(t *testing.T) {
-	table := NewTable("described")
-	table.BillingMode = new("PAY_PER_REQUEST")
-	require.NoError(t, table.SetCreateAttributeDefinitions([]*types.AttributeDefinition{attrDef("pk", "S"), attrDef("a", "S"), attrDef("b", "S")}))
-	require.NoError(t, table.CreatePrimaryIndex(&types.CreateTableInput{KeySchema: hashKeySchema("pk")}))
-	require.NoError(t, table.AddGlobalIndexes([]*types.GlobalSecondaryIndex{gsiOn("by-keys", keysOf("a:H", "b:H")...)}))
-
-	_, err := table.Put(&types.PutItemInput{
-		TableName: &table.Name,
-		Item:      map[string]*types.Item{"pk": {S: new("1")}, "a": {S: new("x")}, "b": {S: new("y")}},
-	})
-	requireValidation(t, err, "ValidationException", msgMultiAttributeKey)
-	require.Empty(t, table.Data)
-
-	// and the table is not valid: the rejection is the one of ValidateCreate
-	requireValidation(t, table.ValidateCreate(&types.CreateTableInput{}), "ValidationException", types.WithDetail(msgMultiAttributeKey, "index", "by-keys"))
 }
 
 // A definition whose type is not B, N or S is read with the other checks of its entry: after its

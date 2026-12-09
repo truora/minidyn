@@ -97,7 +97,12 @@ func TestValidateKeyCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.expr, func(t *testing.T) {
-			err := ValidateKeyCondition(tt.expr, aliases, "pk", tt.rangeKey)
+			var rng []string
+			if tt.rangeKey != "" {
+				rng = []string{tt.rangeKey}
+			}
+
+			err := ValidateKeyCondition(tt.expr, aliases, []string{"pk"}, rng)
 			if tt.want == "" {
 				require.NoError(t, err)
 
@@ -132,11 +137,13 @@ func TestValidateKeyConditionShape(t *testing.T) {
 	aliases := map[string]string{"#p": "pk"}
 
 	// Only what holds whatever the key schema is: the key schema errors are not reported.
-	require.NoError(t, ValidateKeyConditionShape("zz = :p", aliases))
-	require.NoError(t, ValidateKeyConditionShape("sk = :a", aliases))
-	require.NoError(t, ValidateKeyConditionShape("pk > :p", aliases))
-	require.NoError(t, ValidateKeyConditionShape("pk = ", aliases))
-	require.NoError(t, ValidateKeyConditionShape("", aliases))
+	hash, rng := []string{"pk"}, []string{"sk"}
+
+	require.NoError(t, ValidateKeyConditionShape("zz = :p", aliases, hash, rng))
+	require.NoError(t, ValidateKeyConditionShape("sk = :a", aliases, hash, rng))
+	require.NoError(t, ValidateKeyConditionShape("pk > :p", aliases, hash, rng))
+	require.NoError(t, ValidateKeyConditionShape("pk = ", aliases, hash, rng))
+	require.NoError(t, ValidateKeyConditionShape("", aliases, hash, rng))
 
 	for expr, want := range map[string]string{
 		"pk = :p AND a.x = :a":           "KeyConditionExpressions cannot have conditions on nested attributes",
@@ -148,7 +155,66 @@ func TestValidateKeyConditionShape(t *testing.T) {
 	} {
 		var kerr *KeyConditionError
 
-		require.ErrorAs(t, ValidateKeyConditionShape(expr, aliases), &kerr, expr)
+		require.ErrorAs(t, ValidateKeyConditionShape(expr, aliases, hash, rng), &kerr, expr)
 		require.Equal(t, want, kerr.Message, expr)
+	}
+}
+
+// The key conditions of a schema with several attributes in a part, in the order DynamoDB Local
+// reports their problems (#239).
+func TestValidateKeyConditionMultiAttribute(t *testing.T) {
+	hash2, range4 := []string{"a", "b"}, []string{"c", "d", "e", "f"}
+
+	tests := []struct {
+		name string
+		expr string
+		hash []string
+		rng  []string
+		want string // "" when valid
+	}{
+		{"all hash", "a = :a AND b = :b", hash2, range4, ""},
+		{"any textual order", "d > :d AND c = :c AND b = :b AND a = :a", hash2, range4, ""},
+		{"hash with begins_with on first range", "a = :a AND b = :b AND begins_with(c, :c)", hash2, range4, ""},
+		{"equalities and a trailing inequality", "a = :a AND b = :b AND c = :c AND d = :d AND e = :e AND f > :f", hash2, range4, ""},
+		{"between on the last given", "a = :a AND b = :b AND c = :c AND d BETWEEN :x AND :y", hash2, range4, ""},
+		{"hash only schema", "a = :a AND b = :b", hash2, nil, ""},
+		{"missing second hash", "a = :a", hash2, range4, "HASH key attributes b must have equality conditions specified in the query"},
+		{"missing both hash", "c = :c", hash2, range4, "HASH key attributes a, b must have equality conditions specified in the query"},
+		{"hash inequality", "a > :a AND b = :b", hash2, range4, "HASH key attributes a must have equality conditions specified in the query"},
+		{"hash inequality and missing hash", "a > :a", hash2, range4, "HASH key attributes b must have equality conditions specified in the query"},
+		{"hash only schema and begins_with", "a = :a AND begins_with(b, :b)", hash2, nil, "HASH key attributes b must have equality conditions specified in the query"},
+		{"gap", "a = :a AND b = :b AND d = :d", hash2, range4, "RANGE key attributes c must have equality conditions specified in the query because a condition is present on key attribute d"},
+		{"gap of two", "a = :a AND b = :b AND c = :c AND f = :f", hash2, range4, "RANGE key attributes d, e must have equality conditions specified in the query because a condition is present on key attribute f"},
+		{"range only last", "a = :a AND b = :b AND f = :f", hash2, range4, "RANGE key attributes c, d, e must have equality conditions specified in the query because a condition is present on key attribute f"},
+		{"gap before inequalities", "a = :a AND b = :b AND c > :c AND d > :d AND f = :f", hash2, range4, "RANGE key attributes e must have equality conditions specified in the query because a condition is present on key attribute f"},
+		{"inequality on a non-last range", "a = :a AND b = :b AND c > :c AND d = :d", hash2, range4, "RANGE key attributes c must have equality conditions specified in the query because a condition is present on key attribute d"},
+		{"two inequalities", "a = :a AND b = :b AND c > :c AND d > :d AND e = :e", hash2, range4, "RANGE key attributes c, d must have equality conditions specified in the query because a condition is present on key attribute e"},
+		{"unknown attribute", "a = :a AND b = :b AND pk = :p", hash2, range4, "Query condition missed key schema element"},
+		{"more conditions than attributes", "a = :a AND b = :b AND c = :c AND d = :d AND e = :e AND f = :f AND pk = :p", hash2, range4, "Query key condition not supported"},
+		{"count before missing hash", "c = :c AND d = :d AND e = :e AND f = :f AND pk = :p AND x = :x AND y = :y", hash2, range4, "Query key condition not supported"},
+		{"one per attribute", "a = :a AND b = :b AND c > :lo AND c < :hi", hash2, range4, "KeyConditionExpressions must only contain one condition per key"},
+		{"one hash and two range: gap", "a = :a AND d = :d", []string{"a"}, []string{"c", "d"}, "RANGE key attributes c must have equality conditions specified in the query because a condition is present on key attribute d"},
+		{"one hash and two range: three conditions", "a = :a AND c = :c AND d = :d", []string{"a"}, []string{"c", "d"}, ""},
+		{"one hash and two range: four conditions", "a = :a AND c = :c AND d = :d AND x = :x", []string{"a"}, []string{"c", "d"}, "Query key condition not supported"},
+		{"one hash and two range: missing hash", "c = :c", []string{"a"}, []string{"c", "d"}, "HASH key attributes a must have equality conditions specified in the query"},
+		// a schema with one attribute in each part keeps its texts
+		{"single: three conditions", "a = :a AND c = :c AND x = :x", []string{"a"}, []string{"c"}, "Conditions can be of length 1 or 2 only"},
+		{"single: hash inequality", "a > :a AND c = :c", []string{"a"}, []string{"c"}, "Query key condition not supported"},
+		{"single: missing hash", "c = :c", []string{"a"}, []string{"c"}, "Query condition missed key schema element"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateKeyCondition(tt.expr, nil, tt.hash, tt.rng)
+			if tt.want == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			var kerr *KeyConditionError
+			require.ErrorAs(t, err, &kerr)
+			require.Equal(t, tt.want, kerr.Message)
+		})
 	}
 }

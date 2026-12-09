@@ -601,9 +601,8 @@ ADRs for the layers:
     on-demand limits). A problem with an index change is reported ahead of one
     with the table settings, as Local does. Last, minidyn's own checks, which
     Local does not make, so that a request Local rejects gets Local's error:
-    first (#388) a capacity for an index created on an on-demand table, which
-    Local accepts (`validateCreatedCapacity`), then a key with several
-    attributes in a part (#239, `validateCreatedKeys`);
+    (#388) a capacity for an index created on an on-demand table, which
+    Local accepts (`validateCreatedCapacity`);
   - `CreateTable` (#272, #212; the two caller-breaking checks, definitions in an
     `UpdateTable` that creates an index and no local index on a hash-only table,
     are in
@@ -656,11 +655,8 @@ ADRs for the layers:
     every check above has passed (the first such index in the request is
     named). Local words an unused definition as a mismatch of counts that names
     no attribute; minidyn adds the unused names, sorted, as detail. A GSI takes
-    up to four attributes in each part of its key in Local; until it can key an
-    index by several (#239), minidyn rejects more than one hash or more than
-    one range attribute with a `ValidationException` that says multi-attribute
-    keys are not supported yet, as its last check, after the capacity (see
-    D9);
+    up to four attributes in each part of its key, in Local and in minidyn
+    (#239, see D9);
   - `DescribeTable` lists the attribute definitions of a new table in the order
     of the request. After an `UpdateTable` that changes an index Local lists
     them in the order of its own hash map and keeps the ones the request
@@ -978,10 +974,8 @@ ADRs for the layers:
     order of the request, never a single hash and a single range name
     ([ADR](adr/2026-11-21-key-schemas-hold-ordered-attribute-lists.md), #239).
     Code that reads every key attribute loops over the lists
-    (`keySchema.attrs`); `hashName` and `rangeName` read the one attribute of
-    each part that the primary key and a local index have, and are what the
-    encoding, the key condition and the writes of every index still use (see
-    below).
+    (`keySchema.attrs`, `keySchema.parts`); `hashName` and `rangeName` read the
+    one attribute of each part that the primary key and a local index have.
 - **On `main`:** keys use a typed, order-preserving encoding
   (`core/key_encoding.go`, #147, #148, #149), and two different keys never
   encode to the same value:
@@ -995,14 +989,32 @@ ADRs for the layers:
 - **Multi-attribute keys (#239):** the table's primary key and a local index
   have one hash and at most one range attribute. A global index has 1 to 4
   hash and 0 to 4 range attributes, 8 at most, and `DescribeTable` lists every
-  one in the order of the request. The storage of such an index is not there
-  yet: the key encoding, the key condition and the writes read one attribute of
-  each part (`hashName`, `rangeName`). Until they read the lists, a global index
-  with more than one attribute in a part is rejected, never reduced to one
-  attribute: `rejectMultiAttribute` (D3), a stopgap that is not a divergence
-  from DynamoDB and is removed with the storage. A table built by the pieces of
-  core without `ValidateCreate` fails the writes of such an index
-  (`keySchema.getKeyValue`).
+  one in the order of the request.
+  - The stored key of an index entry is the encoding of each attribute in
+    schema order, hash attributes first. Each encoded part is prefix-free (S
+    and B end with `0x00 0x01`, an N ends with its terminator), so the keys
+    that start with the encoding of a leading run of attributes are one run of
+    the sorted keys, and the order of two keys is the order of the tuples.
+  - A Query seeks the hash attributes plus the leading range attributes that
+    have an equality (`keyPrefix`); the condition on the next range attribute
+    is evaluated on each key of the run. The key condition rules (equality on
+    every hash attribute, equalities on a leading run of range attributes and
+    one condition on the next) and their error texts are
+    `interpreter.ValidateKeyCondition`, which words a schema with one
+    attribute per part as before.
+  - An item that lacks any key attribute is not in the index. A write checks
+    every attribute in schema order (type, empty value, size), then the
+    attributes of a part together: Local limits the hash attributes of an
+    index to 2048 bytes together and the range attributes to 1024
+    (`aggregateKeySize`). An S and a B count their bytes and an N counts its
+    DynamoDB size (`numberBytes`), and the error names only the attributes
+    the item has. Only a put (also in a batch or a transaction) checks the
+    sum: an `UpdateItem` or a transaction `Update` that pushes a part over the
+    limit succeeds and the item stays in the index, and so does a backfill by
+    `UpdateTable`, as on Local. The error is an `*aggregateKeySizeError`
+    (Local's text plus detail), and `errors.Is(err, ErrIndexKeySize)` holds.
+  - `LastEvaluatedKey` holds every attribute of the index key and of the
+    table key.
 - **Why:** keys must sort the way DynamoDB sorts them, and two different keys
   must never collide.
 - **Check:** does new code split, parse or concatenate key strings instead of

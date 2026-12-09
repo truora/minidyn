@@ -11,8 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// DynamoDB validates ReturnConsumedCapacity against its enum before anything else, on every
-// operation that accepts it, and matches the value case sensitively.
+// minidyn rejects a ReturnConsumedCapacity outside the enum the API reference lists (DynamoDB
+// Local accepts any value), on every operation that accepts it, once nothing else in the request
+// fails, and matches the value case sensitively.
 func TestReturnConsumedCapacityOutsideEnumIsRejected(t *testing.T) {
 	ops := map[string]func(client *Client, mode dynamodbtypes.ReturnConsumedCapacity) error{
 		"GetItem": func(client *Client, mode dynamodbtypes.ReturnConsumedCapacity) error {

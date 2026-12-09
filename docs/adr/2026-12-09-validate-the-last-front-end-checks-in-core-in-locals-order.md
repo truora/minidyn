@@ -100,6 +100,15 @@ shared `validateWriteLegacyParameters` (renamed from `validateUpdateLegacyParame
 parameters in that error are listed as Local does, `AttributeUpdates`, `Expected`,
 `ConditionalOperator`, which also corrects UpdateItem's order.
 
+**Update 2026-12-09 (#448):** point 3 no longer has an exception. A BatchWriteItem reports an
+invalid `ReturnConsumedCapacity` after the whole batch validated and the emulated failure, right
+before its writes; a TransactWriteItems reports it once its writes and conditions have passed and
+before it commits (the undo log rewinds them), so a transaction condition failure
+(`TransactionCanceledException`) wins. A `ClientRequestToken` replay with an invalid value is
+rejected as well, because the replay's answer reports capacity, while Local replays it. The emulated
+failure now comes before the value on these two operations, as on the others. Open divergence left:
+#446.
+
 ## References
 
 - `core/table.go` — `ValidateWriteValues`, `inItemTurn`, `LabeledWriteExpressionsFor`, the

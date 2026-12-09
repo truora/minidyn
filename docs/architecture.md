@@ -739,8 +739,9 @@ ADRs for the layers:
     an update. `Put`, `Update` and `Delete` run
     `core.ValidateReturnConsumedCapacity` right before they write, and the
     front ends report it after a `GetItem`, `Query`, `Scan`, `BatchGetItem` or
-    `TransactGetItems` read has answered (D12). A batch or transaction write
-    keeps reading it first (#448).
+    `TransactGetItems` read has answered (D12). A `BatchWriteItem` reports it
+    right before its writes, and a `TransactWriteItems` once its writes and
+    conditions have passed, before it commits (#448).
   - UpdateItem, PutItem and DeleteItem: the names or values sent with no
     expression come before the legacy parameters, and a legacy parameter next
     to an expression is Local's own error (D3).
@@ -763,9 +764,7 @@ ADRs for the layers:
     expression's error and comes before a legacy parameter
     (`AttributeUpdates`, `Expected`, `ConditionalOperator`).
   - Still open: a BatchGetItem keeps the front-end pre-check
-    (`core.ValidateProjectionAttributes`, before the table lookup; #446); the
-    `ReturnConsumedCapacity` of a BatchWriteItem or TransactWriteItems is read
-    before the items (#448).
+    (`core.ValidateProjectionAttributes`, before the table lookup; #446).
 
   The overlap or conflict of an update's targets (#435) is reported ahead of
   an unused name or value, and, in a transaction, ahead of the table and the
@@ -1164,9 +1163,11 @@ ADRs for the layers:
       themselves (`core.ValidateReturnConsumedCapacity`) after the condition
       and the evaluation of the update, right before they write, and the front end reports it after a
       read (`GetItem`, `Query`, `Scan`, `BatchGetItem`, `TransactGetItems`)
-      has answered without error. A `BatchWriteItem` and a
-      `TransactWriteItems` are the exception: they still reject it first,
-      before their items (#448);
+      has answered without error. A `BatchWriteItem` reports it after the
+      whole batch validated, right before the writes, and a
+      `TransactWriteItems` after its writes and conditions passed, before
+      they are committed (the undo log rewinds them; a `ClientRequestToken`
+      replay is rejected by it too, as its answer reports capacity) (#448);
     - it measures item sizes before and after the write through `capacity`
       (`server/capacity.go`, `aws-v2/client/capacity.go`), and bills a
       `Query` or `Scan` from the items `SearchData` read
@@ -1212,11 +1213,10 @@ ADRs for the layers:
   fail, so there is no parity case.
   [ADR](adr/2026-11-28-check-emulated-failures-first-in-table-operations.md).
 - **Batches and transactions (#275):** these check, in order, the input shape,
-  `ReturnConsumedCapacity`, the emulated failure, then each request or item;
-  `BatchGetItem` and `TransactGetItems` reject an invalid
-  `ReturnConsumedCapacity`, which Local never checks, only after the failure and
-  every item, when nothing else failed (#243); Local answers a missing table or
-  key first.
+  the emulated failure, then each request or item; an invalid
+  `ReturnConsumedCapacity`, which Local never checks, is rejected only after
+  the failure and every item, when nothing else failed (#243, #448); Local
+  answers a missing table or key first.
   A `BatchGetItem`'s legacy parameters (#156) are part of its input shape, so
   they are checked before the emulated failure:
   Local reports the mixed-parameter error before everything and ignores an
@@ -1233,7 +1233,7 @@ ADRs for the layers:
   `ClientRequestToken` lookup, so a repeated token with other parameters is an
   `IdempotentParameterMismatchException` first. A `ClientRequestToken` that is
   set and empty or over 36 UTF-16 code units (#319) is rejected right after
-  the count, before `ReturnConsumedCapacity`
+  the count, before the emulated failure
   (`core.ValidateClientRequestToken`; the empty one is a divergence from
   Local, which accepts it: the API reference gives a length of 1 to 36). For
   `TransactGetItems` the input shape is the count (`core.ValidateTransactGetCount`:
@@ -1257,7 +1257,10 @@ ADRs for the layers:
   emulated failure and before the mode. DynamoDB Local ignores an
   invalid `ReturnConsumedCapacity` on every operation (see `e2e/README.md`), so
   the order of the mode against the items of a batch or a transaction is
-  pinned by unit tests only (#448).
+  pinned by parity cases that pair it with another error
+  (`TestE2E_BatchTransactWriteCapacityModeIsCheckedLast`, #448), and by unit
+  tests for what follows: a valid request with a bad mode, a transaction
+  rewound, a replay.
   `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
   after the failure, as in the single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.

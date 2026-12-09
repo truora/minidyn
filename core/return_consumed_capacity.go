@@ -7,8 +7,9 @@ import "fmt"
 // minidyn rejects it, as the docs say, only when nothing else in the request would fail (#243):
 // PutItem, UpdateItem and DeleteItem run it right before the write, after the condition and the
 // evaluation of the update, a front end reads the others with the mode (capacity.ParseMode) and
-// reports it once they have answered, and a BatchWriteItem or TransactWriteItems still reads it
-// first (#448). The mode itself is the front end's (D12).
+// reports it once they have answered, and a BatchWriteItem or TransactWriteItems reports it after
+// every other check, right before the writes of a batch and before a transaction commits (#448).
+// The mode itself is the front end's (D12).
 func ValidateReturnConsumedCapacity(value *string) error {
 	if value == nil {
 		return nil

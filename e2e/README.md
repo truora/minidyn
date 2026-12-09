@@ -619,7 +619,15 @@ engine's behavior separately:
   (`TestE2E_UpdateTableIndexCapacityOnDemand`), and going back to provisioned
   with an index that has no capacity gets "No provisioned throughput specified
   for the global secondary index"
-  (`TestE2E_UpdateTableProvisionedNeedsIndexCapacity`). The texts are borrowed
+  (`TestE2E_UpdateTableProvisionedNeedsIndexCapacity`). When the request
+  changes indexes, Local gives that text itself, after the capacity of the
+  index updates, the attribute definitions and the limit of 20 global indexes,
+  and before the capacity of an index to create and of the table
+  (`TestE2E_UpdateTableProvisionedKeptIndexes`); without index changes Local
+  goes straight to the table and answers a 500 when its capacity is fine, so
+  minidyn's answer there is its own. Local also answers a 500 for the delete of
+  the only kept index, or of one index with the update of the other, when the
+  table's capacity is fine: minidyn accepts both. The texts are borrowed
   from the conditions DynamoDB gives them for, so the minidyn-only detail after
   ` | ` says what happened. The one-sided limit on `UpdateTable` is no longer
   one of these: the documentation allows it (see above).

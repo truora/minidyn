@@ -598,8 +598,13 @@ ADRs for the layers:
     accepted, and the last entry wins. Then, when it creates an index, the
     number of global indexes (#342): a table that has 20 can't take another
     (`LimitExceededException`, "Number of global secondary indexes exceeds
-    per-table limit"; the one-index-per-request check came before). Then each
-    index to create: its capacity (on a provisioned table), name (3 to 255
+    per-table limit"; the one-index-per-request check came before). Then, when
+    the table goes back to provisioned and the request changes indexes, the
+    indexes it keeps without capacity (#434, `validateKeptIndexes`: "No
+    provisioned throughput specified for the global secondary index"); with no
+    index changes Local goes straight to the table, and a kept index with a
+    fine table capacity is a Local 500, so minidyn's own check stays last
+    there. Then each index to create: its capacity (on a provisioned table), name (3 to 255
     letters, digits, `_`, `-`, `.`), projection (as below), key schema shape and
     key attributes. Then the settings of the table (capacity, then the
     on-demand limits). A problem with an index change is reported ahead of one

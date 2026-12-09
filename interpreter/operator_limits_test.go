@@ -8,6 +8,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestHasUpdateTargetProblem(t *testing.T) {
+	t.Parallel()
+
+	names := map[string]string{"#a": "a"}
+
+	require.True(t, HasUpdateTargetProblem(nil, "SET a = :v, a.b = :v"))
+	require.True(t, HasUpdateTargetProblem(nil, "a = :v", "SET a[0] = :v, a.b = :v"))
+	require.True(t, HasUpdateTargetProblem(names, "REMOVE #a, a.b"))
+	require.False(t, HasUpdateTargetProblem(nil, "SET a = :v, b = :v"))
+	require.False(t, HasUpdateTargetProblem(nil, "", "a = :v", "a, a.b"))
+	require.False(t, HasUpdateTargetProblem(nil, "SET a = , a.b = :v"))
+	require.False(t, HasUpdateTargetProblem(nil))
+}
+
 func TestHasOperatorLimitExceeded(t *testing.T) {
 	t.Parallel()
 

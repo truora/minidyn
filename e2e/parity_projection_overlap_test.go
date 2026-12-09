@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -178,8 +179,7 @@ var updateConflictTexts = []string{
 // Two targets of an update that step into the same parent once as a list and once as a map
 // conflict, with the text of the overlap but "conflict" (#435), in the walk of the overlap: the
 // targets from the last to the first, an undeclared #name of a target first, the targets before the
-// operands. Not compared: the unused names and values, which UpdateItem still reports before the
-// expression's own problems whatever they are (#243).
+// operands. The unused names and values are in TestE2E_UpdateTargetConflictNamesValues.
 func TestE2E_UpdateTargetConflict(t *testing.T) {
 	key := ekItem{"pk": ekS("a"), "sk": ekS("1")}
 	values := func(text string) ekItem {
@@ -226,6 +226,200 @@ func TestE2E_UpdateTargetConflict(t *testing.T) {
 				}
 
 				return sb.String()
+			}))
+		})
+	}
+}
+
+// The overlap or the conflict of the targets of an update against the names and the values the
+// request carries without the expression using them, and against the ones it uses without the
+// request declaring them (#435). UpdateItem and the Update of TransactWriteItems both walk the
+// expression first, so the overlap or the conflict is reported before an unused name or value.
+func TestE2E_UpdateTargetConflictNamesValues(t *testing.T) {
+	key := ekItem{"pk": ekS("a"), "sk": ekS("1")}
+	v := ekItem{":v": ekS("x")}
+	vu := ekItem{":v": ekS("x"), ":u": ekS("y")}
+	nu := map[string]string{"#u": "u"}
+	nca := map[string]string{"#a": "a", "#u": "u"}
+
+	type send struct {
+		text   string
+		names  map[string]string
+		values ekItem
+	}
+
+	overlap, conflict := "SET a = :v, a.b = :v", "SET a[0] = :v, a.b = :v"
+	cases := []send{
+		// an unused name, an unused value, and both
+		{overlap, nu, v},
+		{conflict, nu, v},
+		{overlap, nil, vu},
+		{conflict, nil, vu},
+		{overlap, nu, vu},
+		{conflict, nu, vu},
+		{"REMOVE a, a.b", nu, nil},
+		{"REMOVE a[0], a.b", nu, nil},
+		{"SET a = :v REMOVE a.b", nu, vu},
+		{"SET a[0] = :v REMOVE a.b", nu, vu},
+		{"ADD a :v, a.b :v", nu, vu},
+		{"ADD a[0] :v, a.b :v", nu, vu},
+		// a name that is used, with another that is not
+		{"SET #a = :v, a.b = :v", map[string]string{"#a": "a"}, v},
+		{"SET #a = :v, a.b = :v", nca, v},
+		{"SET #a[0] = :v, a.b = :v", nca, vu},
+		{"SET #a.b = :v, #a[0] = :v", nca, v},
+		// an undefined name or value: the targets are walked first, the operands after
+		{"SET a[0] = :w, a.b = :v", nil, v},
+		{"SET a = :v, a.b = :w", nil, v},
+		{"SET a = :w, a.b = :w", nil, v},
+		{"SET #x = :v, a[0] = :v, a.b = :v", nil, v},
+		{"SET a[0] = :v, a.b = :v, #x = :v", nil, v},
+		{"SET a[0] = :v, #x = :v, a.b = :v", nu, v},
+		{"SET a = :v, a.b = :v, #x = :v", nil, v},
+		{"SET a = :v, #x = :v, a.b = :v", nil, vu},
+		{"SET a[0] = :w, a.b = :v", nu, vu},
+		{"SET a = :w, a.b = :v", nu, vu},
+		{"SET a[0] = :v, a.b = :v", nil, nil},
+		{"SET a = :v, a.b = :v", nil, nil},
+		{"SET a[0] = #x, a.b = :v", nil, v},
+		{"SET a = :v, a.b = #x.c", nil, v},
+		{"SET a[0] = a.b, c = :w", nil, v},
+		{"SET a = a.b, c = :v", nil, vu},
+	}
+
+	sends := map[string]func(ctx context.Context, c *dynamodb.Client, s send) error{
+		"UpdateItem": func(ctx context.Context, c *dynamodb.Client, s send) error {
+			_, err := c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+				TableName: aws.String(emptyKeyTable), Key: key, UpdateExpression: &s.text,
+				ExpressionAttributeNames: s.names, ExpressionAttributeValues: s.values,
+			})
+
+			return err
+		},
+		"TransactUpdate": func(ctx context.Context, c *dynamodb.Client, s send) error {
+			_, err := c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{{
+				Update: &dynamodbtypes.Update{
+					TableName: aws.String(emptyKeyTable), Key: key, UpdateExpression: &s.text,
+					ExpressionAttributeNames: s.names, ExpressionAttributeValues: s.values,
+				},
+			}}})
+
+			return err
+		},
+	}
+
+	for name, fn := range sends {
+		t.Run(name, func(t *testing.T) {
+			RunE2E(t, voRun(func(ctx context.Context, c *dynamodb.Client) string {
+				var sb strings.Builder
+
+				for _, s := range cases {
+					got := fuzzErrString(fn(ctx, c, s))
+
+					// the pair Local names for more than two targets is its own (#341); more than one comma
+					// counts more than two targets, which assumes no function call (whose arguments have
+					// commas) among the cases
+					if i := strings.Index(got, "path one"); i >= 0 && strings.Count(s.text, ",") > 1 {
+						got = got[:i]
+					}
+
+					sb.WriteString(s.text + " " + sortedNames(s.names) + " " + strconv.Itoa(len(s.values)) + " => " + got + "\n")
+				}
+
+				return sb.String()
+			}))
+		})
+	}
+}
+
+// An overlap, with an unused name, in the Update of a TransactWriteItems against the table and the
+// key of that item, and as the second item of two (#435). The pre-check of the items must leave the
+// overlap to the core, which reports the table and the key before it.
+func TestE2E_UpdateTargetConflictTransactOrder(t *testing.T) {
+	tbl, missing := aws.String(emptyKeyTable), aws.String("no-such-table")
+	okKey := ekItem{"pk": ekS("a"), "sk": ekS("1")}
+	text, names := "SET a = :v, a.b = :v", map[string]string{"#u": "u"}
+	values := ekItem{":v": ekS("x")}
+
+	update := func(table *string, key ekItem) dynamodbtypes.TransactWriteItem {
+		return dynamodbtypes.TransactWriteItem{Update: &dynamodbtypes.Update{
+			TableName: table, Key: key, UpdateExpression: &text,
+			ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+		}}
+	}
+
+	valid := dynamodbtypes.TransactWriteItem{Update: &dynamodbtypes.Update{
+		TableName: tbl, Key: ekItem{"pk": ekS("b"), "sk": ekS("1")}, UpdateExpression: aws.String("SET c = :v"),
+		ExpressionAttributeValues: values,
+	}}
+	check := dynamodbtypes.TransactWriteItem{ConditionCheck: &dynamodbtypes.ConditionCheck{
+		TableName: tbl, Key: ekItem{"pk": ekS("c"), "sk": ekS("1")}, ConditionExpression: aws.String("attribute_not_exists(pk)"),
+	}}
+
+	steps := []struct {
+		name  string
+		items []dynamodbtypes.TransactWriteItem
+	}{
+		{"SecondItemAfterUpdate", []dynamodbtypes.TransactWriteItem{valid, update(tbl, okKey)}},
+		{"SecondItemAfterConditionCheck", []dynamodbtypes.TransactWriteItem{check, update(tbl, okKey)}},
+	}
+
+	// The table and the key, with and without the unused name, on a transaction and on UpdateItem.
+	targets := []struct {
+		name  string
+		table *string
+		key   ekItem
+	}{
+		{"MissingTable", missing, okKey},
+		{"MissingKeyAttribute", tbl, ekItem{"pk": ekS("a")}},
+		{"BadKeyType", tbl, ekItem{"pk": ekS("a"), "sk": voN("1")}},
+	}
+
+	for _, tg := range targets {
+		for _, withName := range []bool{true, false} {
+			suffix := "NoUnusedName"
+			if withName {
+				suffix = "UnusedName"
+			}
+
+			// Local reports the overlap of a transaction's Update before its table and its key, minidyn
+			// after them (#444). UpdateItem matches.
+			t.Run("Transact"+tg.name+suffix, func(t *testing.T) {
+				RunE2EKnown(t, "#444", voRun(func(ctx context.Context, c *dynamodb.Client) string {
+					u := update(tg.table, tg.key)
+					if !withName {
+						u.Update.ExpressionAttributeNames = nil
+					}
+
+					_, err := c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []dynamodbtypes.TransactWriteItem{u}})
+
+					return fuzzErrString(err)
+				}))
+			})
+
+			t.Run("UpdateItem"+tg.name+suffix, func(t *testing.T) {
+				RunE2E(t, voRun(func(ctx context.Context, c *dynamodb.Client) string {
+					in := &dynamodb.UpdateItemInput{
+						TableName: tg.table, Key: tg.key, UpdateExpression: &text, ExpressionAttributeValues: values,
+					}
+					if withName {
+						in.ExpressionAttributeNames = names
+					}
+
+					_, err := c.UpdateItem(ctx, in)
+
+					return fuzzErrString(err)
+				}))
+			})
+		}
+	}
+
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			RunE2E(t, voRun(func(ctx context.Context, c *dynamodb.Client) string {
+				_, err := c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: s.items})
+
+				return fuzzErrString(err)
 			}))
 		})
 	}

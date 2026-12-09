@@ -119,6 +119,23 @@ func TestValidateExpressionAttributesLeavesToTheCore(t *testing.T) {
 		"ExpressionAttributeNames can only be specified when using expressions | keys: {#u}")
 }
 
+// Two targets of an update that overlap or conflict are reported by the core ahead of an unused
+// name or value (#435), so the pre-check stays silent for them, and still reports an unused one
+// for targets that are fine.
+func TestValidateExpressionAttributesUpdateTargetsSilenceUnused(t *testing.T) {
+	names, values := map[string]string{"#u": "u"}, []string{":v", ":u"}
+
+	require.NoError(t, ValidateExpressionAttributes(0, names, []string{":v"}, "SET a = :v, a.b = :v"))
+	require.NoError(t, ValidateExpressionAttributes(0, nil, values, "SET a[0] = :v, a.b = :v"))
+	require.NoError(t, ValidateExpressionAttributes(0, names, values, "REMOVE a, a.b", "c = :v"))
+	require.NoError(t, ValidateExpressionAttributes(0, map[string]string{"#a": "a"}, []string{":v", ":u"}, "SET #a = :v, a.b = :v"))
+
+	requireAttrValidation(t, ValidateExpressionAttributes(0, names, []string{":v"}, "SET a = :v, b = :v"),
+		"Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}")
+	requireAttrValidation(t, ValidateExpressionAttributes(0, nil, values, "SET a = :v, b = :v"),
+		"Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}")
+}
+
 // An expression over the operator limits is reported later by the core, ahead of an unused name,
 // so the pre-check stays silent for it (#387). A projection has no operators to count, so the same
 // unused name is reported.

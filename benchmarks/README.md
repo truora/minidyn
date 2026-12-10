@@ -27,6 +27,25 @@ Profile one case with
 `go test ./benchmarks -run '^$' -bench 'Ops/QueryPartition/items=10000' -cpuprofile cpu.out`
 and `go tool pprof -top -cum benchmarks.test cpu.out`.
 
+## The server front end
+
+`BenchmarkServerOps` (`server_bench_test.go`) runs the same operations on
+`server.Client`, the engine behind the HTTP server, called directly: no HTTP
+and no JSON. Its sub-benchmarks have the names of their `BenchmarkOps`
+counterparts (`PutItemOverwrite`, `GetItem`, `UpdateItemCounter`,
+`PutItemNewThenDelete`, `QueryPartition`, `QueryGSI`, `ScanFilterFullTable`,
+`BatchGetItem25`, `TransactWritePutUpdate`), so the two outputs pair up once
+the `BenchmarkOps` and `BenchmarkServerOps` prefix is made the same before
+benchstat reads them; `BatchWriteItem25` and `TransactGet` exist only here.
+They are the baseline for unifying the two front ends (#456): the allocs/op
+and B/op of a refactoring must not rise on either.
+
+```bash
+go test ./benchmarks -run '^$' -bench ServerOps -benchmem -count 10
+```
+
+`TestServerOpsRun` keeps them working in the normal test suite.
+
 ## Scaling check
 
 `TestScaling` measures every operation on 1,000 and 10,000 items and fails if

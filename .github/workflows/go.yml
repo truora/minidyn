@@ -46,6 +46,12 @@ jobs:
     - name: Tools
       run: go test ./tools/...
 
+    # The exact allocation count of every operation, compared without the race detector (which
+    # allocates). CI is set here, so a toolchain with no line in testdata/allocs.golden fails
+    # instead of being skipped: add its lines with -update.
+    - name: Allocation counts
+      run: go test ./server ./aws-v2/client -run TestAllocationCounts -count=1
+
     # server/requests.go is generated from the SDK's input shapes; after an SDK bump it must be
     # regenerated (go run ./tools/generate_requests), or the server silently drops new fields.
     - name: Generated requests are up to date
@@ -90,8 +96,10 @@ jobs:
       with:
         go-version: '1.27'
 
+    # The allocation counts of 386 are not in testdata/allocs.golden (and CI would fail their
+    # absence), so that test is left to the amd64 job.
     - name: Test with a 32-bit int
-      run: GOARCH=386 go test $(go list ./... | grep -v -E '/(e2e|tools)(/|$)')
+      run: GOARCH=386 go test -skip TestAllocationCounts $(go list ./... | grep -v -E '/(e2e|tools)(/|$)')
 
   # minidyn for JavaScript (wasm/): the glue is tested with both toolchains, the packages TinyGo
   # can build run their tests under it, and the module must build.

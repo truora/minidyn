@@ -1,0 +1,17 @@
+# Allocations per operation, by toolchain. Regenerate the lines of yours with
+# go test ./aws-v2/client -run TestAllocationCounts -update
+# For another architecture: GOARCH=amd64 go test ./aws-v2/client -run TestAllocationCounts -update
+amd64-go1.27 BatchWriteItem 1377
+amd64-go1.27 DeleteItem 52
+amd64-go1.27 GetItem 22
+amd64-go1.27 PutItem 37
+amd64-go1.27 Query 282
+amd64-go1.27 TransactWriteItems 1349
+amd64-go1.27 UpdateItem 118
+arm64-go1.27 BatchWriteItem 1377
+arm64-go1.27 DeleteItem 52
+arm64-go1.27 GetItem 22
+arm64-go1.27 PutItem 37
+arm64-go1.27 Query 282
+arm64-go1.27 TransactWriteItems 1349
+arm64-go1.27 UpdateItem 118

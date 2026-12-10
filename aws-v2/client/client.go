@@ -3,10 +3,8 @@ package client
 import (
 	"context"
 	"errors"
-	"maps"
 	"math"
 	"reflect"
-	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/interpreter"
 	mtypes "github.com/truora/minidyn/types"
 )
@@ -326,7 +325,7 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 		return nil, mapKnownError(err)
 	}
 
-	if err := newTable.SetCreateAttributeDefinitions(mapDynamoToTypesAttributeDefinitionSlice(input.AttributeDefinitions)); err != nil {
+	if err := newTable.SetCreateAttributeDefinitions(sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions)); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -344,8 +343,8 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	}
 
 	if err := newTable.AddIndexes(
-		mapDynamoToTypesGlobalSecondaryIndexes(input.GlobalSecondaryIndexes),
-		mapDynamoToTypesLocalSecondaryIndexes(input.LocalSecondaryIndexes),
+		sdkmap.FromSDKGlobalSecondaryIndexes(input.GlobalSecondaryIndexes),
+		sdkmap.FromSDKLocalSecondaryIndexes(input.LocalSecondaryIndexes),
 	); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -363,7 +362,7 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 
 // DeleteTable deletes a table
 func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteTableOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.DeleteTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteTableInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -399,7 +398,7 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 // UpdateTable update a table
 func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateTableOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.UpdateTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.UpdateTableInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -428,7 +427,7 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 
 // DescribeTable returns information about the table
 func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTableInput, ops ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.DescribeTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DescribeTableInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -477,7 +476,7 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 
 // PutItem mock response for dynamodb
 func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.PutItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.PutItemInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -530,7 +529,7 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 
 // DeleteItem mock response for dynamodb
 func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.DeleteItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteItemInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -590,7 +589,7 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 
 // UpdateItem mock response for dynamodb
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.UpdateItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.UpdateItemInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -655,7 +654,7 @@ func updateItemLegacy(input *dynamodb.UpdateItemInput) mtypes.LegacyParameters {
 
 // GetItem mock response for dynamodb
 func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.GetItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.GetItemInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -741,7 +740,7 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 
 // Query mock response for dynamodb
 func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.QueryInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.QueryInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -821,7 +820,7 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 
 // Scan mock scan operation
 func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
-	input = withTableARN(orEmpty(input), func(in *dynamodb.ScanInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.ScanInput) **string { return &in.TableName })
 
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
@@ -949,7 +948,7 @@ func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWrite
 
 	input = withBatchWriteTableARNs(input)
 
-	emulation := fd.batchEmulationLocked(tableNames(input.RequestItems)...)
+	emulation := fd.batchEmulationLocked(sdkmap.TableNames(input.RequestItems)...)
 	if emulation.failErr != nil {
 		return nil, emulation.failErr
 	}
@@ -1062,10 +1061,6 @@ func batchWriteTarget(table string, req types.WriteRequest) capacity.WriteTarget
 	return capacity.WriteTarget{Table: table, Kind: capacity.WriteCheck}
 }
 
-func tableNames[V any](requestItems map[string]V) []string {
-	return slices.Sorted(maps.Keys(requestItems))
-}
-
 func batchWriteRequestKey(req types.WriteRequest) map[string]types.AttributeValue {
 	if req.PutRequest != nil {
 		return req.PutRequest.Item
@@ -1090,8 +1085,8 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 
 	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
 	// own. One table named twice is read entry by entry and answered once, by its name (#348).
-	refs := tableNames(input.RequestItems)
-	names := batchTableNames(input.RequestItems)
+	refs := sdkmap.TableNames(input.RequestItems)
+	names := sdkmap.BatchTableNames(input.RequestItems)
 	entries := batchGetEntries(refs, input.RequestItems)
 
 	// DynamoDB Local reads the names sent with no projection of any entry before anything else
@@ -1212,18 +1207,6 @@ func withUnprocessedKeys(unprocessed map[string]types.KeysAndAttributes, tableNa
 	return again
 }
 
-// batchTableNames lists the table of each entry of a batch, by name, once each.
-func batchTableNames[V any](requestItems map[string]V) []string {
-	names := make([]string, 0, len(requestItems))
-	for ref := range requestItems {
-		names = append(names, core.TableNameOf(ref))
-	}
-
-	slices.Sort(names)
-
-	return slices.Compact(names)
-}
-
 // validateBatchGetKeys runs the checks DynamoDB makes on the keys of a BatchGetItem before it looks
 // at any of them (core.ValidateBatchGetKeys), and returns the keys it mapped, by the reference of
 // each entry, for the read.
@@ -1244,10 +1227,10 @@ func validateBatchGetKeys(requestItems map[string]types.KeysAndAttributes) (map[
 	}
 
 	// the entries of one table, by its name and by its ARN, are one list of keys for the duplicates
-	if len(batchTableNames(requestItems)) < len(requestItems) {
+	if len(sdkmap.BatchTableNames(requestItems)) < len(requestItems) {
 		merged := make(map[string][]map[string]*mtypes.Item, len(requestItems))
 
-		for _, ref := range tableNames(requests) {
+		for _, ref := range sdkmap.TableNames(requests) {
 			name := core.TableNameOf(ref)
 			merged[name] = append(merged[name], requests[ref]...)
 		}
@@ -1503,7 +1486,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	// A transaction that does not apply is rolled back, whatever stopped it.
 	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run, undo)
 	if execErr == nil && cancel.Failed() {
-		execErr = newTransactionCanceledError(&cancel)
+		execErr = sdkmap.TransactionCanceled(&cancel, sdkmap.EmptyAsMap)
 	}
 
 	if execErr == nil && modeErr != nil {
@@ -2052,60 +2035,17 @@ func transactFailure(kind core.TransactItemKind, opErr error) (core.Cancellation
 	return core.CancellationReason{}, false, mapKnownError(opErr)
 }
 
-// newTransactionCanceledError is the TransactionCanceledException for the items that failed.
-func newTransactionCanceledError(cancel *core.TransactCancellation) error {
-	reasons := cancel.Reasons()
-	out := make([]types.CancellationReason, len(reasons))
-
-	for i, r := range reasons {
-		out[i] = types.CancellationReason{Code: aws.String(r.Code)}
-
-		if r.Message != "" {
-			out[i].Message = aws.String(r.Message)
-		}
-
-		if r.Item != nil {
-			out[i].Item = mapTypesToDynamoMapItem(r.Item)
-		}
-	}
-
-	return &types.TransactionCanceledException{
-		Message:             aws.String(cancel.Message()),
-		CancellationReasons: out,
-	}
-}
-
-// withTableARN returns input with the name of the table an ARN stands for in place of the ARN: a
-// table is named by its ARN wherever DynamoDB takes a table name (#348). Everything after it, the
-// failures armed for the table, the lookup, the capacity and the names in the answer, goes by the
-// name of the table, as DynamoDB Local answers. What is not the ARN of a table is left as it is, for
-// the check of the name to report. input is not changed: a request that names its table by ARN is
-// copied.
-func withTableARN[T any](input *T, table func(*T) **string) *T {
-	name := aws.ToString(*table(input))
-
-	resolved := core.TableNameOf(name)
-	if resolved == name {
-		return input
-	}
-
-	out := *input
-	*table(&out) = &resolved
-
-	return &out
-}
-
 // withBatchWriteTableARNs names the tables of a BatchWriteItem by their names, where the request
 // names them by ARN. A table named twice, by its name and by an ARN, is one table with the requests
 // of both, so its keys are compared with each other. DynamoDB Local keeps them apart (#348).
 func withBatchWriteTableARNs(input *dynamodb.BatchWriteItemInput) *dynamodb.BatchWriteItemInput {
-	if !namesATableARN(input.RequestItems) {
+	if !sdkmap.NamesATableARN(input.RequestItems) {
 		return input
 	}
 
 	requests := make(map[string][]types.WriteRequest, len(input.RequestItems))
 
-	for _, ref := range tableNames(input.RequestItems) {
+	for _, ref := range sdkmap.TableNames(input.RequestItems) {
 		name := core.TableNameOf(ref)
 
 		if reqs, merged := requests[name]; merged {
@@ -2125,32 +2065,11 @@ func withBatchWriteTableARNs(input *dynamodb.BatchWriteItemInput) *dynamodb.Batc
 // names a table by its ARN, by the reference the request wrote, as Local does. It comes before the
 // entries of one table are merged, where an empty list would go away in the other.
 func validateBatchWriteLists(requestItems map[string][]types.WriteRequest) error {
-	if !namesATableARN(requestItems) {
+	if !sdkmap.NamesATableARN(requestItems) {
 		return nil
 	}
 
-	return mapKnownError(core.ValidateBatchWriteLists(listLengths(requestItems)))
-}
-
-// listLengths is the length of the list of each entry of a batch.
-func listLengths[V any](requestItems map[string][]V) map[string]int {
-	lengths := make(map[string]int, len(requestItems))
-	for ref, list := range requestItems {
-		lengths[ref] = len(list)
-	}
-
-	return lengths
-}
-
-// namesATableARN reports whether a key of a batch is the ARN of a table.
-func namesATableARN[V any](requestItems map[string]V) bool {
-	for ref := range requestItems {
-		if core.TableNameOf(ref) != ref {
-			return true
-		}
-	}
-
-	return false
+	return mapKnownError(core.ValidateBatchWriteLists(sdkmap.ListLengths(requestItems)))
 }
 
 // withTransactWriteTableARNs names the table of every operation of a TransactWriteItems by its

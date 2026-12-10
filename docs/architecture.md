@@ -89,26 +89,36 @@ ADRs for the layers:
 
 ## 2. Decisions
 
-### D1. DynamoDB's documented behavior is the reference
+### D1. DynamoDB's behavior is the reference: recorded, then documented
 
 - **Decision:** minidyn copies DynamoDB, using this order of authority:
-  1. The **AWS documentation** (API reference and developer guide).
+  0. **Behavior recorded on real DynamoDB**: a `tools/probe-real` case whose
+     requests, responses and date are kept under `docs/verification/`. Each
+     claim is repeated, and a control fails alone. One request is not a record.
+  1. The **AWS documentation** (API reference and developer guide), where no
+     record exists.
   2. **DynamoDB Local**, where the docs are silent. This is what the e2e suite
      compares against.
-  3. minidyn's own choice, only when neither source decides. Comment the
-     choice at the site and cover it with a unit test.
+  3. minidyn's own choice, only when none of these decides, or when real
+     DynamoDB gives no fixed answer. Where one of its answers is always legal,
+     choose that one. Comment the choice at the site and cover it with a unit
+     test.
 
-  When the docs and Local disagree, follow the docs:
+  When the reference minidyn follows and Local disagree:
   - Write a parity test that asserts each engine's behavior separately, so
     the harness checks the divergence on every run. Such a test needs no
     `knownIssue` marker. #153 is the one entry that still carries one.
   - Record it under "Intentional divergences" in `e2e/README.md`, citing the
-    doc.
+    record or, when there is none, the doc.
 - **Why:** users test code that will run against real DynamoDB. Local has
-  quirks that real DynamoDB does not have (#153).
-- **Check:** does any behavior that differs from Local cite a doc and appear
-  under "Intentional divergences"?
-- **ADR:** [`2026-11-07-follow-the-aws-docs-before-dynamodb-local.md`](adr/2026-11-07-follow-the-aws-docs-before-dynamodb-local.md)
+  quirks that real DynamoDB does not have, and the documentation is not always
+  what the service does: `CONVERT` (#338) and the 1 MiB expression limit (#386)
+  go Local's way on real DynamoDB, and #153 has no fixed answer
+  ([`docs/verification/real-dynamodb-2026-12-10.md`](verification/real-dynamodb-2026-12-10.md)).
+- **Check:** does any behavior that differs from Local cite a record or a doc
+  and appear under "Intentional divergences"? Does it contradict a record?
+- **ADR:** [`2026-12-10-follow-verified-dynamodb-behavior-before-the-docs.md`](adr/2026-12-10-follow-verified-dynamodb-behavior-before-the-docs.md),
+  which supersedes [`2026-11-07-follow-the-aws-docs-before-dynamodb-local.md`](adr/2026-11-07-follow-the-aws-docs-before-dynamodb-local.md)
 
 ### D2. Behavior lives in `core`; front ends stay thin and symmetric
 

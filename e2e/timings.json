@@ -102,6 +102,7 @@
   "TestE2E_QuerySeek": 2.3,
   "TestE2E_RangeKeyOrder": 2.7,
   "TestE2E_RawTransactConditionCheckWithoutExpression": 0.5,
+  "TestE2E_RawTransactConditionCheckWithoutExpressionToken": 0.3,
   "TestE2E_RawTransactWriteLegacyMembers": 0.4,
   "TestE2E_ReadCapacityBillsItemsRead": 28,
   "TestE2E_ResponseShape": 3.2,

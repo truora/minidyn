@@ -1412,46 +1412,6 @@ func transactWriteTableNames(items []types.TransactWriteItem) []string {
 	return names
 }
 
-// prepareTransact checks the tables of the items of a transaction and starts recording their
-// writes for rollback (core.Undo); the caller releases it. The second
-// operation on one item is found while the items are applied (core.ApplyTransactWrite). Callers
-// must hold fd.mu.
-func (fd *Client) prepareTransact(items []types.TransactWriteItem) (*core.Undo, error) {
-	undo := core.NewUndo()
-	checked := map[string]struct{}{}
-
-	for _, item := range items {
-		tableName, _, _, ok := transactWriteItemTarget(item)
-
-		// an item with no operation was rejected before; a name that is empty is not a valid one
-		if !ok {
-			continue
-		}
-
-		if _, done := checked[tableName]; !done {
-			checked[tableName] = struct{}{}
-
-			// where DynamoDB Local looks the table up, a name it does not accept fails first
-			if err := checkTableName(tableName); err != nil {
-				undo.Release()
-
-				return nil, err
-			}
-
-			table, err := fd.getTable(tableName)
-			if err != nil {
-				undo.Release()
-
-				return nil, mapKnownError(err)
-			}
-
-			undo.Watch(table)
-		}
-	}
-
-	return undo, nil
-}
-
 // TransactWriteItems mock response for dynamodb
 func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
 	input = orEmpty(input)
@@ -1476,7 +1436,10 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	//     (validateTransactReturnValuesOnConditionCheckFailure): an intentional divergence from
 	//     Local, which does not check the value in a transaction (see e2e/README.md, "Intentional
 	//     divergences", TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue);
-	//  6. the tables, the keys of each item, then the writes and conditions (core.ApplyTransactWrite);
+	//  6. each item in its turn (core.ApplyTransactWrite, #450): its table (the name, then the
+	//     lookup), its key, the missing ConditionExpression of a ConditionCheck, its condition and
+	//     write, a second operation on its target. The first error of the request ends the walk
+	//     there, so a later item's missing table does not come before an earlier item's error;
 	//  7. ReturnConsumedCapacity outside INDEXES, TOTAL and NONE (#448), once the writes and
 	//     conditions have passed and before they are committed: the undo log rewinds them. A replay
 	//     of a token is rejected by it too, as the answer it would give reports capacity.
@@ -1527,10 +1490,8 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 		return nil, err
 	}
 
-	undo, err := fd.prepareTransact(input.TransactItems)
-	if err != nil {
-		return nil, err
-	}
+	// The tables are looked up, and watched for rollback (core.Undo), in each item's turn.
+	undo := core.NewUndo()
 	defer undo.Release()
 
 	// Sizes are measured before the writes: a delete bills the item it removes and an update
@@ -1540,7 +1501,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	run := &transactRun{fd: fd, items: input.TransactItems}
 
 	// A transaction that does not apply is rolled back, whatever stopped it.
-	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run)
+	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run, undo)
 	if execErr == nil && cancel.Failed() {
 		execErr = newTransactionCanceledError(&cancel)
 	}
@@ -1880,52 +1841,64 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 
 // runTransactItem and the runTransact* helpers below apply one transaction item. Callers must
 // hold fd.mu.
-func (fd *Client) runTransactItem(i int, item types.TransactWriteItem) (core.CancellationReason, bool, error) {
+func runTransactItem(i int, item types.TransactWriteItem, table *core.Table) (core.CancellationReason, bool, error) {
 	switch {
 	case item.Put != nil:
-		return fd.runTransactPut(item.Put)
+		return runTransactPut(table, item.Put)
 	case item.Update != nil:
-		return fd.runTransactUpdate(item.Update)
+		return runTransactUpdate(table, item.Update)
 	case item.Delete != nil:
-		return fd.runTransactDelete(item.Delete)
+		return runTransactDelete(table, item.Delete)
 	// ValidateWriteValues guarantees exactly one operation, so this is the ConditionCheck.
 	default:
-		return fd.runTransactConditionCheck(i, item.ConditionCheck)
+		return runTransactConditionCheck(table, i, item.ConditionCheck)
 	}
 }
 
-// transactRun is the TransactWrite of one TransactWriteItems call, whose items are valid in shape
-// and whose tables exist. The caller holds fd.mu.
+// transactRun is the TransactWrite of one TransactWriteItems call, whose items are valid in shape.
+// Its tables are looked up in the item's turn (core.ApplyTransactWrite). The caller holds fd.mu.
 type transactRun struct {
 	fd    *Client
 	items []types.TransactWriteItem
 }
 
-func (r *transactRun) Target(i int) (string, bool) {
+// Table looks up the table of item i, where DynamoDB Local does: a name it does not accept fails
+// first.
+func (r *transactRun) Table(i int) (*core.Table, error) {
 	// The items are valid in shape: each sets one operation.
-	name, key, _, _ := transactWriteItemTarget(r.items[i])
+	name, _, _, _ := transactWriteItemTarget(r.items[i])
 
-	return r.fd.tables[name].TransactTarget(mapDynamoToTypesMapItem(key))
-}
-
-func (r *transactRun) Duplicate(i int) error {
-	name, key, _, _ := transactWriteItemTarget(r.items[i])
-
-	return mapKnownError(r.fd.tables[name].DuplicateTransactItemError(mapDynamoToTypesMapItem(key)))
-}
-
-func (r *transactRun) Apply(i int) (core.CancellationReason, bool, error) {
-	return r.fd.runTransactItem(i, r.items[i])
-}
-
-func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool, error) {
-	// The keys of the names and values were checked in the item's turn of the walk
-	// (core.ValidateWriteValues), so they are not checked again here.
-	table, tErr := fd.getTable(aws.ToString(put.TableName))
-	if tErr != nil {
-		return core.CancellationReason{}, false, mapKnownError(tErr)
+	if err := checkTableName(name); err != nil {
+		return nil, err
 	}
 
+	table, err := r.fd.getTable(name)
+	if err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	return table, nil
+}
+
+func (r *transactRun) Target(i int, table *core.Table) (string, bool) {
+	_, key, _, _ := transactWriteItemTarget(r.items[i])
+
+	return table.TransactTarget(mapDynamoToTypesMapItem(key))
+}
+
+func (r *transactRun) Duplicate(i int, table *core.Table) error {
+	_, key, _, _ := transactWriteItemTarget(r.items[i])
+
+	return mapKnownError(table.DuplicateTransactItemError(mapDynamoToTypesMapItem(key)))
+}
+
+func (r *transactRun) Apply(i int, table *core.Table) (core.CancellationReason, bool, error) {
+	return runTransactItem(i, r.items[i], table)
+}
+
+func runTransactPut(table *core.Table, put *types.Put) (core.CancellationReason, bool, error) {
+	// The keys of the names and values were checked in the item's turn of the walk
+	// (core.ValidateWriteValues), so they are not checked again here.
 	if _, opErr := table.PutInTransaction(mapDynamoToTypesTransactPut(put)); opErr != nil {
 		return transactFailure(core.TransactItemPut, opErr)
 	}
@@ -1933,12 +1906,7 @@ func (fd *Client) runTransactPut(put *types.Put) (core.CancellationReason, bool,
 	return core.CancellationReason{}, false, nil
 }
 
-func (fd *Client) runTransactUpdate(update *types.Update) (core.CancellationReason, bool, error) {
-	table, tErr := fd.getTable(aws.ToString(update.TableName))
-	if tErr != nil {
-		return core.CancellationReason{}, false, mapKnownError(tErr)
-	}
-
+func runTransactUpdate(table *core.Table, update *types.Update) (core.CancellationReason, bool, error) {
 	_, opErr := table.Update(mapDynamoToTypesTransactUpdate(update))
 	if opErr != nil {
 		return transactFailure(core.TransactItemUpdate, opErr)
@@ -2031,12 +1999,7 @@ func validateTransactReturnValuesOnConditionCheckFailure(items []types.TransactW
 	return nil
 }
 
-func (fd *Client) runTransactDelete(del *types.Delete) (core.CancellationReason, bool, error) {
-	table, tErr := fd.getTable(aws.ToString(del.TableName))
-	if tErr != nil {
-		return core.CancellationReason{}, false, mapKnownError(tErr)
-	}
-
+func runTransactDelete(table *core.Table, del *types.Delete) (core.CancellationReason, bool, error) {
 	if _, opErr := table.Delete(mapDynamoToTypesTransactDelete(del)); opErr != nil {
 		return transactFailure(core.TransactItemDelete, opErr)
 	}
@@ -2044,12 +2007,7 @@ func (fd *Client) runTransactDelete(del *types.Delete) (core.CancellationReason,
 	return core.CancellationReason{}, false, nil
 }
 
-func (fd *Client) runTransactConditionCheck(i int, check *types.ConditionCheck) (core.CancellationReason, bool, error) {
-	table, tErr := fd.getTable(aws.ToString(check.TableName))
-	if tErr != nil {
-		return core.CancellationReason{}, false, mapKnownError(tErr)
-	}
-
+func runTransactConditionCheck(table *core.Table, i int, check *types.ConditionCheck) (core.CancellationReason, bool, error) {
 	read, kErr := table.GetItem(mapDynamoToTypesMapItem(check.Key), nil, nil)
 	if kErr != nil {
 		return transactFailure(core.TransactItemConditionCheck, kErr)

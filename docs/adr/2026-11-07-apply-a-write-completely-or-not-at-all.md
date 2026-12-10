@@ -82,3 +82,11 @@ transaction now records only the items it writes in a per-item undo log
 alternative is what the code does, and the size-proportional cost and the
 two-caller limit of `Snapshot` are gone; `Table.Snapshot` and `Table.Restore`
 no longer exist. Isolation is still the client mutex.
+
+**Update 2026-12-10 (#450):** `prepareTransact`, named above, no longer
+exists in either front end. `core.ApplyTransactWrite` looks each table up and
+watches it with the undo log in the item's turn (`core.TransactWrite.Table`),
+so the tables a transaction did not reach are not watched. The rule of this ADR
+is unchanged: the front end rewinds the undo log, which covers every table that
+was watched, whatever stopped the transaction. See
+`2026-12-09-check-each-transaction-item-in-its-turn.md`.

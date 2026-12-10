@@ -1017,10 +1017,11 @@ ADRs for the layers:
     every index and `Table.ValidateCreate` has succeeded, so a rejected request
     leaves no table behind.
 - **On `main`, transactions:**
-  - `prepareTransact` (in both front ends) watches every table a
-    `TransactWriteItems` touches with a `core.Undo` (#158). While a table is
-    watched, the first write to each key records the item as it was (or that it
-    was absent) and the index entries it held; `Rewind` puts those keys back,
+  - `core.ApplyTransactWrite` watches each table a `TransactWriteItems` reaches
+    with a `core.Undo` (#158), in the item's turn, so a table no item reached
+    is not watched (#450). While a table is watched, the first write to each
+    key records the item as it was (or that it was absent) and the index
+    entries it held; `Rewind` puts those keys back,
     last to first. The cost depends on the items written, not on the table
     size, and a transaction that applies copies nothing else.
   - The items are applied in order by `core.ApplyTransactWrite` (#181), which
@@ -1263,8 +1264,17 @@ ADRs for the layers:
   expressions or of its unused names and values (`core.IsInItemTurn`, #243):
   Local reports it in the walk too, but the front ends report it after the
   `ClientRequestToken` lookup, so a repeated token with other parameters is an
-  `IdempotentParameterMismatchException` first. A `ClientRequestToken` that is
-  set and empty or over 36 UTF-16 code units (#319) is rejected right after
+  `IdempotentParameterMismatchException` first. After that the items are
+  handled one at a time, in request order, as Local does (#450): for each, the
+  table name and the table (looked up and watched for rollback by
+  `core.ApplyTransactWrite`, through `TransactWrite.Table`), the key, the
+  missing `ConditionExpression` of a `ConditionCheck`
+  (`core.RequireConditionCheckExpression`), the condition and the write, then a
+  second operation on its target. The first error of the whole request ends it
+  there, so a later item's missing table or invalid table name does not come
+  before an earlier item's error; a cancellation reason does not stop it.
+  [ADR](adr/2026-12-09-check-each-transaction-item-in-its-turn.md). A
+  `ClientRequestToken` that is set and empty or over 36 UTF-16 code units (#319) is rejected right after
   the count, before the emulated failure
   (`core.ValidateClientRequestToken`; the empty one is a divergence from
   Local, which accepts it: the API reference gives a length of 1 to 36). For

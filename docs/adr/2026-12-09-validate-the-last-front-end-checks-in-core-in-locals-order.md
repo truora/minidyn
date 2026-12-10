@@ -39,6 +39,13 @@ front ends answer it the same way (`core.RequireConditionCheckExpression`). One 
 (#450): minidyn looks every table up first, so the missing table of a later item is reported before
 that error.
 
+**Update 2026-12-10 (#450):** the case above is fixed, and the order of the tables and keys is
+refined. The sentence "The tables, the keys and `ReturnValuesOnConditionCheckFailure` come after
+the whole walk" stays true, but those do not come as three passes: after the walk Local handles the
+items one at a time (table, key, required member, condition, write, duplicate target), and so does
+minidyn now, with the table looked up in the item's turn (`core.TransactWrite.Table`). See
+`2026-12-09-check-each-transaction-item-in-its-turn.md`.
+
 ## Decision
 
 1. The unused names and values are checked in `core`, after the expression's own problem. A

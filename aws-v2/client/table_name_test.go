@@ -178,7 +178,13 @@ func TestClientTableNameChecksComeFirst(t *testing.T) {
 	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{put("zzz"), put("x")}})
 	requireDynamoDBText(t, err, "ResourceNotFoundException", missingTable)
 
-	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{put("orders"), put("x")}})
+	// the item of the table that exists carries its key: the key of an item is checked in its turn,
+	// before the name of the next one (#450)
+	orders := ddbtypes.TransactWriteItem{Put: &ddbtypes.Put{
+		TableName: aws.String("orders"), Item: map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "a"}},
+	}}
+
+	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{orders, put("x")}})
 	requireAPIError(t, err, "ValidationException", invalidTableName)
 
 	// ListTables checks Limit first

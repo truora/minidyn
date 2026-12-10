@@ -178,6 +178,21 @@ choice (D1 level 3). Tests must not pin the real answer:
 - a `LastEvaluatedKey` at the end of the partition or index range (#153);
 - the order of indexes while they are CREATING (#454).
 
+## Follow-up issues
+
+The fixes where real DynamoDB differs from minidyn are tracked separately:
+
+- #463: request enums in DynamoDB's order
+- #464: billing of reads, ConditionChecks and transactional index writes
+- #465: `UPDATED_OLD` and `UPDATED_NEW` on nested paths
+- #466: `LastEvaluatedKey` and `ExclusiveStartKey` at the end of a range
+- #467: `CONVERT` as an attribute name
+- #468: the 1 MiB expression size limit
+- #469: table descriptions
+- #470: table ARNs and token parameters
+- #471: the order of key, size and transaction checks
+- #472: error texts
+
 ## Re-running
 
 ```bash

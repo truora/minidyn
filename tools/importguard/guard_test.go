@@ -44,11 +44,13 @@ func deps(t *testing.T, pkg, goos, goarch string) []string {
 	return strings.Fields(string(out))
 }
 
-// server, and with it the wasm build, and internal/sdkmap use the SDK's types and never its client.
+// server, and with it the wasm build, internal/sdkmap and internal/frontend use the SDK's types and
+// never its client.
 func TestSDKClientIsNotADependency(t *testing.T) {
 	for _, tc := range []struct{ pkg, goos, goarch string }{
 		{pkg: "./server"},
 		{pkg: "./internal/sdkmap"},
+		{pkg: "./internal/frontend"},
 		{pkg: "./wasm", goos: "js", goarch: "wasm"},
 	} {
 		t.Run(tc.pkg, func(t *testing.T) {

@@ -73,6 +73,17 @@ client lock (see the ADR on the lock), so a predicate must not call the client.
 **Neutral.** A new knob has to be added to both front ends, at the same point in
 the request.
 
+**Update 2026-12-10 (#476):** the 2026-12-10 ADR amends where this state lives; the
+rest of this Decision stands. The Neutral consequence above, "A new knob has to be
+added to both front ends, at the same point in the request.", is closed for the
+state: the failure emulation, the storage of the unprocessed-items predicates, the
+index activation delay, the `ClientRequestToken` clock and the interpreters now live
+once, in the `internal/frontend.Engine` that each front end's `Client` holds. A front
+end keeps the exported knob functions, which map their own arguments and call the
+engine, and the point in a request where each knob is checked. See
+[`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
+D13 in `docs/architecture.md` states it.
+
 ## References
 
 - `server/client.go`, `aws-v2/client/client.go`, `core/table.go`

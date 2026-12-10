@@ -153,8 +153,8 @@ func probeLockReleased(c *Client) (match func(int, lockItem) bool, released, cal
 	match = func(int, lockItem) bool {
 		calls.Add(1)
 
-		if c.mu.TryLock() {
-			c.mu.Unlock()
+		if c.engine.TryLock() {
+			c.engine.Unlock()
 			released.Add(1)
 		}
 

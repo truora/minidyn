@@ -24,6 +24,15 @@ say now matter:
   so a mapper that builds an SDK type, or the engine that holds a front end's
   tables, lock and test knobs, cannot go there. The only place left was a copy
   in each front end.
+- Two Accepted ADRs put state in each front end's `Client`:
+  [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](2026-06-18-keep-test-knobs-in-the-front-end-clients.md)
+  (the test knobs live in each `Client`) and
+  [`2026-11-11-hold-one-client-lock-per-public-operation.md`](2026-11-11-hold-one-client-lock-per-public-operation.md)
+  (each `Client` has one lock). This ADR amends where that state lives: the knob
+  state and the lock move from each `Client` into the engine that both hold. What
+  stands in them is one lock per public operation, held for the whole call; the
+  meaning of each knob and the points of a request where it is checked; and that
+  `core` never reads client state.
 - Everything but the two front ends is unsupported API
   ([`2026-11-23-treat-core-and-internal-packages-as-unsupported-api.md`](2026-11-23-treat-core-and-internal-packages-as-unsupported-api.md)),
   so a new shared package may be `internal/`.
@@ -64,9 +73,39 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   `internal/sdkmap` that way. The
   mappers of whole requests (`CreateTable`, `UpdateTable`), which take
   `*dynamodb.X`, stay in `aws-v2/client`.
-- **`internal/frontend`** (the next PR of #456): the engine that runs an
-  operation over core types, with the state a client holds. It returns finished
-  SDK errors by calling `sdkmap`.
+- **`internal/frontend`**: the engine that runs an operation over core types,
+  with the state a client holds. Each front end's `Client` holds one unexported
+  `*frontend.Engine` (it does not embed it), and the engine owns what each
+  client used to own a copy of: the tables, the client lock (D7), failure
+  emulation (global, per table, per index), the storage of the
+  `EmulateUnprocessedItems` predicates, the clock and the activation delay of
+  indexes, the `ClientRequestToken` ledger and its clock, and the language and
+  native interpreters (D13). The table operations (`CreateTable`, `UpdateTable`,
+  `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`,
+  `Reset`) run in it. It takes and returns `core` and `types` values; each front
+  end maps its request into them (`aws-v2/client` keeps the mappers of
+  `CreateTable` and `UpdateTable`, which take `*dynamodb.X`) and maps the
+  description back. It returns finished SDK errors by calling `sdkmap` at the
+  points where the front ends mapped them before, with an `Empty` that is an
+  option of the engine, and the front ends pass them through. A
+  `ResourceInUseException` is built where it was built before, in `CreateTable`.
+  The operations that have not moved (items, Query and Scan, batches,
+  transactions) still run in the front ends, and reach the lock, the tables and
+  the failure state through a few exported accessors of the engine. Each says in
+  its doc comment that it is transitional (#456) and is removed in the last PR
+  of the series; they live under `internal/`, so no user can call them. The
+  predicates of `EmulateUnprocessedItems` have the wire type of their front end,
+  so the engine stores them as `any` and never calls them; the front end that
+  armed one asserts its type when a batch reads it, until the batch operations
+  move. A front end keeps at its boundary what it showed its callers and the
+  other did not: the interface-typed native interpreter of `aws-v2/client`
+  (`SetInterpreter` and its check for a typed nil), the item collection metrics,
+  `orEmpty`, and the name check that takes a `*string` in `server` and a
+  `string` in `aws-v2/client`. A test under `tools/importguard` keeps the engine
+  from importing the SDK client, and `tools/parity-surface` reads the engine as
+  it reads `sdkmap`; the methods of the engine that only `aws-v2/client` calls
+  (the interpreter knobs, which set no SDK field) are listed in the test that
+  checks it.
 - A behavior that DynamoDB defines (a validation, an order of checks, an error
   text, a limit) goes in `core` as before. A package under `internal/` never
   decides what DynamoDB answers.
@@ -95,8 +134,11 @@ differences are:
   four fields of the `types` index descriptions stay (`types/types.go`); whether
   to remove them is a separate decision.
 
-`tools/parity-surface` reads `internal/sdkmap` as well as `server`, so a field
-that only `sdkmap` sets counts as set.
+`tools/parity-surface` reads `internal/sdkmap` and `internal/frontend` as well as
+`server`, so a field that only one of them sets counts as set. The rule that
+makes that sound is that these packages hold only code that `server` uses: a
+test fails when `aws-v2/client` calls something of them that `server` does not,
+except the interpreter knobs above.
 
 The alternatives were considered and rejected:
 
@@ -130,15 +172,29 @@ change; they are removed when the engine takes the calls.
 
 **Neutral.** The public API is unchanged, and so are the allocation counts of
 `TestAllocationCounts`. D2's Gap (#243, #275) is not closed by this change: the
-engine of the next PR is what removes the duplicated orchestration, and amends
-D7, D12 and D13 where it moves the state, the consumed capacity and the test
-knobs.
+engine is what removes the duplicated orchestration, one family of operations
+per PR. D7 and D13 are amended where the state, the lock and the test knobs
+move into it (the table operations first); D12 is amended when the consumed
+capacity moves.
+
+**Negative, of the engine.** Until the last operation moves, a front end's
+unmoved operations and the old white-box tests go through transitional
+accessors of the engine, which makes the lock and the failure state reachable
+from outside the engine. The accessors are in `internal/`, documented as
+transitional, and removed with the operations that need them. A front end keeps
+a thin unexported method for a few of them (`failureErrFor`, `getTable`) so
+that the many call sites of the unmoved operations do not change in the same
+PR.
 
 ## References
 
 - `internal/sdkmap` — the shared mappers
+- `internal/frontend` — the engine
 - `tools/importguard/guard_test.go` — the SDK client is not a dependency
+- `tools/importguard/sharing_test.go` — `aws-v2/client` calls nothing of the shared packages that `server` does not
 - `tools/parity-surface/surface.go` — `surfacePackages`
-- `docs/architecture.md` — D2
+- `docs/architecture.md` — D2, D7, D13
+- [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](2026-06-18-keep-test-knobs-in-the-front-end-clients.md) — amended: the knob state moves into the engine; the meaning and check points of each knob stand
+- [`2026-11-11-hold-one-client-lock-per-public-operation.md`](2026-11-11-hold-one-client-lock-per-public-operation.md) — amended: the lock moves into the engine; one lock per public operation stands
 - [`2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md`](2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md)
 - #456

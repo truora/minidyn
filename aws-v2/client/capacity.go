@@ -8,7 +8,7 @@ import (
 	"github.com/truora/minidyn/internal/sdkmap"
 )
 
-// tableOrNil is the capacity.TableLookup of the client's tables. The caller must hold fd.mu.
+// tableOrNil is the capacity.TableLookup of the client's tables. The caller must hold the client lock.
 func (fd *Client) tableOrNil(name string) *core.Table {
 	table, err := fd.getTable(name)
 	if err != nil {

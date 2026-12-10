@@ -24,13 +24,13 @@ func TestActivateDebugReachesExistingAndLaterTables(t *testing.T) {
 	c := NewClient()
 
 	require.NoError(t, AddTable(ctx, c, "before", "id", ""))
-	require.False(t, c.tables["before"].LangInterpreter.Debug)
+	require.False(t, c.engine.LockedTables()["before"].LangInterpreter.Debug)
 
 	c.ActivateDebug()
 
 	require.NoError(t, AddTable(ctx, c, "after", "id", ""))
-	require.True(t, c.tables["before"].LangInterpreter.Debug, "table created before ActivateDebug")
-	require.True(t, c.tables["after"].LangInterpreter.Debug, "table created after ActivateDebug")
+	require.True(t, c.engine.LockedTables()["before"].LangInterpreter.Debug, "table created before ActivateDebug")
+	require.True(t, c.engine.LockedTables()["after"].LangInterpreter.Debug, "table created after ActivateDebug")
 }
 
 func TestNativeRegistrationAfterCreateTableTakesEffect(t *testing.T) {

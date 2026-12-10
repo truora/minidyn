@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"reflect"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -14,6 +13,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/frontend"
 	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/interpreter"
 	mtypes "github.com/truora/minidyn/types"
@@ -51,133 +51,62 @@ type FakeClient interface {
 
 // Client define a mock struct to be used
 type Client struct {
-	tables                map[string]*core.Table
-	mu                    sync.Mutex
+	engine                *frontend.Engine
 	itemCollectionMetrics map[string][]types.ItemCollectionMetrics
-	langInterpreter       *interpreter.Language
-	nativeInterpreter     interpreter.Interpreter
-	useNativeInterpreter  bool
-	forceFailureErr       error
-	tableFailureErrs      map[string]error
-	unprocessedMatchers   map[string]func(int, map[string]types.AttributeValue) bool
-	indexActivationDelay  time.Duration
-	// tokens remembers the ClientRequestToken of every successful TransactWriteItems (#345).
-	tokens core.TransactTokens
 }
 
 // NewClient initializes dynamodb client with a mock
 func NewClient() *Client {
-	fake := Client{
-		tables:              map[string]*core.Table{},
-		mu:                  sync.Mutex{},
-		nativeInterpreter:   interpreter.NewNativeInterpreter(),
-		langInterpreter:     &interpreter.Language{},
-		tableFailureErrs:    map[string]error{},
-		unprocessedMatchers: map[string]func(int, map[string]types.AttributeValue) bool{},
-	}
-
-	return &fake
+	return &Client{engine: frontend.New(frontend.Options{Empty: sdkmap.EmptyAsMap})}
 }
 
 // ActivateDebug it activates the debug mode
 func (fd *Client) ActivateDebug() {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	fd.langInterpreter.Debug = true
+	fd.engine.ActivateDebug()
 }
 
 // ActivateNativeInterpreter it activates the debug mode
 func (fd *Client) ActivateNativeInterpreter() {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	fd.useNativeInterpreter = true
-
-	for _, table := range fd.tables {
-		table.UseNativeInterpreter = true
-	}
+	fd.engine.ActivateNativeInterpreter()
 }
 
 func (fd *Client) setFailureCondition(condition FailureCondition) {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	fd.forceFailureErr = emulatingErrors[condition]
-}
-
-// failureKey builds the lookup key for a table-scoped failure. An empty index
-// means the failure applies to the whole table.
-func failureKey(table, index string) string {
-	return table + "\x00" + index
+	fd.engine.SetFailure(emulatingErrors[condition])
 }
 
 // setTableFailureCondition scopes a failure to a table, or to a specific index of
 // that table when index is not empty. FailureConditionNone clears that exact scope.
 func (fd *Client) setTableFailureCondition(table, index string, condition FailureCondition) {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	key := failureKey(table, index)
-
-	err := emulatingErrors[condition]
-	if err == nil {
-		delete(fd.tableFailureErrs, key)
-
-		return
-	}
-
-	fd.tableFailureErrs[key] = err
+	fd.engine.SetTableFailure(table, index, emulatingErrors[condition])
 }
 
 // failureErrFor resolves the emulated error for an operation targeting the given
-// table and index. A global failure overrides everything; otherwise an
-// index-scoped failure (when index is set) wins over a table-wide one. Callers
-// must hold fd.mu.
+// table and index. Callers must hold the client lock.
 func (fd *Client) failureErrFor(table, index string) error {
-	if fd.forceFailureErr != nil {
-		return fd.forceFailureErr
-	}
-
-	if index != "" {
-		if err := fd.tableFailureErrs[failureKey(table, index)]; err != nil {
-			return err
-		}
-	}
-
-	return fd.tableFailureErrs[failureKey(table, "")]
-}
-
-// tableOnlyFailureErr returns the table-scoped failure armed for the whole
-// table, ignoring the global failure. CreateTable, UpdateTable, DeleteTable and
-// DescribeTable use it so that a global failure armed before the tables are
-// created does not break the setup (#300). Callers must hold fd.mu.
-func (fd *Client) tableOnlyFailureErr(table string) error {
-	return fd.tableFailureErrs[failureKey(table, "")]
+	return fd.engine.FailureErrFor(table, index)
 }
 
 // setUnprocessedMatcher installs a predicate that marks matching sub-requests of a
 // batch operation on tableName as unprocessed. A nil match clears the predicate for
 // that table.
 func (fd *Client) setUnprocessedMatcher(tableName string, match func(int, map[string]types.AttributeValue) bool) {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
+	// A nil func stored in an `any` is not a nil `any`, so passing match on would arm a matcher that
+	// panics when a batch calls it. This branch hands the engine an untyped nil, which clears the
+	// predicate. The "clear the matcher of users" step of unprocessedSteps in
+	// server/differential_more_test.go runs against this front end too (its dfAWS adapter): it sets a
+	// nil matcher, runs a batch and checks that nothing panics and nothing is left unprocessed.
 	if match == nil {
-		delete(fd.unprocessedMatchers, tableName)
+		fd.engine.SetUnprocessedMatcher(tableName, nil)
 
 		return
 	}
 
-	fd.unprocessedMatchers[tableName] = match
+	fd.engine.SetUnprocessedMatcher(tableName, match)
 }
 
 // clearUnprocessedMatchers removes every batch partial-failure predicate.
 func (fd *Client) clearUnprocessedMatchers() {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	fd.unprocessedMatchers = map[string]func(int, map[string]types.AttributeValue) bool{}
+	fd.engine.ClearUnprocessedMatchers()
 }
 
 // batchEmulation is a snapshot of the failure emulation that applies to a
@@ -198,12 +127,12 @@ func (e batchEmulation) unprocessed(tableName string, n int, raw map[string]type
 
 // batchEmulationLocked snapshots the emulation state relevant to a batch touching the
 // given tables. A global failure overrides everything; otherwise any table-scoped
-// failure hard-fails the whole batch. Callers must hold fd.mu.
+// failure hard-fails the whole batch. Callers must hold the client lock.
 func (fd *Client) batchEmulationLocked(tables ...string) batchEmulation {
 	snap := batchEmulation{}
 
-	if fd.forceFailureErr != nil {
-		snap.failErr = fd.forceFailureErr
+	if err := fd.engine.GlobalFailure(); err != nil {
+		snap.failErr = err
 
 		return snap
 	}
@@ -217,7 +146,10 @@ func (fd *Client) batchEmulationLocked(tables ...string) batchEmulation {
 	}
 
 	for _, table := range tables {
-		if match, ok := fd.unprocessedMatchers[table]; ok {
+		stored, _ := fd.engine.UnprocessedMatcher(table)
+
+		// only setUnprocessedMatcher stores one, and it stores this type
+		if match, ok := stored.(func(int, map[string]types.AttributeValue) bool); ok {
 			if snap.matchers == nil {
 				snap.matchers = map[string]func(int, map[string]types.AttributeValue) bool{}
 			}
@@ -232,21 +164,11 @@ func (fd *Client) batchEmulationLocked(tables ...string) batchEmulation {
 // setClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
 // ClientRequestToken is measured with. A nil clock restores the wall clock.
 func (fd *Client) setClientRequestTokenClock(now func() time.Time) {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	fd.tokens.SetClock(now)
+	fd.engine.SetClientRequestTokenClock(now)
 }
 
 func (fd *Client) setIndexActivationDelay(delay time.Duration) {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	fd.indexActivationDelay = delay
-
-	for _, table := range fd.tables {
-		table.IndexActivationDelay = delay
-	}
+	fd.engine.SetIndexActivationDelay(delay)
 }
 
 // SetInterpreter assigns the interpreter that tables use once ActivateNativeInterpreter is
@@ -258,14 +180,7 @@ func (fd *Client) SetInterpreter(i interpreter.Interpreter) {
 		panic("invalid interpreter type")
 	}
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	fd.nativeInterpreter = i
-
-	for _, table := range fd.tables {
-		table.NativeInterpreter = i
-	}
+	fd.engine.SetNativeInterpreter(i)
 }
 
 func isNilInterpreter(i interpreter.Interpreter) bool {
@@ -286,77 +201,27 @@ func isNilInterpreter(i interpreter.Interpreter) bool {
 // expressions on. It returns nil after SetInterpreter was given an Interpreter that is not a
 // *interpreter.Native: register on the one you set.
 func (fd *Client) GetNativeInterpreter() *interpreter.Native {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	native, _ := fd.nativeInterpreter.(*interpreter.Native)
-
-	return native
+	return fd.engine.Native()
 }
 
 // CreateTable creates a new table
 func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.CreateTableOutput, error) {
 	input = orEmpty(input)
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	tableName := aws.ToString(input.TableName)
-
-	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
+	desc, err := fd.engine.CreateTable(&frontend.CreateTable{
+		Name:                 aws.ToString(input.TableName),
+		Primary:              mapDynamoToTypesCreateTableInput(input),
+		AttributeDefinitions: sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions),
+		GSIs:                 sdkmap.FromSDKGlobalSecondaryIndexes(input.GlobalSecondaryIndexes),
+		LSIs:                 sdkmap.FromSDKLocalSecondaryIndexes(input.LocalSecondaryIndexes),
+		BillingMode:          toString(string(input.BillingMode)),
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	// the name is the first thing DynamoDB checks of the request, and an ARN is no name here
-	if err := core.ValidateTableName(tableName); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if _, ok := fd.tables[tableName]; ok {
-		return nil, &types.ResourceInUseException{Message: aws.String(core.TableInUseMessage(tableName))}
-	}
-
-	newTable := core.NewTable(tableName)
-
-	primary := mapDynamoToTypesCreateTableInput(input)
-
-	// DynamoDB reads the shape of the key schema before the attribute definitions
-	if err := newTable.ValidateCreateKeySchema(primary.KeySchema); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := newTable.SetCreateAttributeDefinitions(sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if input.BillingMode != "" {
-		newTable.BillingMode = aws.String(string(input.BillingMode))
-	}
-
-	newTable.NativeInterpreter = fd.nativeInterpreter
-	newTable.UseNativeInterpreter = fd.useNativeInterpreter
-	newTable.LangInterpreter = fd.langInterpreter
-	newTable.IndexActivationDelay = fd.indexActivationDelay
-
-	if err := newTable.CreatePrimaryIndex(primary); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := newTable.AddIndexes(
-		sdkmap.FromSDKGlobalSecondaryIndexes(input.GlobalSecondaryIndexes),
-		sdkmap.FromSDKLocalSecondaryIndexes(input.LocalSecondaryIndexes),
-	); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := newTable.ValidateCreate(primary); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	fd.tables[tableName] = newTable
 
 	return &dynamodb.CreateTableOutput{
-		TableDescription: mapTypesToDynamoTableDescription(newTable.Description(tableName)),
+		TableDescription: mapTypesToDynamoTableDescription(desc),
 	}, nil
 }
 
@@ -364,35 +229,15 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteTableOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteTableInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
 	tableName := aws.ToString(input.TableName)
 
-	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(tableName); err != nil {
+	desc, err := fd.engine.DeleteTable(&tableName)
+	if err != nil {
 		return nil, err
 	}
 
-	table, err := fd.getTable(tableName)
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := table.CheckDeletable(); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	desc := mapTypesToDynamoTableDescription(table.Description(tableName))
-
-	table.ForgetNativeRegistrations()
-	delete(fd.tables, tableName)
-
 	return &dynamodb.DeleteTableOutput{
-		TableDescription: desc,
+		TableDescription: mapTypesToDynamoTableDescription(desc),
 	}, nil
 }
 
@@ -400,75 +245,41 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateTableOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.UpdateTableInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
 	tableName := aws.ToString(input.TableName)
 
-	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(tableName); err != nil {
+	desc, err := fd.engine.UpdateTable(&tableName, mapDynamoToTypesUpdateTableInput(input))
+	if desc == nil && err != nil {
 		return nil, err
 	}
 
-	table, ok := fd.tables[tableName]
-	if !ok {
-		return nil, mapKnownError(core.TableNotFoundError(tableName))
-	}
-
-	desc, err := table.UpdateTable(tableName, mapDynamoToTypesUpdateTableInput(input))
-
 	return &dynamodb.UpdateTableOutput{
 		TableDescription: mapTypesToDynamoTableDescription(desc),
-	}, mapKnownError(err)
+	}, err
 }
 
 // DescribeTable returns information about the table
 func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTableInput, ops ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DescribeTableInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
 	tableName := aws.ToString(input.TableName)
 
-	if ferr := fd.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(tableName); err != nil {
+	desc, err := fd.engine.DescribeTable(&tableName)
+	if err != nil {
 		return nil, err
 	}
 
-	table, err := fd.getTable(tableName)
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	output := &dynamodb.DescribeTableOutput{
-		Table: mapTypesToDynamoTableDescription(table.Description(tableName)),
-	}
-
-	return output, nil
+	return &dynamodb.DescribeTableOutput{
+		Table: mapTypesToDynamoTableDescription(desc),
+	}, nil
 }
 
 // ListTables returns the table names in byte order, one page at a time
 func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error) {
 	input = orEmpty(input)
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
-
-	// ListTables names no table, so it fails under the global failure only (#300).
-	if ferr := fd.forceFailureErr; ferr != nil {
-		return nil, ferr
-	}
-
-	names, last, err := core.ListTableNames(fd.tables, input.ExclusiveStartTableName, input.Limit)
+	names, last, err := fd.engine.ListTables(input.ExclusiveStartTableName, input.Limit)
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, err
 	}
 
 	return &dynamodb.ListTablesOutput{TableNames: names, LastEvaluatedTableName: last}, nil
@@ -478,13 +289,13 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.PutItemInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	return fd.putItemLocked(ctx, input)
 }
 
-// putItemLocked is PutItem for callers that hold fd.mu.
+// putItemLocked is PutItem for callers that hold the client lock.
 func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: core reports it right before the write (#243).
@@ -531,13 +342,13 @@ func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput)
 func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteItemInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	return fd.deleteItemLocked(ctx, input)
 }
 
-// deleteItemLocked is DeleteItem for callers that hold fd.mu.
+// deleteItemLocked is DeleteItem for callers that hold the client lock.
 func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: core reports it right before the write (#243).
@@ -591,8 +402,8 @@ func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItem
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.UpdateItemInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: core reports it right before the write (#243).
@@ -656,13 +467,13 @@ func updateItemLegacy(input *dynamodb.UpdateItemInput) mtypes.LegacyParameters {
 func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.GetItemInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	return fd.getItemLocked(ctx, input)
 }
 
-// getItemLocked is GetItem for callers that hold fd.mu.
+// getItemLocked is GetItem for callers that hold the client lock.
 func (fd *Client) getItemLocked(ctx context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
 	out, _, err := fd.getItemStoredLocked(ctx, input)
 
@@ -742,8 +553,8 @@ func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItem
 func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.QueryInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: after the search
@@ -822,8 +633,8 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.ScanInput) **string { return &in.TableName })
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: after the search
@@ -915,8 +726,8 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 
 // SetItemCollectionMetrics set the value of the property itemCollectionMetrics
 func (fd *Client) setItemCollectionMetrics(itemCollectionMetrics map[string][]types.ItemCollectionMetrics) {
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	fd.itemCollectionMetrics = itemCollectionMetrics
 }
@@ -939,8 +750,8 @@ func SetItemCollectionMetrics(client FakeClient, itemCollectionMetrics map[strin
 func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWriteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error) {
 	input = orEmpty(input)
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	if err := validateBatchWriteItemInput(input); err != nil {
 		return &dynamodb.BatchWriteItemOutput{}, err
@@ -1004,7 +815,7 @@ func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWrite
 
 // validateBatchWriteRequests rejects the whole batch when any request is invalid, so no request
 // is applied before one fails (D8). The checks and their order live in core.ValidateBatchWrite.
-// Callers must hold fd.mu.
+// Callers must hold the client lock.
 func (fd *Client) validateBatchWriteRequests(requestItems map[string][]types.WriteRequest) error {
 	requests := make(map[string][]core.WriteRequest, len(requestItems))
 
@@ -1026,7 +837,7 @@ func (fd *Client) validateBatchWriteRequests(requestItems map[string][]types.Wri
 	}
 
 	lookup := func(name string) (*core.Table, bool) {
-		table, ok := fd.tables[name]
+		table, ok := fd.engine.LockedTables()[name]
 
 		return table, ok
 	}
@@ -1080,8 +891,8 @@ func batchWriteRequestKey(req types.WriteRequest) map[string]types.AttributeValu
 func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
 	input = orEmpty(input)
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
 	// own. One table named twice is read entry by entry and answered once, by its name (#348).
@@ -1162,7 +973,7 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 
 // batchGetItemForTable answers one entry of a BatchGetItem from the items core read for it: the
 // items, the keys it left unprocessed, and the capacity it used. first is the number of keys the
-// entries of the table before it had. Callers must hold fd.mu.
+// entries of the table before it had. Callers must hold the client lock.
 func (fd *Client) batchGetItemForTable(tableName string, reqs types.KeysAndAttributes, read []core.ReadItem, first int, emulation batchEmulation, mode capacity.Mode) ([]map[string]types.AttributeValue, []map[string]types.AttributeValue, float64) {
 	responses := make([]map[string]types.AttributeValue, 0, len(reqs.Keys))
 	unprocessedKeys := make([]map[string]types.AttributeValue, 0, len(reqs.Keys))
@@ -1264,7 +1075,7 @@ func batchGetEntries(refs []string, requestItems map[string]types.KeysAndAttribu
 // batchGetReads reads every key of every entry of a BatchGetItem (core.ReadBatchGet), which checks
 // the tables and all the keys of the batch, then each projection. Keys the unprocessed emulation
 // skips are checked too. keys are the mapped keys of each entry, by reference; they go into the
-// entries, which batchGetEntries made in the order of refs. Callers must hold fd.mu.
+// entries, which batchGetEntries made in the order of refs. Callers must hold the client lock.
 func (fd *Client) batchGetReads(refs []string, entries []core.BatchGetEntry, keys map[string][]map[string]*mtypes.Item) error {
 	for i, ref := range refs {
 		entries[i].Keys = keys[ref]
@@ -1314,7 +1125,7 @@ func validateBatchWriteItemInput(input *dynamodb.BatchWriteItemInput) error {
 	return nil
 }
 
-// executeBatchWriteRequest applies one put or delete sub-request. Callers must hold fd.mu.
+// executeBatchWriteRequest applies one put or delete sub-request. Callers must hold the client lock.
 func (fd *Client) executeBatchWriteRequest(ctx context.Context, table *string, req types.WriteRequest) error {
 	if req.PutRequest != nil {
 		_, err := fd.putItemLocked(ctx, &dynamodb.PutItemInput{
@@ -1403,8 +1214,8 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	written := input
 	input = withTransactWriteTableARNs(input)
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	// The order (D13, #243):
 	//  1. the item count and the ClientRequestToken length (#319);
@@ -1499,7 +1310,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 		return nil, execErr
 	}
 
-	fd.tokens.Remember(input.ClientRequestToken, fingerprint)
+	fd.engine.Tokens().Remember(input.ClientRequestToken, fingerprint)
 
 	return &dynamodb.TransactWriteItemsOutput{
 		ConsumedCapacity: sdkConsumedList(fd.transactWriteConsumed(mode, targets)),
@@ -1548,7 +1359,7 @@ func (fd *Client) checkClientRequestToken(written, input *dynamodb.TransactWrite
 
 	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(written.TransactItems))
 
-	replay, err := fd.tokens.Check(input.ClientRequestToken, fingerprint)
+	replay, err := fd.engine.Tokens().Check(input.ClientRequestToken, fingerprint)
 	if err != nil {
 		return fingerprint, nil, mapKnownError(err)
 	}
@@ -1704,7 +1515,7 @@ func checkTransactGetExpressions(get *types.Get) (*core.CheckedProjection, error
 // type, which cancels the transaction (#367), a duplicate), which answers after them (D13). The
 // walk stops at the first error of either kind, so an item that comes after an itemErr is never
 // examined. It also returns the checked projection of each item, for the reads. The caller must
-// hold fd.mu.
+// hold the client lock.
 func validateTransactGetItems(fd *Client, input *dynamodb.TransactGetItemsInput) (projections []*core.CheckedProjection, entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 	projections = make([]*core.CheckedProjection, 0, len(input.TransactItems))
@@ -1757,8 +1568,8 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 	input = orEmpty(input)
 	input = withTransactGetTableARNs(input)
 
-	fd.mu.Lock()
-	defer fd.mu.Unlock()
+	fd.engine.Lock()
+	defer fd.engine.Unlock()
 
 	// The order (D13): the input shape, an entry without a Get (#319), the emulated failure, the
 	// first problem of the items, then the reads, and an invalid ReturnConsumedCapacity last, which
@@ -1794,7 +1605,7 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 		get := item.Get
 		keyMap := mapDynamoToTypesMapItem(get.Key)
 
-		read, err := fd.tables[aws.ToString(get.TableName)].ReadChecked(keyMap, projections[i])
+		read, err := fd.engine.LockedTables()[aws.ToString(get.TableName)].ReadChecked(keyMap, projections[i])
 		if err != nil {
 			return nil, mapKnownError(err)
 		}
@@ -1823,7 +1634,7 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 }
 
 // runTransactItem and the runTransact* helpers below apply one transaction item. Callers must
-// hold fd.mu.
+// hold the client lock.
 func runTransactItem(i int, item types.TransactWriteItem, table *core.Table) (core.CancellationReason, bool, error) {
 	switch {
 	case item.Put != nil:
@@ -1839,7 +1650,7 @@ func runTransactItem(i int, item types.TransactWriteItem, table *core.Table) (co
 }
 
 // transactRun is the TransactWrite of one TransactWriteItems call, whose items are valid in shape.
-// Its tables are looked up in the item's turn (core.ApplyTransactWrite). The caller holds fd.mu.
+// Its tables are looked up in the item's turn (core.ApplyTransactWrite). The caller holds the client lock.
 type transactRun struct {
 	fd    *Client
 	items []types.TransactWriteItem
@@ -1918,19 +1729,19 @@ func (fd *Client) transactWriteValues(items []types.TransactWriteItem) []core.Wr
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.Put.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Put.Item)
-			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.Put.TableName))], nil, item.Put.ConditionExpression)
+			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.engine.LockedTables()[core.TableNameOf(aws.ToString(item.Put.TableName))], nil, item.Put.ConditionExpression)
 			op.Put = true
 		case item.Update != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.Update.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Update.Key)
-			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.Update.TableName))], item.Update.UpdateExpression, item.Update.ConditionExpression)
+			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.engine.LockedTables()[core.TableNameOf(aws.ToString(item.Update.TableName))], item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
 			op.Update, op.UpdateExpression = true, aws.ToString(item.Update.UpdateExpression)
 		case item.Delete != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.Delete.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.Delete.Key)
-			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.Delete.TableName))], nil, item.Delete.ConditionExpression)
+			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.engine.LockedTables()[core.TableNameOf(aws.ToString(item.Delete.TableName))], nil, item.Delete.ConditionExpression)
 		case item.ConditionCheck != nil:
 			op.Expression, op.Item = mapValuesKeepEmpty(item.ConditionCheck.ExpressionAttributeValues), mapDynamoToTypesMapItem(item.ConditionCheck.Key)
-			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.tables[core.TableNameOf(aws.ToString(item.ConditionCheck.TableName))], nil, item.ConditionCheck.ConditionExpression)
+			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(fd.engine.LockedTables()[core.TableNameOf(aws.ToString(item.ConditionCheck.TableName))], nil, item.ConditionCheck.ConditionExpression)
 		}
 
 		ops = append(ops, op)
@@ -2177,14 +1988,9 @@ func checkTableName(name string) error {
 	return mapKnownError(core.ValidateTableReference(name))
 }
 
-// getTable returns the named table. Callers must hold fd.mu.
+// getTable returns the named table. Callers must hold the client lock.
 func (fd *Client) getTable(tableName string) (*core.Table, error) {
-	table, ok := fd.tables[tableName]
-	if !ok {
-		return nil, mapKnownError(core.TableNotFoundError(tableName))
-	}
-
-	return table, nil
+	return fd.engine.GetTable(tableName)
 }
 
 // validateEmptyMaps is core.ValidateEmptyAttributeMaps: a names or values map sent as {} next to

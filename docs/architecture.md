@@ -36,7 +36,8 @@ AWS SDK v2 call                         HTTP request (DynamoDB JSON API)
 aws-v2/client  (in-memory client)          server  (httptest-friendly server)
       │  SDK types → types.*                       │  generated requests.go → types.*
       └────────────────────┬───────────────────────┘
-                           │  per-client mutex (see D7 for which calls hold it)
+                  internal/frontend.Engine  (the tables, the client lock (D7), the test
+                           │                 knobs (D13), the table operations)
                        core.Table   (storage, keys, indexes, validation, writes)
                            │
                      interpreter    (Language: Match, Update, Project;
@@ -44,14 +45,17 @@ aws-v2/client  (in-memory client)          server  (httptest-friendly server)
                            │         request-level expression validators)
                 interpreter/language (lexer, parser, AST, evaluator, objects)
 
+internal/sdkmap  (types.* ↔ the SDK's element types, SDK errors, table references and the
+                  consumed-capacity loop, shared by both front ends and the engine)
 capacity  (SDK-free consumed-capacity math, shared by both front ends)
 types     (internal item form types.Item, errors, types.WithDetail)
 ```
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks. The placeholder checks left in a front end are GetItem's `core.ValidateReadNamesNeedProjection` and the empty-map check (`validateEmptyMaps`, which calls `core.ValidateEmptyAttributeMaps`) of a GetItem, a PutItem and a DeleteItem, before the table lookup, and of each TransactGetItems item, after that item's table lookup: PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`, a call of `sdkmap.MapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`, or in `internal/sdkmap` when it is mapping code. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks. The placeholder checks left in a front end are GetItem's `core.ValidateReadNamesNeedProjection` and the empty-map check (`validateEmptyMaps`, which calls `core.ValidateEmptyAttributeMaps`) of a GetItem, a PutItem and a DeleteItem, before the table lookup, and of each TransactGetItems item, after that item's table lookup: PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>The exported test knobs (D13), each a call of the engine</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`, a call of `sdkmap.MapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`, or in `internal/sdkmap` when it is mapping code. |
 | `internal/sdkmap` | Mapping code both front ends share: `types.*` to the SDK's element types and back (table descriptions, items, indexes), `MapKnownError`, `MapConditionCheckError`, the `TransactionCanceledException` builder, the table-reference helpers, the consumed-capacity loop | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (only `service/dynamodb/types`). See D2. |
+| `internal/frontend` | The `Engine` each front end's `Client` holds: the tables, the client lock (D7), failure emulation, the unprocessed-items predicates, the clock and the index activation delay, the `ClientRequestToken` ledger, the interpreters (D13), and the table operations (`CreateTable`, `UpdateTable`, `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`, `Reset`) over `core` and `types` values, returning finished SDK errors through `internal/sdkmap`. The operations that have not moved (items, Query and Scan, batches, transactions) still run in the front ends, through a few transitional accessors | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (only `service/dynamodb/types`, through `internal/sdkmap`). Hold a request or a response in a front end's shape. See D2. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -124,8 +128,9 @@ ADRs for the layers:
     (`MapKnownError`, `MapConditionCheckError`, the
     `TransactionCanceledException` builder), the table-reference helpers and the
     consumed-capacity loop. The engine that runs an operation, `internal/frontend`,
-    joins it in the next PR of #456. A package under `internal/` never decides
-    what DynamoDB answers, and `server` and `internal/sdkmap` never import the
+    holds the state of a `Client` and, so far, the table operations; the other
+    operations move into it in the next PRs of #456. A package under `internal/` never decides
+    what DynamoDB answers, and `server`, `internal/sdkmap` and `internal/frontend` never import the
     SDK client package `service/dynamodb` (from that module they import only
     `service/dynamodb/types`); a test in
     `tools/importguard` checks it.
@@ -156,8 +161,10 @@ ADRs for the layers:
   without touching both, or without moving the code into `internal/`? Is a
   mapper of an SDK element type, an SDK error or a table reference written in a
   front end instead of `internal/sdkmap`? Does a package under `internal/` decide
-  something DynamoDB defines, or import `service/dynamodb`? Are there tests in
-  both `server` and `aws-v2/client`, and in `internal/sdkmap` for what moved?
+  something DynamoDB defines, or import `service/dynamodb`? Does an operation
+  that has moved into `internal/frontend` still have a copy in a front end?
+  Are there tests in both `server` and `aws-v2/client`, and in `internal/sdkmap`
+  and `internal/frontend` for what moved?
 - **ADR:** [`2026-12-10-share-front-end-logic-in-internal-packages.md`](adr/2026-12-10-share-front-end-logic-in-internal-packages.md),
   which updates
   [`2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md`](adr/2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md)
@@ -979,15 +986,18 @@ ADRs for the layers:
 ### D7. One lock per client; `core` is not safe for concurrent use
 
 - **Decision:**
-  - Each front end's `Client` has one `sync.Mutex`. A public operation takes
-    it once at the top and calls `core` directly. It does not call other locked
-    public methods.
+  - Each front end's `Client` holds one `internal/frontend.Engine`, and the
+    engine has one `sync.Mutex`, the client lock. A public operation takes it
+    once at the top and calls `core` directly. It does not call other locked
+    public methods. An operation that lives in the engine takes the lock
+    itself; one that still lives in a front end takes it through the
+    transitional `Engine.Lock` and `Engine.Unlock`.
   - `core.Table` and the interpreter do no locking. The exceptions are
     `interpreter/language_cache.go`, whose four expression caches
     (placeholders, conditions, updates, projections) each have their own
     mutex, and `interpreter.Native`, whose matcher and updater maps are
     guarded by its own `RWMutex` (#250). Every table of a client holds the
-    client's `interpreter.Interpreter` (the `*Native` when native is used,
+    engine's `interpreter.Interpreter` (the `*Native` when native is used,
     see [`2026-12-02-drop-native-registrations-with-their-table.md`](adr/2026-12-02-drop-native-registrations-with-their-table.md))
     and its `*Language`, shared by pointer, so `AddMatcher`,
     `AddUpdater` (callable on the object `GetNativeInterpreter` returns) and
@@ -1003,7 +1013,10 @@ ADRs for the layers:
     transactions, `ClearTable`, `ClearAllTables`, `Reset` and the test knobs
     (failure emulation, the interpreter and index-activation settings). In
     `aws-v2` the knobs also include `SetInterpreter` and `GetNativeInterpreter`;
-    `server` has no such methods.
+    `server` has no such methods. The table operations, `ClearTable`,
+    `ClearAllTables`, `Reset` and the knobs are methods of the engine, which
+    takes the lock itself; the other operations are still in the front ends
+    (they move in the next PRs of #456).
   - A batch or transaction does not call another public method. It calls
     unexported helpers that assume the lock is held: `putItemLocked`,
     `deleteItemLocked` and `getItemLocked`, `batchEmulationLocked`,
@@ -1017,12 +1030,26 @@ ADRs for the layers:
     `SetInterpreter`: they run under the lock too, so they must not call the
     client either.
   - The `ClientRequestToken` ledger of `TransactWriteItems` (`core.TransactTokens`,
-    #345) is a field of each `Client`, used under the lock; `Reset` clears it.
+    #345) is a field of each client's engine, used under the lock; `Reset`
+    clears it.
+  - The engine exports a few transitional accessors (`Lock`, `Unlock`,
+    `TryLock`, `GetTable`, `LockedTables`, `Tokens`, `GlobalFailure`,
+    `FailureErrFor`, `UnprocessedMatcher`, `LangInterpreter`,
+    `SetUseNativeInterpreter`) for the operations that have not moved and for
+    the white-box tests of the front ends. A caller of an accessor that reads
+    state, `GetTable` among them, holds the lock. They are removed when the last
+    operation moves.
+  - An exception to "the engine owns the state": aws-v2's
+    `itemCollectionMetrics` is adapter state, not engine state. It stays in the
+    aws-v2 `Client` and is guarded by the engine lock until PR 5 of #456, where
+    it becomes an `atomic.Pointer` in the aws-v2 adapter.
 - **Why:** a single lock is simple to reason about. minidyn's goal is
   correctness, not throughput.
-- **Check:** does a new public method take the lock before it touches
-  `tables`, and avoid calling another locked method?
-- **ADR:** [`2026-11-11-hold-one-client-lock-per-public-operation.md`](adr/2026-11-11-hold-one-client-lock-per-public-operation.md)
+- **Check:** does a new public method take the lock (the engine's) before it
+  touches the tables, and avoid calling another locked method? Does a new
+  method of the engine take the lock, or say that its caller must?
+- **ADRs:** [`2026-11-11-hold-one-client-lock-per-public-operation.md`](adr/2026-11-11-hold-one-client-lock-per-public-operation.md),
+  [`2026-12-10-share-front-end-logic-in-internal-packages.md`](adr/2026-12-10-share-front-end-logic-in-internal-packages.md)
 
 ### D8. A request applies completely or not at all
 
@@ -1242,16 +1269,23 @@ ADRs for the layers:
 
 ### D13. Test knobs are front-end state
 
-- **Decision:** these knobs live in each front-end `Client`, with the same
-  meaning in both:
+- **Decision:** the state of these knobs lives in the `internal/frontend.Engine`
+  that each front-end `Client` holds, so there is one copy of it, and the knobs
+  have the same meaning in both front ends:
   - failure emulation (`EmulateFailure`, `EmulateFailureForTable`, the
     unprocessed-items emulation);
   - the index activation delay;
+  - the `ClientRequestToken` clock;
   - the native interpreter.
 
-  `core` carries no failure-injection logic. Two knobs are stored on
+  The exported knobs (`EmulateFailure` and the rest) stay in each front end,
+  which maps its own arguments (a `FailureCondition`, a predicate over its wire
+  type) and calls the engine. The engine stores a predicate of
+  `EmulateUnprocessedItems` without knowing its type, and does not call it:
+  the batch operations do, and they have not moved yet. `core` carries no
+  failure-injection logic. Two knobs are stored on
   `core.Table` because the table needs them: `UseNativeInterpreter` (matching
-  and updating) and `IndexActivationDelay` (`Description`). The front ends set
+  and updating) and `IndexActivationDelay` (`Description`). The engine sets
   both; `core` never reads client state.
 - **Native interpreter (#297, #298):** `core.Table.NativeInterpreter` is an
   `interpreter.Interpreter`, so `SetInterpreter` accepts any implementation.
@@ -1352,10 +1386,13 @@ ADRs for the layers:
   - `Description` reports a new index as `CREATING` until the delay has
     passed;
   - its data can be queried immediately.
-- **Check:** is a new knob added to both front ends, at the same point in the
-  request?
+- **Check:** is a new knob's state stored once, in the engine, and offered by
+  both front ends, at the same point in the request? Is a table operation's
+  order of checks (failure, name, lookup) the engine's, not a copy in a front
+  end?
 - **ADRs:** [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](adr/2026-06-18-keep-test-knobs-in-the-front-end-clients.md),
-  [`2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md`](adr/2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md)
+  [`2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md`](adr/2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md),
+  [`2026-12-10-share-front-end-logic-in-internal-packages.md`](adr/2026-12-10-share-front-end-logic-in-internal-packages.md)
 
 ### D14. Generated files
 

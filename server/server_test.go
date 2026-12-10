@@ -352,7 +352,7 @@ func TestServerClearAllTables(t *testing.T) {
 	err = srv.ClearAllTables()
 	c.NoError(err)
 
-	c.Len(srv.client.tables, 2)
+	c.Len(srv.client.engine.LockedTables(), 2)
 
 	getOut, err := srv.client.GetItem(ctx, &GetItemInput{
 		TableName: aws.String("pokemons"),
@@ -424,11 +424,11 @@ func TestServerReset(t *testing.T) {
 		},
 	})
 	c.NoError(err)
-	c.Equal(1, len(srv.client.tables))
+	c.Equal(1, len(srv.client.engine.LockedTables()))
 
 	err = srv.Reset()
 	c.NoError(err)
-	c.Empty(srv.client.tables)
+	c.Empty(srv.client.engine.LockedTables())
 }
 
 func TestServerConditionalPutFailsWithSDKv2(t *testing.T) {

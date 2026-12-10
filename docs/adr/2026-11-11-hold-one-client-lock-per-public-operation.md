@@ -71,6 +71,21 @@ requests.
 **Neutral.** Every new public method must take the lock first and call helpers,
 not other public methods.
 
+**Update 2026-12-10 (#476):** the 2026-12-10 ADR amends where this state lives; the
+rest of this Decision stands. The sentence of the Decision, "Each front end's `Client`
+has one `sync.Mutex`.", no longer describes the code: the lock is the one lock of the
+`internal/frontend.Engine` that each `Client` holds, so the two copies of the lock
+(and of the code that took it in the table operations, the `ClearTable` family and
+the knobs) are one. One lock per client, taken once at the top of a public operation
+and held for the whole call, is unchanged, and so is the Neutral consequence, "Every
+new public method must take the lock first and call helpers, not other public
+methods.": it now binds the public methods of the engine too, and the operations that
+have not moved into the engine take the lock through its transitional `Lock` and
+`Unlock`. The counts under "Facts on this branch" were taken before the move and no
+longer reproduce. See
+[`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
+D7 in `docs/architecture.md` states it.
+
 ## References
 
 - `server/client.go`, `aws-v2/client/client.go`

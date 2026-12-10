@@ -23,11 +23,11 @@ func TestSettingsChangedAfterCreateTableReachTable(t *testing.T) {
 
 	lockTestTable(t, c, "main")
 
-	c.mu.Lock()
-	c.langInterpreter.Debug = true
-	c.mu.Unlock()
+	c.engine.Lock()
+	c.engine.LangInterpreter().Debug = true
+	c.engine.Unlock()
 
-	require.True(t, c.tables["main"].LangInterpreter.Debug)
+	require.True(t, c.engine.LockedTables()["main"].LangInterpreter.Debug)
 }
 
 func TestNativeRegistrationAfterCreateTableTakesEffect(t *testing.T) {
@@ -36,12 +36,12 @@ func TestNativeRegistrationAfterCreateTableTakesEffect(t *testing.T) {
 
 	lockTestTable(t, c, "main")
 
-	c.mu.Lock()
-	c.useNativeInterpreter = true
-	c.tables["main"].UseNativeInterpreter = true
-	c.mu.Unlock()
+	c.engine.Lock()
+	c.engine.SetUseNativeInterpreter(true)
+	c.engine.LockedTables()["main"].UseNativeInterpreter = true
+	c.engine.Unlock()
 
-	c.nativeInterpreter.AddMatcher("main", interpreter.ExpressionTypeConditional, "always_false", func(_, _ map[string]*types.Item) bool {
+	c.engine.Native().AddMatcher("main", interpreter.ExpressionTypeConditional, "always_false", func(_, _ map[string]*types.Item) bool {
 		return false
 	})
 
@@ -59,11 +59,11 @@ func TestNativeRegistrationRacesOperations(t *testing.T) {
 
 	lockTestTable(t, c, "main")
 
-	c.mu.Lock()
-	c.tables["main"].UseNativeInterpreter = true
-	c.mu.Unlock()
+	c.engine.Lock()
+	c.engine.LockedTables()["main"].UseNativeInterpreter = true
+	c.engine.Unlock()
 
-	native := c.nativeInterpreter
+	native := c.engine.Native()
 	native.AddMatcher("main", interpreter.ExpressionTypeConditional, "ok", func(_, _ map[string]*types.Item) bool { return true })
 	native.AddMatcher("main", interpreter.ExpressionTypeFilter, "ok", func(_, _ map[string]*types.Item) bool { return true })
 	native.AddMatcher("main", interpreter.ExpressionTypeKey, "id = :id", func(_, _ map[string]*types.Item) bool { return true })
@@ -117,7 +117,7 @@ func TestNativeRegistrationRacesOperations(t *testing.T) {
 }
 
 func registerNative(c *Client, table string) {
-	native := c.nativeInterpreter
+	native := c.engine.Native()
 	native.AddMatcher(table, interpreter.ExpressionTypeConditional, "always_false", func(_, _ map[string]*types.Item) bool { return false })
 	native.AddMatcher(table, interpreter.ExpressionTypeFilter, "f", func(_, _ map[string]*types.Item) bool { return true })
 	native.AddMatcher(table, interpreter.ExpressionTypeKey, "k", func(_, _ map[string]*types.Item) bool { return true })
@@ -125,7 +125,7 @@ func registerNative(c *Client, table string) {
 }
 
 func hasNative(c *Client, table string) bool {
-	native := c.nativeInterpreter
+	native := c.engine.Native()
 
 	return native.HasMatcher(table, "always_false", interpreter.ExpressionTypeConditional) ||
 		native.HasMatcher(table, "f", interpreter.ExpressionTypeFilter) ||
@@ -150,9 +150,9 @@ func TestDeleteTableDropsNativeRegistrations(t *testing.T) {
 	require.True(t, hasNative(c, "kept"))
 
 	lockTestTable(t, c, "gone")
-	c.mu.Lock()
-	c.tables["gone"].UseNativeInterpreter = true
-	c.mu.Unlock()
+	c.engine.Lock()
+	c.engine.LockedTables()["gone"].UseNativeInterpreter = true
+	c.engine.Unlock()
 
 	_, err = c.PutItem(ctx, &PutItemInput{
 		TableName:           aws.String("gone"),
@@ -260,10 +260,10 @@ func TestCustomInterpreterKeepsSyntaxChecks(t *testing.T) {
 
 	lockTestTable(t, c, "main")
 
-	c.mu.Lock()
-	c.tables["main"].NativeInterpreter = fake
-	c.tables["main"].UseNativeInterpreter = true
-	c.mu.Unlock()
+	c.engine.Lock()
+	c.engine.LockedTables()["main"].NativeInterpreter = fake
+	c.engine.LockedTables()["main"].UseNativeInterpreter = true
+	c.engine.Unlock()
 
 	_, err := c.PutItem(ctx, &PutItemInput{
 		TableName:           aws.String("main"),

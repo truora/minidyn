@@ -47,6 +47,19 @@ func TestClearTable(t *testing.T) {
 	c.Empty(items)
 }
 
+func TestClearTableRejectsAnUnknownTableAndAForeignClient(t *testing.T) {
+	c := require.New(t)
+
+	var apiErr *dynamodbtypes.ResourceNotFoundException
+
+	c.ErrorAs(ClearTable(NewClient(), "ghost"), &apiErr)
+
+	cfg, err := config.LoadDefaultConfig(context.Background())
+	c.NoError(err)
+
+	c.PanicsWithValue("ClearTable: invalid client type", func() { _ = ClearTable(dynamodb.NewFromConfig(cfg), tableName) })
+}
+
 func TestEmulateFailure(t *testing.T) {
 	c := require.New(t)
 
@@ -106,7 +119,7 @@ func TestAddIndex(t *testing.T) {
 	err = AddIndex(context.Background(), client, tableName, "index", "hk", "rk")
 	c.NoError(err)
 
-	c.Len(client.tables[tableName].Indexes, 1)
+	c.Len(client.engine.LockedTables()[tableName].Indexes, 1)
 }
 
 func BenchmarkClearTable(b *testing.B) {

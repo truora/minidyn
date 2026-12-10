@@ -128,6 +128,19 @@ func TestAnalyzeCountsTheFieldsSetInTheOtherPackages(t *testing.T) {
 	require.True(t, keys["response TableDescription.TableStatus"], "nothing sets it, so it is still a gap")
 }
 
+// The same for the engine of internal/frontend: a field it alone sets counts as set, and the field
+// that sdkmap sets, which is not loaded here, and every field nothing sets stay gaps.
+func TestAnalyzeCountsTheFieldsSetInTheEngine(t *testing.T) {
+	const fixtures = "testdata/surface"
+
+	joined, err := analyzePackages(fixtures, []string{"server", "frontend"})
+	require.NoError(t, err)
+
+	keys := keysOf(joined)
+	require.False(t, keys["response TableDescription.TableStatus"], "the engine sets it")
+	require.True(t, keys["response TableDescription.KeySchema"], "nothing loaded sets it, so it is still a gap")
+}
+
 // mapImporter resolves the imports of a type-checked source from packages already checked.
 type mapImporter map[string]*types.Package
 
@@ -197,10 +210,10 @@ func Limit(in *server.QueryInput) *int32 { return in.Limit }
 		"Limit is read in the shared package; Select is read nowhere")
 }
 
-// The real analysis reads internal/sdkmap after server: a request to add a package, such as
-// internal/frontend, is one more entry here.
+// The real analysis reads internal/sdkmap and internal/frontend after server: a request to add a
+// package is one more entry here.
 func TestSurfacePackagesAreServerThenTheSharedPackages(t *testing.T) {
-	require.Equal(t, []string{"server", "internal/sdkmap"}, surfacePackages)
+	require.Equal(t, []string{"server", "internal/sdkmap", "internal/frontend"}, surfacePackages)
 }
 
 func TestLoadPackagesErrors(t *testing.T) {

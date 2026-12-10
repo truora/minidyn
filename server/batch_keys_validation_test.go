@@ -255,15 +255,47 @@ func TestServerBatchGetItemReadsTablesByName(t *testing.T) {
 	client := newServerWithPokemonTable(t)
 	keys := []map[string]*AttributeValue{idKey("1")}
 
-	// pokemons has an undeclared name, zzz does not exist: by name, pokemons is first
+	// pokemons has a key of the wrong type, zzz does not exist: by name, pokemons is first
 	in := map[string]KeysAndAttributes{
+		"pokemons": {Keys: []map[string]*AttributeValue{{"id": {N: aws.String("1")}}}},
+		"zzz":      {Keys: keys},
+	}
+
+	for range 50 {
+		_, err := client.BatchGetItem(context.Background(), &BatchGetItemInput{RequestItems: in})
+		require.ErrorContains(t, err, "Type mismatch for key")
+	}
+
+	// pokemons has an undeclared name, zzz does not exist: both carry an error, and the table that
+	// does not exist comes before the projection of any table, whatever the order of the map (#446)
+	in = map[string]KeysAndAttributes{
 		"pokemons": {Keys: keys, ProjectionExpression: aws.String("#x")},
 		"zzz":      {Keys: keys},
 	}
 
 	for range 50 {
 		_, err := client.BatchGetItem(context.Background(), &BatchGetItemInput{RequestItems: in})
-		require.ErrorContains(t, err, "An expression attribute name used in the document path is not defined")
+		require.ErrorContains(t, err, "non-existent table")
+	}
+}
+
+// Names sent with no projection are the first thing checked of a BatchGetItem, in any entry:
+// ahead of the legacy parameters and of the keys, as Local does (#446).
+func TestServerBatchGetItemChecksNamesWithoutProjectionFirst(t *testing.T) {
+	client := newServerWithPokemonTable(t)
+	names := map[string]string{"#u": "u"}
+	noProjection := KeysAndAttributes{Keys: []map[string]*AttributeValue{idKey("1")}, ExpressionAttributeNames: names}
+
+	for name, other := range map[string]KeysAndAttributes{
+		"legacy":    {Keys: []map[string]*AttributeValue{idKey("1")}, AttributesToGet: []string{"a"}},
+		"duplicate": {Keys: []map[string]*AttributeValue{idKey("1"), idKey("1")}},
+		"no keys":   {},
+		"bad key":   {Keys: []map[string]*AttributeValue{{"id": {N: aws.String("x")}}}},
+	} {
+		_, err := client.BatchGetItem(context.Background(), &BatchGetItemInput{
+			RequestItems: map[string]KeysAndAttributes{"aaa": other, "pokemons": noProjection},
+		})
+		require.ErrorContains(t, err, "ExpressionAttributeNames can only be specified when using expressions", name)
 	}
 }
 

@@ -1092,8 +1092,15 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 	// own. One table named twice is read entry by entry and answered once, by its name (#348).
 	refs := tableNames(input.RequestItems)
 	names := batchTableNames(input.RequestItems)
+	entries := batchGetEntries(refs, input.RequestItems)
 
-	// DynamoDB reports the legacy parameters of an entry before anything else about the batch,
+	// DynamoDB Local reads the names sent with no projection of any entry before anything else
+	// about the batch, the legacy parameters and the keys included (#446).
+	if err := core.ValidateBatchGetNamesNeedProjection(entries); err != nil {
+		return nil, mapKnownError(err)
+	}
+
+	// DynamoDB reports the legacy parameters of an entry before the rest of the batch,
 	// ReturnConsumedCapacity included, and an emulated failure comes after the validation of the
 	// input (D13, #156).
 	for _, ref := range refs {
@@ -1126,14 +1133,17 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 	unitsByTable := map[string]float64{}
 	read := map[string]int{}
 
-	for _, ref := range refs {
+	// core.ReadBatchGet checks the batch in Local's order (the tables and keys of every entry, then
+	// the projection of each entry) and reads the items of an entry as its projection passes.
+	if err := fd.batchGetReads(refs, entries, keys); err != nil {
+		return nil, err
+	}
+
+	for i, ref := range refs {
 		tableName := core.TableNameOf(ref)
 		reqs := input.RequestItems[ref]
 
-		tableResponses, unprocessedKeys, units, err := fd.batchGetItemForTable(tableName, reqs, keys[ref], read[tableName], emulation, mode)
-		if err != nil {
-			return nil, err
-		}
+		tableResponses, unprocessedKeys, units := fd.batchGetItemForTable(tableName, reqs, entries[i].Read, read[tableName], emulation, mode)
 
 		read[tableName] += len(reqs.Keys)
 		responses[tableName] = append(responses[tableName], tableResponses...)
@@ -1155,15 +1165,10 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 	}, nil
 }
 
-// batchGetItemForTable reads one entry of a BatchGetItem, the keys it left unprocessed, and the
-// capacity it used. first is the number of keys the entries of the table before it had. Callers must
-// hold fd.mu.
-func (fd *Client) batchGetItemForTable(tableName string, reqs types.KeysAndAttributes, keys []map[string]*mtypes.Item, first int, emulation batchEmulation, mode capacity.Mode) ([]map[string]types.AttributeValue, []map[string]types.AttributeValue, float64, error) {
-	read, err := fd.batchGetTable(tableName, reqs, keys)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-
+// batchGetItemForTable answers one entry of a BatchGetItem from the items core read for it: the
+// items, the keys it left unprocessed, and the capacity it used. first is the number of keys the
+// entries of the table before it had. Callers must hold fd.mu.
+func (fd *Client) batchGetItemForTable(tableName string, reqs types.KeysAndAttributes, read []core.ReadItem, first int, emulation batchEmulation, mode capacity.Mode) ([]map[string]types.AttributeValue, []map[string]types.AttributeValue, float64) {
 	responses := make([]map[string]types.AttributeValue, 0, len(reqs.Keys))
 	unprocessedKeys := make([]map[string]types.AttributeValue, 0, len(reqs.Keys))
 
@@ -1190,7 +1195,7 @@ func (fd *Client) batchGetItemForTable(tableName string, reqs types.KeysAndAttri
 		}
 	}
 
-	return responses, unprocessedKeys, units, nil
+	return responses, unprocessedKeys, units
 }
 
 // withUnprocessedKeys is the entry of UnprocessedKeys of a table with the keys of an entry of the
@@ -1255,30 +1260,34 @@ func validateBatchGetKeys(requestItems map[string]types.KeysAndAttributes) (map[
 	return requests, nil
 }
 
-// batchGetTable reads every key of one table of a BatchGetItem, checking all the keys, then the
-// projection once. Keys the unprocessed emulation skips are checked too. keys are the mapped
-// reqs.Keys. Callers must hold fd.mu.
-func (fd *Client) batchGetTable(tableName string, reqs types.KeysAndAttributes, keys []map[string]*mtypes.Item) ([]core.ReadItem, error) {
-	if err := validateEmptyMaps(reqs.ExpressionAttributeNames, nil, reqs.ProjectionExpression); err != nil {
-		return nil, err
+// batchGetEntries is the entry of each reference of a BatchGetItem, in the order of refs, with the
+// table, the projection and the names; the keys come after they are checked.
+func batchGetEntries(refs []string, requestItems map[string]types.KeysAndAttributes) []core.BatchGetEntry {
+	entries := make([]core.BatchGetEntry, len(refs))
+
+	for i, ref := range refs {
+		reqs := requestItems[ref]
+
+		entries[i] = core.BatchGetEntry{
+			Table:      core.TableNameOf(ref),
+			Projection: reqs.ProjectionExpression,
+			Names:      reqs.ExpressionAttributeNames,
+		}
 	}
 
-	if err := validateProjectionAttributes(mtypes.EmptyOf(reqs.ProjectionExpression, mtypes.ProjectionExpr),
-		reqs.ExpressionAttributeNames, aws.ToString(reqs.ProjectionExpression)); err != nil {
-		return nil, mapKnownError(err)
+	return entries
+}
+
+// batchGetReads reads every key of every entry of a BatchGetItem (core.ReadBatchGet), which checks
+// the tables and all the keys of the batch, then each projection. Keys the unprocessed emulation
+// skips are checked too. keys are the mapped keys of each entry, by reference; they go into the
+// entries, which batchGetEntries made in the order of refs. Callers must hold fd.mu.
+func (fd *Client) batchGetReads(refs []string, entries []core.BatchGetEntry, keys map[string][]map[string]*mtypes.Item) error {
+	for i, ref := range refs {
+		entries[i].Keys = keys[ref]
 	}
 
-	table, err := fd.getTable(tableName)
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	read, err := table.BatchGetItem(keys, reqs.ProjectionExpression, reqs.ExpressionAttributeNames)
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	return read, nil
+	return mapKnownError(core.ReadBatchGet(entries, fd.getTable))
 }
 
 // malformedWriteRequest is the shape check of a write request: DynamoDB rejects a WriteRequest that
@@ -1736,20 +1745,9 @@ func checkTransactGetExpressions(get *types.Get) (*core.CheckedProjection, error
 		return nil, presentErr
 	}
 
-	projection := aws.ToString(get.ProjectionExpression)
-	empty := mtypes.EmptyOf(get.ProjectionExpression, mtypes.ProjectionExpr)
-
-	if err := validateExpressionKeys(empty, get.ExpressionAttributeNames, projection); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	checked, err := core.ValidateReadExpressions(get.ProjectionExpression, get.ExpressionAttributeNames)
+	checked, err := core.ValidateReadProjection(get.ProjectionExpression, get.ExpressionAttributeNames)
 	if err != nil {
 		return nil, mapKnownError(err)
-	}
-
-	if uErr := validateProjectionAttributes(empty, get.ExpressionAttributeNames, projection); uErr != nil {
-		return nil, uErr
 	}
 
 	return checked, nil
@@ -2317,18 +2315,6 @@ func (fd *Client) getTable(tableName string) (*core.Table, error) {
 // core's inputs hold the text only. values is nil for an operation without them.
 func validateEmptyMaps(names map[string]string, values map[string]types.AttributeValue, exprs ...*string) error {
 	return mapKnownError(core.ValidateEmptyAttributeMaps(core.EmptyMap(names), core.EmptyMap(values), core.AnySent(exprs...)))
-}
-
-// validateExpressionKeys is core.ValidateExpressionKeys for the ProjectionExpression of a
-// TransactGetItems item (see there for the order). empty is the expressions the request sent as "".
-func validateExpressionKeys(empty mtypes.ExpressionSet, exprNames map[string]string, projection string) error {
-	return mapKnownError(core.ValidateExpressionKeys(empty, exprNames, nil, projection))
-}
-
-// validateProjectionAttributes is core.ValidateProjectionAttributes: a ProjectionExpression has no
-// operators to count.
-func validateProjectionAttributes(empty mtypes.ExpressionSet, exprNames map[string]string, projection string) error {
-	return mapKnownError(core.ValidateProjectionAttributes(empty, exprNames, projection))
 }
 
 // orEmpty returns the empty input for a nil one, as every operation of the SDK

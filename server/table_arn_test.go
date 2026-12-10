@@ -528,7 +528,7 @@ func TestServerOptionsOfEachEntryOfATableNamedTwice(t *testing.T) {
 	_, err = read(ddbtypes.KeysAndAttributes{}, ddbtypes.KeysAndAttributes{
 		ProjectionExpression: aws.String("#n"), ExpressionAttributeNames: map[string]string{"#n": "n", "#x": "n"},
 	})
-	requireServerAPIError(t, err, "ValidationException", "Value provided in ExpressionAttributeNames unused in expressions: keys: {#x}")
+	requireServerAPIError(t, err, "ValidationException", "Value provided in ExpressionAttributeNames unused in expressions: keys: {#x} | keys: #x")
 
 	// each key is projected as its own entry says, and read as its own entry says
 	got, err := read(

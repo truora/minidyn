@@ -36,7 +36,7 @@ func TestServerTransactGetItemsUnusedNames(t *testing.T) {
 		return ddbtypes.TransactGetItem{Get: g}
 	}
 
-	const unusedMessage = "Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"
+	const unusedMessage = "Value provided in ExpressionAttributeNames unused in expressions: keys: {#u} | keys: #u"
 
 	tests := []struct {
 		name    string
@@ -47,6 +47,12 @@ func TestServerTransactGetItemsUnusedNames(t *testing.T) {
 		{"before the key of its item", []ddbtypes.TransactGetItem{get(wrong, "id", unused)}, unusedMessage},
 		{"before the key of a later item", []ddbtypes.TransactGetItem{get(ok, "id", unused), get(wrong, "", nil)}, unusedMessage},
 		{"after the key of an earlier item", []ddbtypes.TransactGetItem{get(wrong, "", nil), get(ok, "id", unused)}, ""},
+		// a name is used when it is a token of the projection, not when its text is part of another
+		{
+			"a name that starts another",
+			[]ddbtypes.TransactGetItem{get(ok, "#ab", map[string]string{"#a": "x", "#ab": "y"})},
+			"Value provided in ExpressionAttributeNames unused in expressions: keys: {#a} | keys: #a",
+		},
 		{"after the syntax of its projection", []ddbtypes.TransactGetItem{get(ok, "a b", unused)}, `Invalid ProjectionExpression: Syntax error; token: "b", near: "a b"`},
 	}
 

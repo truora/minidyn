@@ -112,7 +112,7 @@ sent as `{}` with `... must not be empty` when the request has an expression
 `TestE2E_EmptyExpressionOrder`; whitespace is a syntax error:
 `TestE2E_BlankExpressions`). The empty maps are checked first, with
 `core.ValidateEmptyAttributeMaps`: right after the table name for a Get, Put
-and Delete; for an Update, in `core` after the table and the key; for a BatchGet per table; after the table lookup, the Limit
+and Delete; for an Update, in `core` after the table and the key; for a BatchGet in `core.ReadBatchGet`, entry by entry after every table and key and ahead of the projection of that entry, as Local does (`TestE2E_BatchGetUnusedNames` pins the order of the checks of a BatchGet: names with no projection of every entry first of all, ahead of the legacy parameters and the keys of the request, then each table and its keys, then per entry the names sent as `{}`, the keys of the names, the projection and the unused names, #446); after the table lookup, the Limit
 and the index for a Query and Scan (`Table.ValidateSearchPresent`); per item for
 a transaction. Local reads `""` at the syntax step of the expression, so it
 reports first the key or item error of a Put, an Update and a BatchGet, the

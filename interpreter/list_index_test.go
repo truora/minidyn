@@ -87,19 +87,6 @@ func TestPlaceholderListIndexIsASyntaxError(t *testing.T) {
 		}
 	})
 
-	t.Run("front end pre-check", func(t *testing.T) {
-		t.Parallel()
-
-		if !HasInvalidListIndex("SET l[:i] = :v") || !HasInvalidListIndex("n = :v AND l[#n] = :v") || !HasInvalidListIndex("REMOVE l[in]") || !HasInvalidListIndex("l[OR] = :v") ||
-			!HasInvalidListIndex("SET l[-1] = :v") || !HasInvalidListIndex("l[]") {
-			t.Fatal("an index that is not a literal was not found")
-		}
-
-		if HasInvalidListIndex("SET l[0] = :v, m.k[12] = :v") || HasInvalidListIndex("") {
-			t.Fatal("a literal index was reported")
-		}
-	})
-
 	t.Run("a literal index is still valid", func(t *testing.T) {
 		t.Parallel()
 
@@ -288,23 +275,6 @@ func TestLiteralListIndexUpFrontValidators(t *testing.T) {
 		requireListIndexError(t,
 			ValidateExpressionAttributeValuesDeclared(attrs, LabeledExpression{Label: label, Expression: expr}),
 			"Invalid "+label+": "+fmt.Sprintf(listIndexRangeMsg, "2147483648"))
-	}
-}
-
-// Front end pre-check, as DynamoDB Local does (#164).
-func TestLiteralListIndexFrontEndPreCheck(t *testing.T) {
-	t.Parallel()
-
-	for _, expr := range []string{"SET l[2147483648] = :v", "n = :v AND l[99999999999999999999] = :v", "SET l[007] = :v", "l[01]"} {
-		if !HasInvalidListIndex(expr) {
-			t.Errorf("%q: the index problem was not found", expr)
-		}
-	}
-
-	for _, expr := range []string{"SET l[2147483647] = :v", "l[0]", "m.k[10]"} {
-		if HasInvalidListIndex(expr) {
-			t.Errorf("%q: a valid index was reported", expr)
-		}
 	}
 }
 

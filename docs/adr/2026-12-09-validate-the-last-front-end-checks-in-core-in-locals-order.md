@@ -109,6 +109,22 @@ rejected as well, because the replay's answer reports capacity, while Local repl
 failure now comes before the value on these two operations, as on the others. Open divergence left:
 #446.
 
+**Update 2026-12-09 (#446):** the BatchGetItem exception is gone, so #446 is fixed.
+`core.ValidateProjectionAttributes` and the front ends' calls are removed, and so are both front
+ends' `validateExpressionKeys` and `validateProjectionAttributes` wrappers, which the note above
+says TransactGetItems still used: a TransactGetItems item calls `core.ValidateReadProjection`. A
+BatchGetItem is checked in Local's order: first of all, ahead of the legacy parameters and of
+`core.ValidateBatchGetKeys`, the names sent with no projection, in any entry
+(`core.ValidateBatchGetNamesNeedProjection`, which the parity cases found; it was in the first pass
+of `ReadBatchGet` before). Then `core.ReadBatchGet` checks each table and its keys, and then, entry
+by entry, the names sent as `{}`, the keys of the names, the projection and its unused names (the
+checks of `core.ValidateReadProjection`, which GetItem and each TransactGetItems item use as well).
+A missing table or a bad key in any entry is reported
+ahead of the projection of an earlier one (`TestE2E_BatchGetUnusedNames`). The unused-name error
+now carries its keys as detail (` | keys: #u`), as the other operations' does, and a name is used
+when it is a token of the projection (`#a` is not used by `#ab`), as in Local
+(`TestE2E_UnusedNameIsAToken`).
+
 ## References
 
 - `core/table.go` — `ValidateWriteValues`, `inItemTurn`, `LabeledWriteExpressionsFor`, the

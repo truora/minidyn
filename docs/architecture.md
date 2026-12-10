@@ -50,7 +50,7 @@ types     (internal item form types.Item, errors, types.WithDetail)
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The keys of the SDK/JSON maps passed to the two placeholder pre-checks that remain in the front ends: `core.ValidateExpressionKeys` for the ProjectionExpression of a TransactGetItems item, and `core.ValidateProjectionAttributes` for a BatchGetItem. PutItem, UpdateItem, DeleteItem and GetItem check their placeholders in `core`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks. The placeholder checks left in a front end are GetItem's `core.ValidateReadNamesNeedProjection` and the empty-map check (`validateEmptyMaps`, which calls `core.ValidateEmptyAttributeMaps`) of a GetItem, a PutItem and a DeleteItem, before the table lookup, and of each TransactGetItems item, after that item's table lookup: PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -114,13 +114,16 @@ ADRs for the layers:
 
 - **Decision:** anything both front ends need goes in `core` (or `capacity`).
   - A front-end-only change is allowed only for SDK or JSON mapping. The
-    placeholder pre-check that runs before the rest of `core` is left only for
-    a BatchGetItem, whose front ends still run
-    `core.ValidateProjectionAttributes` (unused names) before the table lookup
-    (#446). PutItem, UpdateItem, DeleteItem and GetItem check their
-    placeholders in `core`, and a TransactWriteItems checks the keys, the
-    expressions and the unused names and values of each item in
-    `core.ValidateWriteValues` (#243).
+    placeholder checks left in a front end are GetItem's call of
+    `core.ValidateReadNamesNeedProjection` and the empty-map check
+    (`validateEmptyMaps`) of a GetItem, a PutItem and a DeleteItem, before
+    the table lookup, and of each TransactGetItems item, after that item's
+    table lookup. PutItem, UpdateItem, DeleteItem and GetItem check the rest
+    of their placeholders in `core`, a TransactGetItems item in
+    `core.ValidateReadProjection`, and a BatchGetItem in
+    `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet` (#446), and a
+    TransactWriteItems checks the keys, the expressions and the unused names
+    and values of each item in `core.ValidateWriteValues` (#243).
   - A change in one front end needs the same change, and the same test, in the
     other.
   - A new request-level check belongs in `core`, unless it is about the shape
@@ -146,8 +149,9 @@ ADRs for the layers:
     `core.ValidateEmptyAttributeMaps`): names first, right after the table name
     for a Get, Put and Delete; for an UpdateItem Local looks at the table,
     ReturnValues, the legacy parameters and the key first, so `core.Table.Update`
-    checks it after the key (#243); for a BatchGet per table, in
-    `batchGetTable`; after the table lookup, the Limit (Query) and the index
+    checks it after the key (#243); for a BatchGet entry by entry, after the
+    tables and the keys of every entry, in `core.ReadBatchGet` (#446); after
+    the table lookup, the Limit (Query) and the index
     for a Query or Scan (`Table.ValidateSearchPresent`); per item for a
     transaction, in `ValidateWriteValues`;
   - an expression sent as `""` is not up front: Local reads it at the syntax
@@ -156,17 +160,17 @@ ADRs for the layers:
     string fields cannot tell it from an expression not sent, so the request
     carries it in two shapes: a `*string` where the value is a parameter or
     already a pointer (the conditions of a write, the projection of
-    `GetItem`, `BatchGetItem` and `ValidateReadExpressions`), and a bit set,
+    `GetItem`, `BatchGetItem` and `ValidateReadProjection`), and a bit set,
     `types.ExpressionSet`, in `EmptyExpressions` of the input structs with
     string expressions (`QueryInput`, `UpdateItemInput`), which a front end
     fills with `types.EmptyOf`. The zero value is "none", so a caller that
     sets neither keeps the old behavior. One `interpreter.EmptyExpressionError`
     is returned at the entry of `ValidateExpressionsInOrder` (through
     `LabeledExpression.Empty`), of the search expression and of the projection
-    check, before their size. The pre-checks that take the texts
-    (`ValidateExpressionKeys`, `ValidateProjectionAttributes`) get the set so
-    that a sent `""` counts as an expression and defers, like a text of
-    whitespace, to the core. A valid request allocates nothing for any of it
+    check, before their size. The checks of the keys of the placeholders that
+    take the texts (`validateExpressionKeys`) get the set, and `ValidateReadProjection` the
+    projection's `*string`, so that a sent `""` counts as an expression and
+    defers, like a text of whitespace, to the core. A valid request allocates nothing for any of it
     (D6). See
     [`2026-12-07-carry-sent-but-empty-expressions-into-core-with-pointers-and-a-bit-set.md`](adr/2026-12-07-carry-sent-but-empty-expressions-into-core-with-pointers-and-a-bit-set.md);
   - the `IndexName` of a Query or Scan (#241): after the table itself and
@@ -238,9 +242,9 @@ ADRs for the layers:
     `expression size: N`, an update and a projection do not). A placeholder
     key is rejected when empty (`The expression attribute map contains an empty
     key;`), over 255 bytes or not `#`/`:` and letters, digits and `_`
-    (`interpreter.PlaceholderKeyProblem`), by `core` for every operation but
-    the items of a transaction and a BatchGetItem, which the front ends'
-    pre-check checks before the unused names and values. `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
+    (`interpreter.PlaceholderKeyProblem`), by `core` for every operation (for
+    the items of a transaction write, in `core.ValidateWriteValues`).
+    `ExpressionAttributeNames`, then `ExpressionAttributeValues`,
     over 2 MiB each, a key counted with its value
     (`core.validateExpressionAttributesSize`), come after the keys and the
     numbers and before every expression. A string counts by its bytes and a number
@@ -266,8 +270,9 @@ ADRs for the layers:
     parameters in the same request") and so where it first looks at them: right after
     `ReturnValues` in a `PutItem`, `UpdateItem` and `DeleteItem` (after the table
     lookup, and ahead of the placeholders), after the format of the table name in a `GetItem`,
-    before everything in a `BatchGetItem` (`ReturnConsumedCapacity` and the emulated
-    failure included: Local ignores an invalid `ReturnConsumedCapacity` there, and D13
+    in a `BatchGetItem` right after the names sent with no projection, which come first
+    (#446; `ReturnConsumedCapacity` and the emulated
+    failure come after: Local ignores an invalid `ReturnConsumedCapacity` there, and D13
     puts the emulated failure after the validation of the input), after the index in a `Query` (`Limit` is first) and after the
     index and `ConsistentRead` on a GSI in a `Scan`. A front end sets
     `types.LegacyParameters` from the request (a parameter that is empty is absent) and
@@ -384,8 +389,9 @@ ADRs for the layers:
   - a list index that is not a literal, such as `l[:i]`, one with a leading
     zero, or one above 2147483647 (#164): DynamoDB reports it while it checks
     the expression, before any placeholder, so it comes ahead of the
-    undeclared names, the undefined values and the shared pre-check of
-    unused names and values (`interpreter.HasInvalidListIndex`). A syntax error
+    undeclared names, the undefined values and the check of unused names and
+    values (a read's projection runs it in `core.ValidateReadProjection`, after
+    the projection's own errors, the list index included). A syntax error
     elsewhere in the same text comes before the range error. See
     [`docs/adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md`](adr/2026-11-22-reject-placeholder-list-indexes-like-dynamodb.md);
   - undeclared `#names`, then undefined `:values` (#190). A Query or Scan
@@ -468,8 +474,16 @@ ADRs for the layers:
     type of an operand read from the item is checked while evaluating;
   - the `ProjectionExpression` of a `GetItem` (its syntax, then undeclared
     `#names`), before the key (`Table.GetItem`); a `BatchGetItem` is the
-    opposite: every key of a table, then the projection, once per table
-    (`Table.BatchGetItem`);
+    opposite, in passes over its entries (#446): the names sent with no
+    projection, of every entry, come first of all, even before the legacy
+    parameters and the keys (`core.ValidateBatchGetNamesNeedProjection`);
+    then the keys of the request (below); then, in `core.ReadBatchGet`, the
+    table and every key of each entry; and only then, per entry, the names
+    sent as `{}`, the keys of the names, the projection and its unused names
+    (the checks of `core.ValidateReadProjection`). A name is used when it is a
+    token of the projection, so `#a` is not used by `#ab`.
+    A missing table or a bad key in any entry is reported ahead of the
+    projection of an earlier one (`TestE2E_BatchGetUnusedNames`);
   - the keys of a `BatchGetItem` (#246), before the tables, the keys' values
     or any projection (`core.ValidateBatchGetKeys`): no tables, a table with
     no keys, then each key's numbers (an invalid one is reported before the
@@ -479,8 +493,9 @@ ADRs for the layers:
     The front ends run it as a `BatchWriteItem` does (D13): the emulated
     failure, then these checks, except that the legacy parameters of an entry
     (`AttributesToGet`, #156) are part of the input shape and come before the
-    emulated failure: Local reports the mixed-parameter error before everything
-    and ignores an invalid `ReturnConsumedCapacity` there. A `BatchGetItem`
+    emulated failure: Local reports the mixed-parameter error ahead of the
+    keys and ignores an invalid `ReturnConsumedCapacity` there. Only the
+    names sent with no projection come before the legacy parameters (#446). A `BatchGetItem`
     rejects an invalid `ReturnConsumedCapacity` (which Local never checks)
     only after every table was read, when nothing else failed (#243). The
     count stays with the duplicate check rather than with the front ends'
@@ -587,9 +602,10 @@ ADRs for the layers:
   `core/search_request.go` (`validateSearchRequest` and its steps),
   `validateKeyCondition*` and `ValidateNoneOrAllOldReturnValues`, and in
   `core/select.go` and `core/segment.go`. A write's expressions are checked through
-  `interpreter.ValidateExpressionsInOrder` (#296), and the pre-check of
-  unused names and values (`interpreter.UnusedPlaceholders`, in `core`) lets an undeclared name win through
-  `interpreter.HasUndeclaredExpressionAttributeNames`. A Query or Scan checks its
+  `interpreter.ValidateExpressionsInOrder` (#296), and the check of
+  unused names and values (`interpreter.UnusedPlaceholders`, in `core`) runs
+  after the expression's own checks, so an undeclared name wins; a read's
+  projection does the same in `core.ValidateReadProjection`. A Query or Scan checks its
   expressions through `interpreter.ValidateSearchExpression` (#242).
 
   For a request with several problems, the order is pinned by
@@ -720,16 +736,16 @@ ADRs for the layers:
     paths that at the first step where they differ step into a map once and a
     list once (`a[0], a.b`), `Two document paths conflict with each other`.
     It is one check, in `interpreter.CheckProjection`, for GetItem, Query, Scan,
-    BatchGetItem and TransactGetItems. Only BatchGetItem's front end checks
-    the unused names before the core, so it skips that check when
-    `interpreter.CheckProjection` rejects the projection, whatever the
-    problem. With more than two paths Local names a pair of its own (#341),
+    BatchGetItem and TransactGetItems, followed by the unused names in the
+    same call (`core.ValidateReadProjection`). With more than two paths Local names a pair of its own (#341),
     so the parity cases compare those texts up to `path one`; minidyn names
     the first pair it finds, walking from the last path.
 
   A placeholder is unused when no expression has it as a token
-  (`interpreter.UnusedPlaceholders`, shared with Query and Scan): `#aa` does
-  not use `#a`.
+  (`interpreter.UnusedPlaceholders`): `#aa` does not use `#a`. GetItem,
+  BatchGetItem and TransactGetItems check it in
+  `core.ValidateReadProjection`; Query and Scan run the same check in
+  `core/search_request.go` (`validateSearchUnusedPlaceholders`).
 
   Step 3 (#243) moved the rest:
   - `ReturnConsumedCapacity`: Local ignores an invalid value on every
@@ -763,14 +779,18 @@ ADRs for the layers:
   - UpdateItem, PutItem and DeleteItem: an expression sent as `""` is that
     expression's error and comes before a legacy parameter
     (`AttributeUpdates`, `Expected`, `ConditionalOperator`).
-  - Still open: a BatchGetItem keeps the front-end pre-check
-    (`core.ValidateProjectionAttributes`, before the table lookup; #446).
+  - BatchGetItem (#446, fixed): the names sent with no projection are
+    checked first of all, in any entry
+    (`core.ValidateBatchGetNamesNeedProjection`, ahead of the legacy
+    parameters and `core.ValidateBatchGetKeys`). The keys of the names, the
+    projection and the unused names of an entry are checked in
+    `core.ReadBatchGet`, after the tables and keys of every entry, as Local
+    does, and no front end checks them. The names sent as `{}` are checked
+    there too, entry by entry, before the projection of that entry.
 
   The overlap or conflict of an update's targets (#435) is reported ahead of
   an unused name or value, and, in a transaction, ahead of the table and the
-  key of that item (#444, fixed). The BatchGetItem pre-check leaves to the core
-  a list index, an undeclared name, an empty or too long name and the problems
-  of a projection (#441).
+  key of that item (#444, fixed).
 - **Why:** with per-item checks, the same bad request passes on an empty table
   and fails on a full one, and the error depends on the data.
 - **Check:** is a new validation reachable on an empty table? Does a unit test
@@ -807,8 +827,8 @@ ADRs for the layers:
     `ValidationException`.
   - `GetItem` goes through `core` too (`Table.GetItem`): it checks the
     projection, then the key, and returns the error as a `types.Error`.
-    `BatchGetItem` goes through `Table.BatchGetItem` once per table, which
-    checks every key, then the projection. The front ends have no conversion
+    `BatchGetItem` goes through `core.ReadBatchGet`, which checks every table
+    and key of the batch, then the projection of each entry. The front ends have no conversion
     of their own left. A transactional `ConditionCheck` reads its item with
     `Table.GetItem`, and the keys of a `TransactGetItems` go through
     `Table.CheckedKeyOf`, so they use the same key check.
@@ -909,7 +929,7 @@ ADRs for the layers:
     (`interpreter.UpdateTargetPaths`) all read the same parse.
   - `parseProjection` caches projection expressions. `interpreter.CheckProjection`
     validates one and returns the parse, which `Language.ProjectChecked` uses,
-    so `Table.GetItem` and `Table.BatchGetItem` check a projection once.
+    so `Table.GetItem` and `core.ReadBatchGet` check a projection once.
 - **Why:** tests repeat the same expressions constantly, and repeated lexing
   was the largest avoidable cost in `UpdateItem`.
 - **Check:** does the diff call `language.NewLexer` or `NewParser` on a request
@@ -947,7 +967,7 @@ ADRs for the layers:
   - A batch or transaction does not call another public method. It calls
     unexported helpers that assume the lock is held: `putItemLocked`,
     `deleteItemLocked` and `getItemLocked`, `batchEmulationLocked`,
-    `batchGetTable`, `validateBatchWriteRequests` and the `runTransact*`
+    `batchGetReads`, `validateBatchWriteRequests` and the `runTransact*`
     helpers. Name such a helper with a `Locked` suffix, or say in its comment
     that the caller must hold the lock.
   - So a batch or transaction is not interleaved with any other call, and its
@@ -1114,7 +1134,7 @@ ADRs for the layers:
   - Prefer a plain predicate to a callback. A validator that takes its error
     text as a function reads across two functions (#252).
   - Prefer separate entry points to a flag parameter that changes the order of
-    checks: `Table.GetItem` and `Table.BatchGetItem` each have a fixed order
+    checks: `Table.GetItem` and `core.ReadBatchGet` each have a fixed order
     (#245).
   - Put code in the file that owns its concept, not in a new file per issue
     or fix. Key validation belongs in `core/key_schema.go`, table and index

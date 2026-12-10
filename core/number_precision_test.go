@@ -66,7 +66,7 @@ func TestProjectionKeepsNumberPrecision(t *testing.T) {
 	require.NoError(t, err)
 	requireNumberPrecisionItem(t, got.Projected)
 
-	batch, err := table.BatchGetItem([]map[string]*types.Item{numberPrecisionKey()}, new(projection), nil)
+	batch, err := batchGetOne(table, []map[string]*types.Item{numberPrecisionKey()}, new(projection), nil)
 	require.NoError(t, err)
 	requireNumberPrecisionItem(t, batch[0].Projected)
 

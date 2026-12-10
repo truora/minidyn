@@ -100,28 +100,15 @@ func TestExpressionSizeComesFirst(t *testing.T) {
 	})
 }
 
-func TestHasOversizedExpression(t *testing.T) {
-	t.Parallel()
-
-	require.False(t, HasOversizedExpression("a = b", "", strings.Repeat("x", 4096)))
-	require.True(t, HasOversizedExpression("a = b", strings.Repeat("x", 4097)))
-	require.False(t, HasOversizedExpression())
-}
-
 // Only "" is no expression: DynamoDB reads a text of whitespace as one, which is a syntax error or
 // over the size limit (#140).
-func TestHasExpressionAndHasBlankExpression(t *testing.T) {
+func TestHasExpression(t *testing.T) {
 	t.Parallel()
 
 	require.False(t, HasExpression())
 	require.False(t, HasExpression("", ""))
 	require.True(t, HasExpression("", " "))
 	require.True(t, HasExpression("a = b"))
-
-	require.False(t, HasBlankExpression())
-	require.False(t, HasBlankExpression("", "a = b"))
-	require.True(t, HasBlankExpression("a = b", " \t"))
-	require.True(t, HasBlankExpression(strings.Repeat(" ", 5000)))
 }
 
 // A placeholder key is checked as DynamoDB Local does: empty, then too long (over 255 bytes,

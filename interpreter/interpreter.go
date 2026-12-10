@@ -180,16 +180,6 @@ func staticErrorOf(e LabeledExpression) (message string, parseErr error) {
 	}
 }
 
-// HasInvalidListIndex reports whether expression has a list index DynamoDB rejects before it
-// checks the placeholders: a token that is not a literal, such as a placeholder, a literal with
-// a leading zero, or a literal above 2147483647. Front ends use it to let that error win over
-// the unused-placeholder checks, as DynamoDB does.
-func HasInvalidListIndex(expression string) bool {
-	scan := exprScan(expression)
-
-	return scan.IndexSyntax != "" || scan.IndexRange != ""
-}
-
 // operandCountError reports a built-in function called with the wrong number of operands. Its
 // message mirrors DynamoDB's ValidationException wording; like undeclaredAttributeNameError it
 // unwraps to ErrSyntaxError so the same gating maps it to ValidationException.
@@ -489,15 +479,6 @@ func validateExpressionSyntax(e LabeledExpression) error {
 	}
 
 	return nil
-}
-
-// HasUndeclaredExpressionAttributeNames reports whether expression references a name placeholder
-// that declared rejects. Front ends use it to let the undeclared-name error win over the
-// unused-name and unused-value ones, as DynamoDB does.
-func HasUndeclaredExpressionAttributeNames(expression string, declared func(string) bool) bool {
-	names, _ := exprPlaceholders(expression)
-
-	return slices.ContainsFunc(names, func(name string) bool { return !declared(name) })
 }
 
 // UnusedPlaceholders returns, sorted, the keys of aliases and of values that none of the

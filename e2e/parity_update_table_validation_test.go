@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"sort"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -107,11 +108,17 @@ func updateTableOutcome(t *testing.T, client *dynamodb.Client, provisioned bool,
 	desc, err := client.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String(parityPokemonTable)})
 	require.NoError(t, err)
 
+	indexes := []string{}
+
 	for _, g := range desc.Table.GlobalSecondaryIndexes {
-		out = append(out, aws.ToString(g.IndexName)+":"+string(g.IndexStatus))
+		indexes = append(indexes, aws.ToString(g.IndexName)+":"+string(g.IndexStatus))
 	}
 
-	return out
+	// Local lists the indexes in the order of a Java HashMap of their names and minidyn by name
+	// (#454, see TestE2E_IndexOrder), so they are compared sorted.
+	sort.Strings(indexes)
+
+	return append(out, indexes...)
 }
 
 // TestE2E_UpdateTableGSIValidation pins the order of checks and the messages DynamoDB Local gives

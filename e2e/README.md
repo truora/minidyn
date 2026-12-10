@@ -458,8 +458,10 @@ engine's behavior separately:
 
   Each test asserts both numbers. Verifying them against real DynamoDB is
   tracked in #224.
-- **Table and index definitions (#212)**. Two differences remain, each with a
-  per-engine test in `parity_table_definitions_divergence_test.go`. (Global
+- **Table and index definitions (#212)**. Three differences remain, each with a
+  per-engine test (the other two in
+  `parity_table_definitions_divergence_test.go`, the order of the indexes in
+  `parity_index_order_test.go`). (Global
   index keys of up to four HASH and four RANGE attributes, #239, are no longer
   one: `parity_multi_attribute_gsi_test.go` compares both engines.)
   - *Order of the attribute definitions after an index change*
@@ -469,6 +471,18 @@ engine's behavior separately:
     delta, id, charlie` for the test's names); minidyn lists them sorted by name.
     #341 decides whether to emulate that order. A new table lists them in the
     order of the request on both.
+  - *Order of the indexes in a description* (`TestE2E_IndexOrder`, #454). A
+    description (`DescribeTable`, and what `CreateTable`, `UpdateTable` and
+    `DeleteTable` return) lists the global indexes and then the local ones on
+    both engines. DynamoDB Local lists each kind in the iteration order of a
+    Java `HashMap` of the index names (global indexes created as `zeta, alpha,
+    mid, beta, omega, delta` come back as `zeta, alpha, delta, mid, beta,
+    omega`), which is neither the request order nor name order; neither the API
+    reference nor the developer guide documents an order. minidyn lists each
+    kind sorted by name, the same on every call (D1 level 3, as for the
+    attribute definitions above, #341, which stays open). An index an
+    `UpdateTable` deletes is listed in its place, as `DELETING`, by both. The
+    parity tests that compare index lists across engines compare them sorted.
   - *Requests Local fails with a 500* (`TestE2E_TableDefinitionsLocalFails`).
     DynamoDB Local answers `InternalFailure` (HTTP 500) to a `null` entry in
     `GlobalSecondaryIndexes` of a `CreateTable` (sent by rewriting the body, the

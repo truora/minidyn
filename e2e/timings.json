@@ -60,6 +60,7 @@
   "TestE2E_IndexKeyType": 119,
   "TestE2E_IndexKeyType_LSIUpdateDivergence": 0.4,
   "TestE2E_IndexNonProjectedAttributes": 1.8,
+  "TestE2E_IndexOrder": 5.1,
   "TestE2E_IndexProjection": 1.1,
   "TestE2E_Item": 14.6,
   "TestE2E_ItemSize_BatchWrite": 9.6,

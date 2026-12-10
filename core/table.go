@@ -2182,19 +2182,9 @@ func (t *Table) keyAttributesInCheckOrder() []keyAttribute {
 	}
 
 	for _, typ := range []indexType{indexTypeLocal, indexTypeGlobal} {
-		var names []string
-
-		for name, idx := range t.Indexes {
-			if idx.typ == typ {
-				names = append(names, name)
-			}
-		}
-
-		slices.Sort(names)
-
-		for _, name := range names {
-			for key := range t.Indexes[name].keySchema.attrs() {
-				attrs = append(attrs, keyAttribute{name: key, index: name})
+		for _, l := range t.listedIndexes(typ) {
+			for key := range l.idx.keySchema.attrs() {
+				attrs = append(attrs, keyAttribute{name: key, index: l.name})
 			}
 		}
 	}
@@ -4509,23 +4499,25 @@ func (t *Table) provisionedThroughputDescription() *types.ProvisionedThroughput 
 	return &throughput
 }
 
-// IndexesDescription returns the description of the table indexes
+// IndexesDescription returns the description of the table indexes: the global ones, then the
+// local ones, each kind sorted by index name (see listedIndexes for how this differs from Local).
 func (t *Table) IndexesDescription() ([]types.GlobalSecondaryIndexDescription, []types.LocalSecondaryIndexDescription) {
-	gsi := []types.GlobalSecondaryIndexDescription{}
-	lsi := []types.LocalSecondaryIndexDescription{}
+	globals := t.listedIndexes(indexTypeGlobal)
+	locals := t.listedIndexes(indexTypeLocal)
+	gsi := make([]types.GlobalSecondaryIndexDescription, 0, len(globals))
+	lsi := make([]types.LocalSecondaryIndexDescription, 0, len(locals))
 
-	for indexName, index := range t.Indexes {
-		switch index.typ {
-		case indexTypeGlobal:
-			gsi = append(gsi, t.globalIndexDescription(indexName, index))
-		case indexTypeLocal:
-			lsi = append(lsi, types.LocalSecondaryIndexDescription{
-				IndexName:  &indexName,
-				ItemCount:  index.count(),
-				KeySchema:  index.keySchema.describe(),
-				Projection: index.projection,
-			})
-		}
+	for _, l := range globals {
+		gsi = append(gsi, t.globalIndexDescription(l.name, l.idx))
+	}
+
+	for _, l := range locals {
+		lsi = append(lsi, types.LocalSecondaryIndexDescription{
+			IndexName:  new(l.name),
+			ItemCount:  l.idx.count(),
+			KeySchema:  l.idx.keySchema.describe(),
+			Projection: l.idx.projection,
+		})
 	}
 
 	return gsi, lsi
@@ -4558,10 +4550,7 @@ func (t *Table) ApplyIndexChanges(name string, changes []*types.GlobalSecondaryI
 // applyIndexChanges applies changes that validateIndexChanges accepted, registering the indexes
 // buildCreatedIndexes built for them.
 func (t *Table) applyIndexChanges(name string, changes []*types.GlobalSecondaryIndexUpdate, built map[string]*index) *types.TableDescription {
-	var (
-		created []string
-		dropped []types.GlobalSecondaryIndexDescription
-	)
+	var created, dropped []string
 
 	for _, change := range changes {
 		switch {
@@ -4572,13 +4561,8 @@ func (t *Table) applyIndexChanges(name string, changes []*types.GlobalSecondaryI
 			t.Indexes[indexName] = built[indexName]
 			created = append(created, indexName)
 		case change.Delete != nil:
-			indexName := *change.Delete.IndexName
-
-			d := t.globalIndexDescription(indexName, t.Indexes[indexName])
-			d.IndexStatus = new("DELETING")
-			dropped = append(dropped, d)
-
-			delete(t.Indexes, indexName)
+			// an index being deleted is still listed in its place, as DELETING
+			dropped = append(dropped, *change.Delete.IndexName)
 		case change.Update != nil && change.Update.ProvisionedThroughput != nil && !t.isOnDemand():
 			t.Indexes[*change.Update.IndexName].provisionedThroughput = new(*change.Update.ProvisionedThroughput)
 		}
@@ -4586,12 +4570,28 @@ func (t *Table) applyIndexChanges(name string, changes []*types.GlobalSecondaryI
 
 	desc := t.Description(name)
 	for i := range desc.GlobalSecondaryIndexes {
-		if slices.Contains(created, *desc.GlobalSecondaryIndexes[i].IndexName) {
+		indexName := *desc.GlobalSecondaryIndexes[i].IndexName
+
+		if slices.Contains(created, indexName) {
 			t.markIndexCreating(&desc.GlobalSecondaryIndexes[i])
+		}
+
+		if slices.Contains(dropped, indexName) {
+			desc.GlobalSecondaryIndexes[i].IndexStatus = new("DELETING")
 		}
 	}
 
-	desc.GlobalSecondaryIndexes = append(desc.GlobalSecondaryIndexes, dropped...)
+	if len(dropped) == 0 {
+		return desc
+	}
+
+	for _, indexName := range dropped {
+		delete(t.Indexes, indexName)
+	}
+
+	// the response still lists a deleted index, as DELETING, but no longer the attributes only it
+	// used
+	desc.AttributeDefinitions = t.attributeDefinitionsDescription()
 
 	return desc
 }

@@ -82,7 +82,7 @@ func maSchema(elements []dynamodbtypes.KeySchemaElement) string {
 }
 
 // maDescribe returns what DescribeTable says about the keys of the table and of its indexes,
-// without the fields that differ by engine (status, counts, times).
+// without the fields that differ by engine (status, counts, times), the indexes sorted by name.
 //
 // An UpdateTable that changes an index lists the attribute definitions in the order of a Java
 // HashMap on DynamoDB Local and sorted by name on minidyn (#341), so sortAttrs sorts them.
@@ -105,11 +105,17 @@ func maDescribe(ctx context.Context, t *testing.T, client *dynamodb.Client, sort
 
 	res = append(res, attrs...)
 
+	gsis := []string{}
+
 	for _, g := range out.Table.GlobalSecondaryIndexes {
-		res = append(res, fmt.Sprintf("gsi %s %s", aws.ToString(g.IndexName), maSchema(g.KeySchema)))
+		gsis = append(gsis, fmt.Sprintf("gsi %s %s", aws.ToString(g.IndexName), maSchema(g.KeySchema)))
 	}
 
-	return res
+	// Local lists the indexes in the order of a Java HashMap of their names and minidyn by name
+	// (#454, see TestE2E_IndexOrder), so they are compared sorted.
+	sort.Strings(gsis)
+
+	return append(res, gsis...)
 }
 
 // maCreate sends a CreateTable request on a table keyed by pk and returns the error text, or what

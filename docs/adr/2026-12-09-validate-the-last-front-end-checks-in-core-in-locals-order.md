@@ -94,6 +94,12 @@ transaction writes).
 **Neutral.** `core.ValidateExpressionAttributes` is removed from the exported surface of `core`,
 which is not a supported public API.
 
+**Update 2026-12-09 (#447):** PutItem and DeleteItem now answer Local's mixed-parameter error too,
+and an empty expression wins over their legacy parameters as it does in UpdateItem, through the
+shared `validateWriteLegacyParameters` (renamed from `validateUpdateLegacyParameters`); the
+parameters in that error are listed as Local does, `AttributeUpdates`, `Expected`,
+`ConditionalOperator`, which also corrects UpdateItem's order.
+
 ## References
 
 - `core/table.go` — `ValidateWriteValues`, `inItemTurn`, `LabeledWriteExpressionsFor`, the

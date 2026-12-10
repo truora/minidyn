@@ -124,11 +124,10 @@ order). minidyn reads it there too, from the request's `EmptyExpressions` and
 the pointers of core's inputs (`TestE2E_EmptyExpressionAfterKeyOrSyntax`). A difference remains, from the
 legacy parameters (#156): Local accepts a legacy parameter, so a request with
 one and an expression sent as `""` gets the empty expression error. An
-UpdateItem now does the same (the expression wins over the legacy rejection,
-#243, `TestE2E_UpdateLegacyParameterWithEmptyExpression`); a Put, a Delete and
-a Scan still reject the legacy parameter first (#447,
-`TestE2E_PutDeleteLegacyParameterWithEmptyExpression`,
-`TestE2E_LegacyParametersWithEmptyExpression`). A ConditionCheck with no
+UpdateItem, a Put and a Delete now do the same (the expression wins over the
+legacy rejection, #243, #447, `TestE2E_UpdateLegacyParameterWithEmptyExpression`,
+`TestE2E_PutDeleteLegacyParameterWithEmptyExpression`); a Scan still rejects the
+legacy parameter first (`TestE2E_LegacyParametersWithEmptyExpression`). A ConditionCheck with no
 ConditionExpression, which the SDK cannot send, is Local's required-member error
 in a transaction, after the item's table and key
 (`TestE2E_RawTransactConditionCheckWithoutExpression`, #449); one case differs
@@ -185,15 +184,16 @@ engine's behavior separately:
   invalid one); after the index of a `Query` (Local checks `Limit` first), and after
   the index and `ConsistentRead` on a GSI of a `Scan`. A request with a legacy
   parameter and an expression, which Local rejects as mixed, gets the legacy error
-  from minidyn, except in an UpdateItem, which answers Local's mixed-parameter
-  error (#449; #447 tracks the `Expected` of a Put and a Delete next to a condition;
-  a Get, BatchGet, Query and Scan keep the legacy rejection). Not covered: a `ConditionalOperator` that is an empty string, which
-  the front ends cannot tell from none (Local rejects it); the legacy-only requests
-  that Local answers with its own errors after the mixed step, such as
-  `ConditionalOperator` with a single `Expected` or filter, or a `Query` with
-  `QueryFilter` and no key condition: minidyn answers the legacy error. The
-  `TransactGetItems`, `TransactWriteItems` and `BatchWriteItem` entries take none of
-  these parameters (Local ignores an unknown field there; so does minidyn).
+  from minidyn, except in an UpdateItem, a PutItem and a DeleteItem, which answer Local's
+  mixed-parameter error (#449, #447, `TestE2E_PutDeleteLegacyParameterWithConditionExpression`;
+  a Get, BatchGet, Query and Scan keep the legacy rejection). Not covered: a
+  `ConditionalOperator` that is an empty string, which the front ends cannot tell from
+  none (Local rejects it); the legacy-only requests that Local answers with its own
+  errors after the mixed step, such as `ConditionalOperator` with a single `Expected`
+  or filter, or a `Query` with `QueryFilter` and no key condition: minidyn answers the
+  legacy error. The `TransactGetItems`, `TransactWriteItems` and `BatchWriteItem`
+  entries take none of these parameters (Local ignores an unknown field there; so does
+  minidyn: `TestE2E_RawTransactWriteLegacyMembers`).
   [`docs/adr/2026-12-05-reject-legacy-request-parameters.md`](../docs/adr/2026-12-05-reject-legacy-request-parameters.md).
   `TestE2E_LegacyParametersAreRejectedOnlyInMinidyn` replaces the three `Legacy*` cases that
   `TestE2E_IgnoredParams` had while minidyn ignored these parameters.

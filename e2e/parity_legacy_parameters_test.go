@@ -325,7 +325,9 @@ func TestE2E_LegacyParametersPosition(t *testing.T) {
 }
 
 // DynamoDB Local reports a legacy parameter together with an expression as the mixed-parameter
-// error; minidyn reports the legacy parameter. Both reject the request, at the same step.
+// error; minidyn reports the legacy parameter. Both reject the request, at the same step. A write
+// answers Local's text: UpdateItem (#243, #449), PutItem and DeleteItem (#447,
+// TestE2E_PutDeleteLegacyParameterWithConditionExpression).
 func TestE2E_LegacyParametersWithExpressions(t *testing.T) {
 	const mixed = "Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {%s} Expression parameters: {%s}"
 
@@ -335,29 +337,6 @@ func TestE2E_LegacyParametersWithExpressions(t *testing.T) {
 		minidyn   string
 		localWord [2]string
 	}{
-		{"PutItem", func(ctx context.Context, c *dynamodb.Client) error {
-			_, err := c.PutItem(ctx, &dynamodb.PutItemInput{
-				TableName: aws.String(parityPokemonTable), Item: legacyKey(), ConditionExpression: aws.String("attribute_not_exists(id)"),
-				Expected: map[string]dynamodbtypes.ExpectedAttributeValue{"id": {Exists: aws.Bool(false)}},
-			})
-			return err
-		}, "Expected; use ConditionExpression", [2]string{"Expected", "ConditionExpression"}},
-		// Local reports the mixed-parameter error ahead of the placeholders, and ahead of
-		// ReturnConsumedCapacity, which it ignores when it is invalid (#156).
-		{"PutItemUndeclaredName", func(ctx context.Context, c *dynamodb.Client) error {
-			_, err := c.PutItem(ctx, &dynamodb.PutItemInput{
-				TableName: aws.String(parityPokemonTable), Item: legacyKey(), ConditionExpression: aws.String("attribute_exists(#a)"),
-				Expected: map[string]dynamodbtypes.ExpectedAttributeValue{"id": {Exists: aws.Bool(false)}},
-			})
-			return err
-		}, "Expected; use ConditionExpression", [2]string{"Expected", "ConditionExpression"}},
-		{"DeleteItemUndeclaredName", func(ctx context.Context, c *dynamodb.Client) error {
-			_, err := c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-				TableName: aws.String(parityPokemonTable), Key: legacyKey(), ConditionExpression: aws.String("attribute_exists(#a)"),
-				Expected: map[string]dynamodbtypes.ExpectedAttributeValue{"id": {Exists: aws.Bool(false)}},
-			})
-			return err
-		}, "Expected; use ConditionExpression", [2]string{"Expected", "ConditionExpression"}},
 		{"BatchGetItemInvalidReturnConsumedCapacity", func(ctx context.Context, c *dynamodb.Client) error {
 			_, err := c.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{
 				ReturnConsumedCapacity: "FOO",
@@ -408,9 +387,10 @@ func TestE2E_LegacyParametersWithExpressions(t *testing.T) {
 
 // An expression sent as "" is no expression for the mixed-parameter check, and Local accepts the
 // legacy parameter, so it reports the empty expression. minidyn rejects a legacy parameter before
-// it reads an expression (#156), so it reports the parameter. Both reject the request. UpdateItem
-// is not here: it reports the empty expression as Local does
-// (TestE2E_UpdateLegacyParameterWithEmptyExpression, #449); Put and Delete still differ (#447).
+// it reads an expression (#156), so it reports the parameter. Both reject the request. The writes
+// are not here: they report the empty expression as Local does (UpdateItem:
+// TestE2E_UpdateLegacyParameterWithEmptyExpression, #449; PutItem and DeleteItem:
+// TestE2E_PutDeleteLegacyParameterWithEmptyExpression, #447).
 func TestE2E_LegacyParametersWithEmptyExpression(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -418,13 +398,6 @@ func TestE2E_LegacyParametersWithEmptyExpression(t *testing.T) {
 		minidyn string
 		local   string
 	}{
-		{"PutItem", func(ctx context.Context, c *dynamodb.Client) error {
-			_, err := c.PutItem(ctx, &dynamodb.PutItemInput{
-				TableName: aws.String(parityPokemonTable), Item: legacyKey(), ConditionExpression: aws.String(""),
-				Expected: map[string]dynamodbtypes.ExpectedAttributeValue{"id": {Exists: aws.Bool(false)}},
-			})
-			return err
-		}, "Expected; use ConditionExpression", "Invalid ConditionExpression: The expression can not be empty;"},
 		{"Scan", func(ctx context.Context, c *dynamodb.Client) error {
 			_, err := c.Scan(ctx, &dynamodb.ScanInput{
 				TableName: aws.String(parityPokemonTable), FilterExpression: aws.String(""),

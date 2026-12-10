@@ -204,29 +204,29 @@ func TestLabeledWriteExpressionsFor(t *testing.T) {
 	require.True(t, marked[1].SkipSyntax)
 }
 
-func TestValidateUpdateLegacyParameters(t *testing.T) {
+func TestValidateWriteLegacyParameters(t *testing.T) {
 	update, none := "SET a = :v", ""
 
-	require.NoError(t, validateUpdateLegacyParameters(types.LegacyParameters{}, update, false, nil))
+	require.NoError(t, validateWriteLegacyParameters(types.LegacyParameters{}, update, false, nil))
 
 	// a legacy parameter alone is minidyn's rejection
-	require.ErrorContains(t, validateUpdateLegacyParameters(types.LegacyParameters{AttributeUpdates: true}, "", false, nil),
+	require.ErrorContains(t, validateWriteLegacyParameters(types.LegacyParameters{AttributeUpdates: true}, "", false, nil),
 		"minidyn does not support the legacy parameter AttributeUpdates; use UpdateExpression")
 
 	// an expression sent as "" is that expression's error, which comes first
-	require.NoError(t, validateUpdateLegacyParameters(types.LegacyParameters{Expected: true}, "", false, &none))
-	require.NoError(t, validateUpdateLegacyParameters(types.LegacyParameters{AttributeUpdates: true}, "", true, nil))
+	require.NoError(t, validateWriteLegacyParameters(types.LegacyParameters{Expected: true}, "", false, &none))
+	require.NoError(t, validateWriteLegacyParameters(types.LegacyParameters{AttributeUpdates: true}, "", true, nil))
 
-	// next to an expression it is Local's own error, the parameters by name
+	// next to an expression it is Local's own error, the parameters as AttributeUpdates, Expected, ConditionalOperator
 	const mixed = "Can not use both expression and non-expression parameters in the same request: Non-expression parameters: "
 
 	cond := "attribute_exists(id)"
-	require.ErrorContains(t, validateUpdateLegacyParameters(types.LegacyParameters{Expected: true, AttributeUpdates: true, ConditionalOperator: true}, update, false, &cond),
-		mixed+"{AttributeUpdates, ConditionalOperator, Expected} Expression parameters: {UpdateExpression, ConditionExpression}")
-	require.ErrorContains(t, validateUpdateLegacyParameters(types.LegacyParameters{Expected: true}, "", false, &cond),
+	require.ErrorContains(t, validateWriteLegacyParameters(types.LegacyParameters{Expected: true, AttributeUpdates: true, ConditionalOperator: true}, update, false, &cond),
+		mixed+"{AttributeUpdates, Expected, ConditionalOperator} Expression parameters: {UpdateExpression, ConditionExpression}")
+	require.ErrorContains(t, validateWriteLegacyParameters(types.LegacyParameters{Expected: true}, "", false, &cond),
 		mixed+"{Expected} Expression parameters: {ConditionExpression}")
 
 	// the others stay minidyn's rejection
-	require.ErrorContains(t, validateUpdateLegacyParameters(types.LegacyParameters{KeyConditions: true}, update, false, nil),
+	require.ErrorContains(t, validateWriteLegacyParameters(types.LegacyParameters{KeyConditions: true}, update, false, nil),
 		"minidyn does not support the legacy parameter KeyConditions")
 }

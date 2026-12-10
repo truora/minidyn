@@ -274,12 +274,16 @@ ADRs for the layers:
     core, or the front end where it works before core, reports the first one present. The
     message names the replacement per operation: `ConditionExpression` for the
     `ConditionalOperator` of a `PutItem`, `UpdateItem` and `DeleteItem`, `FilterExpression`
-    for that of a `Query` and `Scan`. An `UpdateItem` is answered as Local does (#243): the
-    names or values sent with no expression come first (Local accepts a legacy parameter that
-    has no expression next to it), and `Expected`, `ConditionalOperator` or `AttributeUpdates`
-    next to a non-empty `UpdateExpression` or `ConditionExpression` is Local's own mixed-parameter
-    text, listing the legacy parameters by name and then the expressions
-    (`validateUpdateLegacyParameters`). minidyn's rejection of a legacy parameter alone stands.
+    for that of a `Query` and `Scan`. An `UpdateItem`, `PutItem` and `DeleteItem` are answered as
+    Local does (#243, #447): the names or values sent with no expression come first (Local
+    accepts a legacy parameter that has no expression next to it), and `Expected`,
+    `ConditionalOperator` or `AttributeUpdates` next to a non-empty `UpdateExpression` or
+    `ConditionExpression` is Local's own mixed-parameter text, listing the legacy parameters
+    (`AttributeUpdates`, `Expected`, `ConditionalOperator`) and then the expressions
+    (`validateWriteLegacyParameters`). minidyn's rejection of a legacy parameter alone stands.
+    The `Put` and `Delete` of a `TransactWriteItems` have no such members; Local ignores one
+    sent in raw JSON and runs the transaction, and so does minidyn
+    (`TestE2E_RawTransactWriteLegacyMembers`).
     An `UpdateItem` or a transaction `Update` with a key and no `UpdateExpression` is valid
     (#438): `core.Table.Update` does not run the interpreter, so it creates the item with only
     its key or leaves the stored one, and ReturnValues, the condition and the capacity work as
@@ -737,11 +741,13 @@ ADRs for the layers:
     front ends report it after a `GetItem`, `Query`, `Scan`, `BatchGetItem` or
     `TransactGetItems` read has answered (D12). A batch or transaction write
     keeps reading it first (#448).
-  - UpdateItem: the names or values sent with no expression come before the
-    legacy parameters, and the names or values sent as `{}`
-    (`core.ValidateEmptyAttributeMaps`) after the key; no front end checks
-    them. A legacy parameter next to an expression is Local's own error
-    (D3).
+  - UpdateItem, PutItem and DeleteItem: the names or values sent with no
+    expression come before the legacy parameters, and a legacy parameter next
+    to an expression is Local's own error (D3).
+  - UpdateItem: the names or values sent as `{}`
+    (`core.ValidateEmptyAttributeMaps`) come after the key; no front end
+    checks them. PutItem and DeleteItem still check names or values sent as
+    `{}` in the front ends (`validateEmptyMaps`), before the table lookup.
   - TransactWriteItems: an item's own expressions (syntax, static checks,
     undefined placeholders, update targets that overlap or conflict), then
     its unused names and values, are checked in `core.ValidateWriteValues`,
@@ -753,12 +759,11 @@ ADRs for the layers:
     token with other parameters is an `IdempotentParameterMismatchException`
     first, as the API reference says (D1;
     `TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`).
-  - UpdateItem: an expression sent as `""` is that expression's error and
-    comes before a legacy parameter (`AttributeUpdates`, `Expected`).
+  - UpdateItem, PutItem and DeleteItem: an expression sent as `""` is that
+    expression's error and comes before a legacy parameter
+    (`AttributeUpdates`, `Expected`, `ConditionalOperator`).
   - Still open: a BatchGetItem keeps the front-end pre-check
-    (`core.ValidateProjectionAttributes`, before the table lookup; #446); a
-    PutItem or DeleteItem with `Expected` next to a `ConditionExpression`
-    keeps minidyn's text, not Local's mixed-parameter one (#447); the
+    (`core.ValidateProjectionAttributes`, before the table lookup; #446); the
     `ReturnConsumedCapacity` of a BatchWriteItem or TransactWriteItems is read
     before the items (#448).
 

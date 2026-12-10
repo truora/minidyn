@@ -98,8 +98,9 @@ func TestServerTransactWriteItemsShape(t *testing.T) {
 	})
 }
 
-// The item count is part of the input shape: it comes before ReturnConsumedCapacity and the
-// emulated failure. An item that sets no operation or two is an item-level check, after them
+// The item count is part of the input shape: it comes before the ClientRequestToken, the
+// emulated failure and ReturnConsumedCapacity. An item that sets no operation or two is an
+// item-level check, after the count and the failure and before ReturnConsumedCapacity (#448),
 // like the numbers (D13), because DynamoDB Local checks the numbers and the shape of the items
 // in one pass, in request order.
 func TestServerTransactWriteItemsShapeOrder(t *testing.T) {
@@ -127,10 +128,12 @@ func TestServerTransactWriteItemsShapeOrder(t *testing.T) {
 					transactTooManyMessage)
 			})
 
-			t.Run("InvalidModeBeatsNoOperation", func(t *testing.T) {
-				requireValidation(t, run(&TransactWriteItemsInput{
+			t.Run("FailureBeatsNoOperationAndInvalidMode", func(t *testing.T) {
+				err := run(&TransactWriteItemsInput{
 					ReturnConsumedCapacity: "FOO", TransactItems: []TransactWriteItem{putTransactItem("pokemons", "001"), {}},
-				}), invalidModeMessage)
+				})
+
+				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
 
 			t.Run("FailureBeatsNoOperation", func(t *testing.T) {

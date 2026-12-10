@@ -949,11 +949,6 @@ func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWrite
 
 	input = withBatchWriteTableARNs(input)
 
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
-
 	emulation := fd.batchEmulationLocked(tableNames(input.RequestItems)...)
 	if emulation.failErr != nil {
 		return nil, emulation.failErr
@@ -961,6 +956,13 @@ func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWrite
 
 	if err := fd.validateBatchWriteRequests(input.RequestItems); err != nil {
 		return &dynamodb.BatchWriteItemOutput{}, err
+	}
+
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else fails and right before the writes (#448, D12).
+	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+	if modeErr != nil {
+		return nil, mapKnownError(modeErr)
 	}
 
 	unprocessed := map[string][]types.WriteRequest{}
@@ -1454,7 +1456,7 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 
 	// The order (D13, #243):
 	//  1. the item count and the ClientRequestToken length (#319);
-	//  2. ReturnConsumedCapacity (#448) and the emulated failure;
+	//  2. the emulated failure;
 	//  3. the walk of the items in request order (core.ValidateWriteValues, #291): for each item its
 	//     operation count, empty maps, placeholder keys, numbers and values, then its own expressions
 	//     (syntax, static checks, undefined placeholders, update targets that overlap or conflict),
@@ -1465,7 +1467,10 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	//     (validateTransactReturnValuesOnConditionCheckFailure): an intentional divergence from
 	//     Local, which does not check the value in a transaction (see e2e/README.md, "Intentional
 	//     divergences", TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue);
-	//  6. the tables, the keys of each item, then the writes and conditions (core.ApplyTransactWrite).
+	//  6. the tables, the keys of each item, then the writes and conditions (core.ApplyTransactWrite);
+	//  7. ReturnConsumedCapacity outside INDEXES, TOTAL and NONE (#448), once the writes and
+	//     conditions have passed and before they are committed: the undo log rewinds them. A replay
+	//     of a token is rejected by it too, as the answer it would give reports capacity.
 	if err := core.ValidateTransactWriteCount(len(input.TransactItems), input.TransactItems == nil); err != nil {
 		return nil, mapKnownError(err)
 	}
@@ -1474,10 +1479,10 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 		return nil, mapKnownError(err)
 	}
 
+	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
+	// say, only when nothing else fails (#448, D12): a replay is rejected by it too, and a transaction that
+	// applies is rewound before it is committed. Until then the mode is NONE.
 	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
 
 	if emulation := fd.batchEmulationLocked(transactWriteTableNames(input.TransactItems)...); emulation.failErr != nil {
 		return nil, emulation.failErr
@@ -1493,8 +1498,16 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	}
 
 	fingerprint, replay, tokenErr := fd.checkClientRequestToken(written, input, mode)
-	if tokenErr != nil || replay != nil {
-		return replay, tokenErr
+	if tokenErr != nil {
+		return nil, tokenErr
+	}
+
+	if replay != nil {
+		if modeErr != nil {
+			return nil, mapKnownError(modeErr)
+		}
+
+		return replay, nil
 	}
 
 	if valuesErr != nil {
@@ -1521,6 +1534,10 @@ func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.Transa
 	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run)
 	if execErr == nil && cancel.Failed() {
 		execErr = newTransactionCanceledError(&cancel)
+	}
+
+	if execErr == nil && modeErr != nil {
+		execErr = mapKnownError(modeErr)
 	}
 
 	if execErr != nil {

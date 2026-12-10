@@ -10,7 +10,7 @@ import (
 
 // DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs say,
 // only when nothing else in the request would fail (#243): any other problem is reported first, and a
-// request that has none is rejected before it writes (a batch or transaction write reads it first, #448).
+// request that has none is rejected before it writes (a batch or transaction write too, #448).
 func TestServerReturnConsumedCapacityIsTheLastCheck(t *testing.T) {
 	const modeText = "'FOO' at 'returnConsumedCapacity'"
 

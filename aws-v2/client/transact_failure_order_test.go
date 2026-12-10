@@ -48,8 +48,9 @@ func getTransactItem(table, id string) dynamodbtypes.TransactGetItem {
 	return dynamodbtypes.TransactGetItem{Get: &dynamodbtypes.Get{TableName: aws.String(table), Key: keyID(id)}}
 }
 
-// The transaction operations check, in order: the input shape, ReturnConsumedCapacity, the
-// emulated failure, then each item (#275). That is the order of the batches (D13).
+// The transaction operations check, in order: the input shape (the item count), the
+// ClientRequestToken, the emulated failure, then each item, and ReturnConsumedCapacity last
+// (#275, #448). That is the order of the batches (D13).
 func TestTransactWriteItemsCheckOrder(t *testing.T) {
 	bogus := dynamodbtypes.ReturnValuesOnConditionCheckFailure("BOGUS")
 
@@ -78,13 +79,15 @@ func TestTransactWriteItemsCheckOrder(t *testing.T) {
 				require.ErrorIs(t, err, &emulatedInternalServeError)
 			})
 
-			t.Run("InvalidModeBeatsInvalidRVOCCF", func(t *testing.T) {
+			t.Run("FailureBeatsInvalidRVOCCFAndInvalidMode", func(t *testing.T) {
 				item := putTransactItem(tableName, "001")
 				item.Put.ReturnValuesOnConditionCheckFailure = bogus
 
-				requireTransactValidation(t, run(&dynamodb.TransactWriteItemsInput{
+				err := run(&dynamodb.TransactWriteItemsInput{
 					ReturnConsumedCapacity: "FOO", TransactItems: []dynamodbtypes.TransactWriteItem{item},
-				}), transactInvalidModeMessage)
+				})
+
+				require.ErrorIs(t, err, &emulatedInternalServeError)
 			})
 
 			t.Run("FailureBeatsInvalidKey", func(t *testing.T) {
@@ -95,15 +98,18 @@ func TestTransactWriteItemsCheckOrder(t *testing.T) {
 				require.ErrorIs(t, err, &emulatedInternalServeError)
 			})
 
-			t.Run("InvalidModeBeatsFailure", func(t *testing.T) {
-				requireTransactValidation(t, run(&dynamodb.TransactWriteItemsInput{
+			// ReturnConsumedCapacity is checked after everything else, the emulated failure included (#448).
+			t.Run("FailureBeatsInvalidMode", func(t *testing.T) {
+				err := run(&dynamodb.TransactWriteItemsInput{
 					ReturnConsumedCapacity: "FOO",
 					TransactItems:          []dynamodbtypes.TransactWriteItem{putTransactItem(tableName, "001")},
-				}), transactInvalidModeMessage)
+				})
+
+				require.ErrorIs(t, err, &emulatedInternalServeError)
 			})
 
-			// The ClientRequestToken is checked right after the item count, before the mode and the
-			// failure.
+			// The ClientRequestToken is checked right after the item count, before the emulated
+			// failure, the items and the mode.
 			t.Run("TokenBeatsFailure", func(t *testing.T) {
 				for name, tt := range map[string]struct{ token, want string }{
 					"TooLong": {strings.Repeat("x", 37), "Value " + strings.Repeat("x", 37) + tokenSuffix},

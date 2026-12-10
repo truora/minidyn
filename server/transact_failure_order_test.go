@@ -46,8 +46,9 @@ func getTransactItem(table, id string) TransactGetItem {
 	return TransactGetItem{Get: &Get{TableName: aws.String(table), Key: idKey(id)}}
 }
 
-// The transaction operations check, in order: the input shape, ReturnConsumedCapacity, the
-// emulated failure, then each item (#275). That is the order of the batches (D13).
+// The transaction operations check, in order: the input shape (the item count), the
+// ClientRequestToken, the emulated failure, then each item, and ReturnConsumedCapacity last
+// (#275, #448). That is the order of the batches (D13).
 func TestServerTransactWriteItemsCheckOrder(t *testing.T) {
 	bogus := ddbtypes.ReturnValuesOnConditionCheckFailure("BOGUS")
 
@@ -73,13 +74,15 @@ func TestServerTransactWriteItemsCheckOrder(t *testing.T) {
 				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
 
-			t.Run("InvalidModeBeatsInvalidRVOCCF", func(t *testing.T) {
+			t.Run("FailureBeatsInvalidRVOCCFAndInvalidMode", func(t *testing.T) {
 				item := putTransactItem("pokemons", "001")
 				item.Put.ReturnValuesOnConditionCheckFailure = bogus
 
-				requireValidation(t, run(&TransactWriteItemsInput{
+				err := run(&TransactWriteItemsInput{
 					ReturnConsumedCapacity: "FOO", TransactItems: []TransactWriteItem{item},
-				}), invalidModeMessage)
+				})
+
+				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
 
 			t.Run("FailureBeatsInvalidKey", func(t *testing.T) {
@@ -90,14 +93,17 @@ func TestServerTransactWriteItemsCheckOrder(t *testing.T) {
 				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
 
-			t.Run("InvalidModeBeatsFailure", func(t *testing.T) {
-				requireValidation(t, run(&TransactWriteItemsInput{
+			// ReturnConsumedCapacity is checked after everything else, the emulated failure included (#448).
+			t.Run("FailureBeatsInvalidMode", func(t *testing.T) {
+				err := run(&TransactWriteItemsInput{
 					ReturnConsumedCapacity: "FOO", TransactItems: []TransactWriteItem{putTransactItem("pokemons", "001")},
-				}), invalidModeMessage)
+				})
+
+				require.ErrorIs(t, err, emulatedInternalServerError)
 			})
 
-			// The ClientRequestToken is checked right after the item count, before the mode and the
-			// failure.
+			// The ClientRequestToken is checked right after the item count, before the emulated
+			// failure, the items and the mode.
 			t.Run("TokenBeatsFailure", func(t *testing.T) {
 				for name, tt := range map[string]struct{ token, want string }{
 					"TooLong": {strings.Repeat("x", 37), "Value " + strings.Repeat("x", 37) + tokenSuffix},

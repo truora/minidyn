@@ -29,7 +29,9 @@ const (
 // unset value is NONE. Like DynamoDB it matches case sensitively and rejects anything else with
 // a ValidationException (core.ValidateReturnConsumedCapacity). DynamoDB Local never checks it, so
 // minidyn rejects it only when nothing else in the request would fail: a front end reports it once
-// the read has answered, and core does for a Put, Update and Delete, right before the write.
+// the read has answered, core does for a Put, Update and Delete, right before the write, and a
+// BatchWriteItem or TransactWriteItems reports it last, before the batch writes or the
+// transaction commits.
 func ParseMode(s string) (Mode, error) {
 	if err := core.ValidateReturnConsumedCapacity(&s); err != nil {
 		return ModeNone, err

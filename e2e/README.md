@@ -297,7 +297,13 @@ engine's behavior separately:
   NONE]"), but only when nothing else in the request would fail: a failing
   condition or an update that fails when it is evaluated is what both report
   (`TestE2E_ConsumedCapacityInvalidModeAfterOtherFailures`, #243). A
-  `BatchWriteItem` and a `TransactWriteItems` read it before their items (#448). It is the answer, as the
+  `BatchWriteItem` reports it right before its writes and a
+  `TransactWriteItems` once its writes and conditions have passed, before
+  it commits, so an invalid item, a missing table, a failing condition, an
+  unused name, a duplicate target or too many items is what both report
+  (`TestE2E_BatchTransactWriteCapacityModeIsCheckedLast`, #448). A
+  `ClientRequestToken` replay with an invalid value is rejected too, as the
+  replay reports capacity (unit tests). It is the answer, as the
   [Query reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html)
   requires for `ReturnConsumedCapacity` ("Valid Values: `INDEXES | TOTAL |
   NONE`"; the value is case sensitive, so `total` is

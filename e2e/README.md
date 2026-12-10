@@ -130,9 +130,12 @@ legacy rejection, #243, #447, `TestE2E_UpdateLegacyParameterWithEmptyExpression`
 legacy parameter first (`TestE2E_LegacyParametersWithEmptyExpression`). A ConditionCheck with no
 ConditionExpression, which the SDK cannot send, is Local's required-member error
 in a transaction, after the item's table and key
-(`TestE2E_RawTransactConditionCheckWithoutExpression`, #449); one case differs
-(#450): minidyn looks every table up first, so a missing table of a later item
-is reported before that error. The cases
+(`TestE2E_RawTransactConditionCheckWithoutExpression`, #449). Local handles the
+items of a transaction one at a time (table, key, required member, condition,
+write, duplicate target), so the first error ends it and a later item's missing
+table or invalid name never comes first; minidyn does the same (#450). An item
+with no `TableName` is not pinned (#457): Local reports it in the walk, ahead
+of everything, and minidyn answers the invalid table name. The cases
 that need raw JSON (a null `TableName`, a null `NonKeyAttributes` entry, a
 missing or empty `KeyType` or `AttributeName`), which the SDK cannot send, are
 in `TestE2E_RawJSONNullsAndMissing` (#417): the server front end tells them

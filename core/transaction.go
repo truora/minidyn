@@ -160,14 +160,19 @@ func (t *Table) TransactTarget(key map[string]*types.Item) (string, bool) {
 
 // TransactWrite is the work of a TransactWriteItems that a front end does for ApplyTransactWrite.
 type TransactWrite interface {
-	// Target identifies the item that item i operates on, as table and primary key. It reports
-	// false for an item whose key cannot be read, which no other item can repeat.
-	Target(i int) (id string, ok bool)
-	// Apply runs item i. It reports the reason the item failed, or an error of the whole request.
-	Apply(i int) (reason CancellationReason, failed bool, err error)
-	// Duplicate is the error of a transaction in which item i is a second operation on an item
-	// (see Table.DuplicateTransactItemError).
-	Duplicate(i int) error
+	// Table looks up the table of item i: the check of its name, the lookup and the mapping of
+	// the error are the front end's. It is called in the item's turn (#450). A nil error means a
+	// non-nil table.
+	Table(i int) (*Table, error)
+	// Target identifies the item that item i, whose table is t, operates on, as table and primary
+	// key. It reports false for an item whose key cannot be read, which no other item can repeat.
+	Target(i int, t *Table) (id string, ok bool)
+	// Apply runs item i, whose table is t. It reports the reason the item failed, or an error of
+	// the whole request.
+	Apply(i int, t *Table) (reason CancellationReason, failed bool, err error)
+	// Duplicate is the error of a transaction in which item i, whose table is t, is a second
+	// operation on an item (see Table.DuplicateTransactItemError).
+	Duplicate(i int, t *Table) error
 }
 
 // ApplyTransactWrite applies the n items of a transaction in request order, as DynamoDB Local
@@ -181,17 +186,30 @@ type TransactWrite interface {
 // their target (#425): a Put or an Update has created the item, a Delete has removed it. The
 // transaction cannot succeed once a target repeats, so the caller rolls back whatever the answer
 // is.
-func ApplyTransactWrite(n int, w TransactWrite) (TransactCancellation, error) {
+//
+// Each item is handled in its turn, table first (#450): the table is looked up, which fails the
+// request when it cannot be, and watched by undo so the caller can rewind it; then come the key, the
+// condition and the write, and the duplicate target. An item after the one that stopped the request
+// is not looked at, so an earlier item's error wins over a later item's missing table. The caller
+// rewinds and releases undo, which must not be nil.
+func ApplyTransactWrite(n int, w TransactWrite, undo *Undo) (TransactCancellation, error) {
 	cancel := NewTransactCancellation(n)
 	taken := make(map[string]struct{}, n)
 
 	for i := range n {
-		id, hasTarget := w.Target(i)
+		table, tErr := w.Table(i)
+		if tErr != nil {
+			return cancel, tErr
+		}
+
+		undo.Watch(table)
+
+		id, hasTarget := w.Target(i, table)
 
 		_, repeated := taken[id]
 		repeated = repeated && hasTarget
 
-		reason, failed, err := w.Apply(i)
+		reason, failed, err := w.Apply(i, table)
 		if err != nil {
 			return cancel, err
 		}
@@ -203,7 +221,7 @@ func ApplyTransactWrite(n int, w TransactWrite) (TransactCancellation, error) {
 		}
 
 		if repeated {
-			return cancel, w.Duplicate(i)
+			return cancel, w.Duplicate(i, table)
 		}
 
 		if hasTarget {

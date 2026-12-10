@@ -104,16 +104,42 @@ func TestTransactCancellation(t *testing.T) {
 // fakeTransactWrite is a TransactWrite whose items are scripted: the target of each, and what
 // applying it does.
 type fakeTransactWrite struct {
-	targets  []string // "" is an item with no target
-	failures map[int]CancellationReason
-	errs     map[int]error
-	applied  []int
+	targets    []string // "" is an item with no target
+	failures   map[int]CancellationReason
+	errs       map[int]error
+	applied    []int
+	tables     []*Table      // the table of item i; nil: one table shared by every item
+	lookupErrs map[int]error // the error of looking up the table of item i
+	lookups    []int
+	got        []*Table // the table Apply received, per applied item
+	own        *Table   // the table every item has when tables is nil
 }
 
-func (f *fakeTransactWrite) Target(i int) (string, bool) { return f.targets[i], f.targets[i] != "" }
+func (f *fakeTransactWrite) Table(i int) (*Table, error) {
+	f.lookups = append(f.lookups, i)
 
-func (f *fakeTransactWrite) Apply(i int) (CancellationReason, bool, error) {
+	if err := f.lookupErrs[i]; err != nil {
+		return nil, err
+	}
+
+	if f.tables != nil {
+		return f.tables[i], nil
+	}
+
+	if f.own == nil {
+		f.own = NewTable("shared")
+	}
+
+	return f.own, nil
+}
+
+func (f *fakeTransactWrite) Target(i int, _ *Table) (string, bool) {
+	return f.targets[i], f.targets[i] != ""
+}
+
+func (f *fakeTransactWrite) Apply(i int, t *Table) (CancellationReason, bool, error) {
 	f.applied = append(f.applied, i)
+	f.got = append(f.got, t)
 
 	if err := f.errs[i]; err != nil {
 		return CancellationReason{}, false, err
@@ -124,7 +150,7 @@ func (f *fakeTransactWrite) Apply(i int) (CancellationReason, bool, error) {
 	return reason, failed, nil
 }
 
-func (f *fakeTransactWrite) Duplicate(int) error { return errors.New("duplicate") }
+func (f *fakeTransactWrite) Duplicate(int, *Table) error { return errors.New("duplicate") }
 
 func TestApplyTransactWrite(t *testing.T) {
 	ccf := CancellationReason{Code: CancellationReasonCodeConditionalCheckFailed}
@@ -183,7 +209,10 @@ func TestApplyTransactWrite(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cancel, err := ApplyTransactWrite(len(tt.fake.targets), &tt.fake)
+			undo := NewUndo()
+			defer undo.Release()
+
+			cancel, err := ApplyTransactWrite(len(tt.fake.targets), &tt.fake, undo)
 
 			if tt.applied != nil {
 				require.Equal(t, tt.applied, tt.fake.applied)
@@ -211,4 +240,90 @@ func TestApplyTransactWrite(t *testing.T) {
 			require.Equal(t, tt.reasons, codes)
 		})
 	}
+}
+
+// The table of an item is looked up in the item's turn (#450): after the earlier items were judged,
+// before its own key and write, and never for an item after the one that stopped the request.
+func TestApplyTransactWriteLooksTablesUpInTheItemsTurn(t *testing.T) {
+	ccf := CancellationReason{Code: CancellationReasonCodeConditionalCheckFailed}
+	boom := errors.New("boom")
+
+	tests := []struct {
+		name    string
+		fake    fakeTransactWrite
+		err     string
+		lookups []int
+		applied []int
+	}{
+		{
+			name:    "a table error of a later item stops the walk there",
+			fake:    fakeTransactWrite{targets: []string{"a", "b", "c"}, lookupErrs: map[int]error{2: boom}},
+			err:     "boom",
+			lookups: []int{0, 1, 2}, applied: []int{0, 1},
+		},
+		{
+			name:    "an error of an item wins over the table of a later one",
+			fake:    fakeTransactWrite{targets: []string{"a", "b"}, errs: map[int]error{0: errors.New("first")}, lookupErrs: map[int]error{1: boom}},
+			err:     "first",
+			lookups: []int{0}, applied: []int{0},
+		},
+		{
+			name:    "a second operation on a target wins over the table of a later item",
+			fake:    fakeTransactWrite{targets: []string{"a", "a", "b"}, lookupErrs: map[int]error{2: boom}},
+			err:     "duplicate",
+			lookups: []int{0, 1}, applied: []int{0, 1},
+		},
+		{
+			name:    "a reason does not stop the walk before the table of a later item",
+			fake:    fakeTransactWrite{targets: []string{"a", "b"}, failures: map[int]CancellationReason{0: ccf}, lookupErrs: map[int]error{1: boom}},
+			err:     "boom",
+			lookups: []int{0, 1}, applied: []int{0},
+		},
+		{
+			name:    "a table error of the first item judges nothing",
+			fake:    fakeTransactWrite{targets: []string{"a", "b"}, lookupErrs: map[int]error{0: boom}},
+			err:     "boom",
+			lookups: []int{0},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			undo := NewUndo()
+			defer undo.Release()
+
+			_, err := ApplyTransactWrite(len(tt.fake.targets), &tt.fake, undo)
+
+			require.EqualError(t, err, tt.err)
+			require.Equal(t, tt.lookups, tt.fake.lookups)
+			require.Equal(t, tt.applied, tt.fake.applied)
+		})
+	}
+}
+
+// Each table is watched by the undo log when its item is reached, once however many items use it,
+// and the items receive their own table. The tables reached before an error stay watched, so the
+// caller can rewind them, and Release lets them go.
+func TestApplyTransactWriteWatchesTheTablesItReaches(t *testing.T) {
+	a, b, c := NewTable("a"), NewTable("b"), NewTable("c")
+	fake := &fakeTransactWrite{
+		targets:    []string{"x", "y", "z", "w"},
+		tables:     []*Table{a, b, a, c},
+		lookupErrs: map[int]error{3: errors.New("boom")},
+	}
+	undo := NewUndo()
+
+	_, err := ApplyTransactWrite(4, fake, undo)
+
+	require.EqualError(t, err, "boom")
+	require.Equal(t, []*Table{a, b, a}, fake.got)
+	require.Equal(t, []*Table{a, b}, undo.tables, "a is watched once, c never")
+	require.NotNil(t, a.undo)
+	require.NotNil(t, b.undo)
+	require.Nil(t, c.undo)
+
+	undo.Release()
+
+	require.Nil(t, a.undo)
+	require.Nil(t, b.undo)
 }

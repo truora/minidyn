@@ -701,6 +701,18 @@ ADRs for the layers:
     of the request. After an `UpdateTable` that changes an index Local lists
     them in the order of its own hash map and keeps the ones the request
     declared even if no key uses them; minidyn lists those, sorted by name.
+  - The description (`DescribeTable`, and the one `CreateTable`, `UpdateTable`
+    and `DeleteTable` return) lists the global indexes and then the local ones,
+    each kind sorted by index name (#454, `listedIndexes` in
+    `core/index_order.go`). Local lists each kind in the iteration order of its
+    own Java `HashMap` of the index names (the hash of the name, then the order
+    the indexes were added), which is neither the request order nor name
+    order, and no documentation describes it: an intentional divergence (D1
+    level 3, `e2e/README.md`), as for the attribute definitions above (#341,
+    still open). An `UpdateTable` that deletes an index lists it in its
+    place, sorted by name among the others, as `DELETING`, as Local lists it in
+    its own place. No state is kept for the order, so no read or write path
+    allocates for it. `TestE2E_IndexOrder` asserts each engine's order.
 - **Gap (#243), in three steps:** the front ends used to run their own
   pre-check of unused names and values, ReturnValuesOnConditionCheckFailure
   and ReturnConsumedCapacity before `core`, in an order Local does not use.

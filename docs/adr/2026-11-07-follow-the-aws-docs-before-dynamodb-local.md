@@ -1,6 +1,6 @@
 # Follow the AWS documentation first, DynamoDB Local second, and minidyn's own choice last
 
-**Status:** Accepted
+**Status:** Superseded by [`2026-12-10-follow-verified-dynamodb-behavior-before-the-docs.md`](2026-12-10-follow-verified-dynamodb-behavior-before-the-docs.md)
 
 ## Context
 
@@ -61,6 +61,12 @@ difference from Local is written down with its source.
 both engines, and a citation. Some documentation is vague, so choosing between
 "docs" and "Local" takes judgment. None of the five divergences is
 verified against real DynamoDB yet (#224).
+
+**Update 2026-12-10 (#224):** the divergences were verified against real
+DynamoDB ([`docs/verification/real-dynamodb-2026-12-10.md`](../verification/real-dynamodb-2026-12-10.md)).
+`CONVERT`, the 1 MiB limit and others go Local's way, and #153 has no fixed
+answer, so the order of authority changed in
+[`2026-12-10-follow-verified-dynamodb-behavior-before-the-docs.md`](2026-12-10-follow-verified-dynamodb-behavior-before-the-docs.md).
 
 **Neutral.** #153 kept its `knownIssue` marker (#210). The later entries, for
 example `TestE2E_NumberPrecision/TrailingZerosAreTrimmed`, assert each engine

@@ -149,7 +149,7 @@ random answer shows. The results
 are summarized in
 [`docs/verification/real-dynamodb-2026-12-10.md`](../docs/verification/real-dynamodb-2026-12-10.md).
 Where real DynamoDB contradicts minidyn, the entry still describes what
-minidyn does today; the fix is a follow-up of #224.
+minidyn does today; the fixes are tracked in #463 to #472.
 
 DynamoDB Local is the parity reference, but where it disagrees with the
 documented behavior of DynamoDB, minidyn follows DynamoDB. Each divergence has

@@ -62,7 +62,7 @@ both engines, and a citation. Some documentation is vague, so choosing between
 "docs" and "Local" takes judgment. None of the five divergences is
 verified against real DynamoDB yet (#224).
 
-**Update 2026-12-10 (#224):** the divergences were verified against real
+**Update 2026-12-10 (#462):** the divergences were verified against real
 DynamoDB ([`docs/verification/real-dynamodb-2026-12-10.md`](../verification/real-dynamodb-2026-12-10.md)).
 `CONVERT`, the 1 MiB limit and others go Local's way, and #153 has no fixed
 answer, so the order of authority changed in

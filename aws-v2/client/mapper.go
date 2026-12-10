@@ -332,9 +332,9 @@ func mapDynamoToTypesQueryInput(input *dynamodb.QueryInput, indexName string) co
 		output.FilterExpression = aws.ToString(input.FilterExpression)
 	}
 
-	if input.ScanIndexForward != nil {
-		output.ScanIndexForward = aws.ToBool(input.ScanIndexForward)
-	}
+	// The AWS SDK never changes a request it is given, so default ascending here
+	// without writing it into the caller's input (#460).
+	output.ScanIndexForward = input.ScanIndexForward == nil || aws.ToBool(input.ScanIndexForward)
 
 	output.Select = string(input.Select)
 	output.ConsistentRead = aws.ToBool(input.ConsistentRead)

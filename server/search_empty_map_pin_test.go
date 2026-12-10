@@ -149,10 +149,9 @@ func TestSearchAnswersNoItemsAndNoKeyAsBefore(t *testing.T) {
 	require.Equal(t, []int32{1, 1}, []int32{qcount.Count, qcount.ScannedCount})
 }
 
-// A Query writes ScanIndexForward into the caller's input when the request sent none (#460). It does
-// so after the checks that come before the mapping, so a request that fails one of them leaves the
-// input as it was. Moving the operation must keep both.
-func TestQueryWritesScanIndexForwardIntoTheInputAfterTheFirstChecks(t *testing.T) {
+// Query leaves ScanIndexForward unset in the caller's input when the request sent none (#460), on
+// success and failure. The ascending default is applied to the core query only.
+func TestQueryLeavesScanIndexForwardOutOfTheInput(t *testing.T) {
 	c := searchPinClient(t)
 	ctx := context.Background()
 	values := map[string]*AttributeValue{":id": allocStr("001")}
@@ -160,8 +159,7 @@ func TestQueryWritesScanIndexForwardIntoTheInputAfterTheFirstChecks(t *testing.T
 	in := &QueryInput{TableName: aws.String("pokemons"), KeyConditionExpression: aws.String("id = :id"), ExpressionAttributeValues: values}
 	_, err := c.Query(ctx, in)
 	require.NoError(t, err)
-	require.NotNil(t, in.ScanIndexForward)
-	require.True(t, *in.ScanIndexForward)
+	require.Nil(t, in.ScanIndexForward, "#460: the input must stay unchanged")
 
 	backwards := &QueryInput{
 		TableName: aws.String("pokemons"), KeyConditionExpression: aws.String("id = :id"),
@@ -182,10 +180,9 @@ func TestQueryWritesScanIndexForwardIntoTheInputAfterTheFirstChecks(t *testing.T
 		require.Nil(t, failing.ScanIndexForward, name)
 	}
 
-	// a request that fails in core, after the write, keeps what was written
+	// a request that fails in core still leaves the input unchanged
 	bad := &QueryInput{TableName: aws.String("pokemons"), KeyConditionExpression: aws.String("id ="), ExpressionAttributeValues: values}
 	_, err = c.Query(ctx, bad)
 	require.Error(t, err)
-	require.NotNil(t, bad.ScanIndexForward)
-	require.True(t, *bad.ScanIndexForward)
+	require.Nil(t, bad.ScanIndexForward)
 }

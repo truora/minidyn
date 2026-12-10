@@ -142,6 +142,15 @@ reads it as an invalid name.
 
 ### Intentional divergences
 
+Every entry but the last two (#215, #435) was checked against real DynamoDB on
+2026-12-10 (#224), and ends with what real DynamoDB answered and the records of
+the requests. Records named `R2...` repeat each request, 3 to 80 times, so a
+random answer shows. The results
+are summarized in
+[`docs/verification/real-dynamodb-2026-12-10.md`](../docs/verification/real-dynamodb-2026-12-10.md).
+Where real DynamoDB contradicts minidyn, the entry still describes what
+minidyn does today; the fix is a follow-up of #224.
+
 DynamoDB Local is the parity reference, but where it disagrees with the
 documented behavior of DynamoDB, minidyn follows DynamoDB. Each divergence has
 a test that checks it on every run. Except for #153, which still carries a
@@ -155,6 +164,14 @@ engine's behavior separately:
   have (it documents `HASH` and `RANGE`). minidyn follows Local in creating it
   and describes it as `RANGE`.
 
+  **Real DynamoDB (2026-12-10, #224):** rejects any key type but `HASH` and
+  `RANGE`, lower-case `range` included, 3 of 3 times: `1 validation error
+  detected: Value 'FOO' at 'keySchema.2.member.keyType' failed to satisfy
+  constraint: Member must satisfy enum value set: [HASH, RANGE]`, unlike both
+  engines. Records:
+  [R2TableKeyTypeValues](../docs/verification/real-dynamodb-2026-12-10/R2TableKeyTypeValues.json.gz),
+  [TableKeyTypeValues](../docs/verification/real-dynamodb-2026-12-10/TableKeyTypeValues.json.gz).
+
 - **#181, an update of a key attribute in a TransactWriteItems**
   (`TestE2E_TransactCancellationReasons_UpdateOfKeyDivergence`). Local answers
   a TransactionCanceledException with a single `ValidationError` reason,
@@ -162,6 +179,14 @@ engine's behavior separately:
   reasons do not line up with the items. minidyn answers one reason per item,
   as it does for every other reason: this one at the item's place, the others
   as they judge. A single-item transaction is the same on both.
+
+  **Real DynamoDB (2026-12-10, #224):** reports only the first
+  `ValidationError`, at its item's place. Every other item gets `None`, a second
+  key update and a ConditionCheck that would fail included (5 of 5 each);
+  minidyn reports every `ValidationError` and `ConditionalCheckFailed` for the
+  others. Records:
+  [R2OrderTxnReasons](../docs/verification/real-dynamodb-2026-12-10/R2OrderTxnReasons.json.gz),
+  [TxnUpdateOfKey](../docs/verification/real-dynamodb-2026-12-10/TxnUpdateOfKey.json.gz).
 
 - **#156, the legacy parameters** (`TestE2E_LegacyParametersAreRejectedOnlyInMinidyn`,
   `TestE2E_LegacyParametersWithExpressions`, `TestE2E_LegacyParametersPosition`).
@@ -197,6 +222,12 @@ engine's behavior separately:
   [`docs/adr/2026-12-05-reject-legacy-request-parameters.md`](../docs/adr/2026-12-05-reject-legacy-request-parameters.md).
   `TestE2E_LegacyParametersAreRejectedOnlyInMinidyn` replaces the three `Legacy*` cases that
   `TestE2E_IgnoredParams` had while minidyn ignored these parameters.
+
+  **Real DynamoDB (2026-12-10, #224):** accepts them, as Local, and evaluates
+  each exactly as its expression twin. minidyn's rejection stays a choice of its
+  own. Records:
+  [R2WriteLegacy](../docs/verification/real-dynamodb-2026-12-10/R2WriteLegacy.json.gz),
+  [ItemLegacyParams](../docs/verification/real-dynamodb-2026-12-10/ItemLegacyParams.json.gz).
 - **#348, a table ARN in `TransactWriteItems` and `TransactGetItems`**
   (`TestE2E_TableARNInTransactions`). DynamoDB Local takes the ARN of a table
   as its name in every operation but these two, where it answers
@@ -211,6 +242,15 @@ engine's behavior separately:
   and fails as such. Malformed ARNs get Local's answers everywhere else, and a
   `TransactGetItems` does not check the format of a name, an ARN included
   (`TestE2E_TableARNMalformed`).
+
+  **Real DynamoDB (2026-12-10, #224):** accepts the ARN, as minidyn, but checks
+  it, 3 of 3 times: any other region, valid or not, is `Invalid AWS region`;
+  `aws-cn` and `aws-us-gov`, `Invalid AWS partition`; an empty account, `Invalid
+  subscriber ID`; another account, `AccessDeniedException`; an index or stream
+  ARN, the `Valid ARN format is ...` error. Both engines ignore the region and
+  the account. Records:
+  [R2TableARNRegionAccount](../docs/verification/real-dynamodb-2026-12-10/R2TableARNRegionAccount.json.gz),
+  [TxnTableARN](../docs/verification/real-dynamodb-2026-12-10/TxnTableARN.json.gz).
 - **#348 with #345, a table ARN under a `ClientRequestToken`**
   (`TestE2E_TransactWriteClientRequestTokenNameThenTableARN` is a parity case:
   the name and then the ARN of one table under one token answer
@@ -221,6 +261,11 @@ engine's behavior separately:
   ARN twice is a missing table twice; minidyn takes the ARN and remembers the
   token, so the name after it is the mismatch and the ARN twice replays, with
   the capacity under the plain table name.
+
+  **Real DynamoDB (2026-12-10, #224):** takes the name and the ARN of one table
+  as the same parameter: a repeat by the other reference replays, in either
+  order. Records:
+  [TxnTokenTableARN](../docs/verification/real-dynamodb-2026-12-10/TxnTokenTableARN.json.gz).
 - **#348, one table named by its name and by its ARN in a batch**
   (`TestE2E_TableARNAndNameOfOneTableInABatch`). Both engines take the ARN as a
   key of `RequestItems`. When a batch names one table twice, DynamoDB Local
@@ -238,6 +283,15 @@ engine's behavior separately:
   (`TestE2E_TableARNAndNameOfOneTableInABatchKeepsTheOptionsOfEachEntry`). Keys
   of the table left unprocessed by the emulation come back together under the
   name, with the options of the first entry in byte order.
+
+  **Real DynamoDB (2026-12-10, #224):** a BatchWriteItem reads one table, as
+  minidyn (a key named both ways is a duplicate). A BatchGetItem keeps one entry
+  at random per request (41 of 60 kept the ARN entry, whatever the wire order)
+  and drops the other entry's keys without an error; the projection, the
+  reference in `Responses` and the capacity's `TableName` follow the kept entry.
+  No answer is fixed, so minidyn's merge stays. Records:
+  [R2OrderBatchGetARN](../docs/verification/real-dynamodb-2026-12-10/R2OrderBatchGetARN.json.gz),
+  [CapTableARNAndNameInBatch](../docs/verification/real-dynamodb-2026-12-10/CapTableARNAndNameInBatch.json.gz).
 - **#338, `CONVERT` as an attribute name**
   (`TestE2E_ConvertIsReservedOnlyInMinidyn`). `CONVERT` is on the
   [list of reserved words](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ReservedWords.html),
@@ -245,6 +299,10 @@ engine's behavior separately:
   571 words of the list are rejected by both. minidyn follows the documentation:
   `Attribute name is a reserved keyword; reserved keyword: convert`, at any step
   of a path.
+
+  **Real DynamoDB (2026-12-10, #224):** accepts `CONVERT` everywhere, as Local,
+  although the reserved-word list includes it. Records:
+  [ItemConvertReserved](../docs/verification/real-dynamodb-2026-12-10/ItemConvertReserved.json.gz).
 - **#140, an expression with names and values over 1 MiB**
   (`TestE2E_ExpressionSubstitutionVariablesOver1MiB`). DynamoDB Local rejects an
   expression whose text, `ExpressionAttributeNames` and `ExpressionAttributeValues`
@@ -259,6 +317,10 @@ engine's behavior separately:
   below it. A request whose two maps are each below 2 MiB but together over it is
   accepted too: Local rejects it only through the 1 MiB rule. The test asserts the
   success on minidyn and the error on Local.
+
+  **Real DynamoDB (2026-12-10, #224):** enforces the 1 MiB limit, as Local, with
+  the same text. Records:
+  [SizeExpressionTotal](../docs/verification/real-dynamodb-2026-12-10/SizeExpressionTotal.json.gz).
 - **#153, `LastEvaluatedKey` at the end of the sort key range**
   (`TestE2E_FuzzFindings/QueryLimitEndsAtRangeEnd`). When a `Query` page fills
   at `Limit`, DynamoDB Local leaves out `LastEvaluatedKey` if the last item
@@ -278,6 +340,21 @@ engine's behavior separately:
   table (`TestE2E_StartKeyValidation/TableRangePredicateAtBound`), but Local
   never hands it out. minidyn accepts it and returns an empty page, so a paging
   loop never fails on a key minidyn returned.
+
+  **Real DynamoDB (2026-12-10, #224):** returns a `LastEvaluatedKey` whenever
+  items are left in the range, and never when a table page ends on an inclusive
+  bound or its next item is outside the range. At the end of the partition, and
+  at the end of any index range, it sometimes returns a key whose next page is
+  empty: about one eventually consistent read in three, and with
+  `ConsistentRead` always or never, depending on the table. Returning a key only
+  when another item in the range follows is always one of its answers. A table
+  rejects a start key on the inclusive end of the range (`The provided starting
+  key does not match the range key predicate`); an index accepts it. Records:
+  [R2PageTableSAlone](../docs/verification/real-dynamodb-2026-12-10/R2PageTableSAlone.json.gz),
+  [R2PageTableN](../docs/verification/real-dynamodb-2026-12-10/R2PageTableN.json.gz),
+  [R2PageIndexGSI](../docs/verification/real-dynamodb-2026-12-10/R2PageIndexGSI.json.gz),
+  [R2PageHandout](../docs/verification/real-dynamodb-2026-12-10/R2PageHandout.json.gz),
+  [CapIndexPagingTies](../docs/verification/real-dynamodb-2026-12-10/CapIndexPagingTies.json.gz).
 - **Trailing zeros in numbers** (`TestE2E_NumberPrecision/TrailingZerosAreTrimmed`).
   DynamoDB Local keeps the `BigDecimal` scale in arithmetic and the text as
   sent in the values `UpdateItem` writes and inside lists and maps:
@@ -288,7 +365,9 @@ engine's behavior separately:
   [Number type](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html#HowItWorks.DataTypes)
   says: "Leading and trailing zeroes are trimmed". Only the form differs, the
   value is the same. The test asserts each engine's values explicitly.
-  Verifying the behavior against real DynamoDB is tracked in #224.
+
+  **Real DynamoDB (2026-12-10, #224):** trims them, as minidyn. Records:
+  [ItemNumberText](../docs/verification/real-dynamodb-2026-12-10/ItemNumberText.json.gz).
 - **`ReturnConsumedCapacity` outside `INDEXES`, `TOTAL` and `NONE`**
   (`TestE2E_ConsumedCapacityInvalidMode`). DynamoDB Local accepts any value
   and answers as if it were `NONE`, on every operation (reads, writes,
@@ -309,6 +388,18 @@ engine's behavior separately:
   NONE`"; the value is case sensitive, so `total` is
   invalid). The test asserts the error on minidyn and the silent success on
   Local.
+
+  **Real DynamoDB (2026-12-10, #224):** rejects the value with minidyn's text
+  (an UpdateItem's has no `1 validation error detected: ` prefix), `""`
+  included, early (57 pairs, 10 of 10 each). It is reported alone before
+  conditions, missing tables, keys, duplicates, unused or invalid expressions
+  and `Select`; in one `2 validation errors detected` message with a bad
+  `ReturnValues` or `ReturnValuesOnConditionCheckFailure` of a PutItem or
+  DeleteItem, or a bad `TableName`; and not at all when a list length, `Limit`
+  or an UpdateItem enum fails. Records:
+  [R2OrderConsumedCapacityFOO](../docs/verification/real-dynamodb-2026-12-10/R2OrderConsumedCapacityFOO.json.gz),
+  [CapInvalidMode](../docs/verification/real-dynamodb-2026-12-10/CapInvalidMode.json.gz),
+  [CapInvalidModeOrder](../docs/verification/real-dynamodb-2026-12-10/CapInvalidModeOrder.json.gz).
 - **`ReturnValuesOnConditionCheckFailure` outside `ALL_OLD` and `NONE` inside
   `TransactWriteItems`**
   (`TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue`).
@@ -328,8 +419,16 @@ engine's behavior separately:
   list "Valid Values: `ALL_OLD | NONE`". The standalone `PutItem`,
   `UpdateItem` and `DeleteItem` already reject it on both engines. The test
   asserts the error on minidyn and the cancellation on Local. The exact
-  message text of the nested path is taken from the documented shape, and
-  verification against real DynamoDB is tracked in #224.
+  message text of the nested path is taken from the documented shape.
+
+  **Real DynamoDB (2026-12-10, #224):** rejects the value with minidyn's text,
+  `""` included. It checks the items one by one: an item's value before its own
+  expressions, an earlier item's expressions before a later item's value (10 of
+  10 each). With the value invalid in two items, only the first is named.
+  Records:
+  [R2OrderRVOCCF](../docs/verification/real-dynamodb-2026-12-10/R2OrderRVOCCF.json.gz),
+  [TxnReturnValuesInvalid](../docs/verification/real-dynamodb-2026-12-10/TxnReturnValuesInvalid.json.gz),
+  [TxnReturnValuesOrder](../docs/verification/real-dynamodb-2026-12-10/TxnReturnValuesOrder.json.gz).
 - **An `X-Amz-Target` that is not `DynamoDB_20120810.<Operation>`**
   (`TestE2E_TargetPrefix`, #408). minidyn answers every such target (a wrong
   service prefix like `Foo_2012.ListTables`, `a.b.ListTables`, `.ListTables`
@@ -354,8 +453,11 @@ engine's behavior separately:
   does not emulate. Every answer of both carries an `x-amzn-RequestId`. Local
   writes `__type` with the `com.amazonaws.dynamodb.v20120810#` namespace and
   `Message` with a capital; minidyn, like all its errors, writes the bare code
-  and `message`, which the test normalizes. Verification against real
-  DynamoDB is tracked in #224.
+  and `message`, which the test normalizes.
+
+  **Real DynamoDB (2026-12-10, #224):** answers 400 `UnknownOperationException`
+  with no message to every such target, and serves `DynamoDB_20111205`. Records:
+  [TargetPrefix](../docs/verification/real-dynamodb-2026-12-10/TargetPrefix.json.gz).
 - **A `null` entry in the `TransactItems` of `TransactWriteItems`**
   (`TestE2E_TransactWriteNullEntry`). DynamoDB Local answers `500
   InternalFailure` ("The request processing has failed because of an unknown
@@ -370,8 +472,11 @@ engine's behavior separately:
   test asserts the 400 on minidyn and the 500 on Local. A `null` entry in
   `TransactGetItems` is not a divergence: Local rejects it as a
   `ValidationException` ("Value null at 'transactItems' failed to satisfy
-  constraint: Member must not be null"), and so does minidyn. Verification
-  against real DynamoDB is tracked in #224.
+  constraint: Member must not be null"), and so does minidyn.
+
+  **Real DynamoDB (2026-12-10, #224):** answers 400 `TransactItems can't be
+  null`, in TransactWriteItems and TransactGetItems. Records:
+  [TxnNullEntry](../docs/verification/real-dynamodb-2026-12-10/TxnNullEntry.json.gz).
 - **An empty `ClientRequestToken` in `TransactWriteItems`**
   (`TestE2E_TransactWriteEmptyClientRequestToken`). DynamoDB Local accepts a
   token that is set and empty ("") and applies the transaction. The
@@ -383,8 +488,12 @@ engine's behavior separately:
   right after the item count. An omitted token is not affected: the SDK fills
   one in when it is nil. The test asserts the error on minidyn and the
   success on Local; the 36 character maximum is a plain parity case
-  (`TestE2E_TransactWriteClientRequestToken`). The exact text of real DynamoDB
-  is unverified (#224).
+  (`TestE2E_TransactWriteClientRequestToken`).
+
+  **Real DynamoDB (2026-12-10, #224):** rejects it: `1 validation error
+  detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member
+  must have length greater than or equal to 1`. Records:
+  [TxnEmptyToken](../docs/verification/real-dynamodb-2026-12-10/TxnEmptyToken.json.gz).
 - **`ClientRequestToken` idempotency of `TransactWriteItems` (#345)**
   (`TestE2E_TransactWriteClientRequestTokenReplay`, `...Mismatch`,
   `...IgnoresCallLevelOptions`, `...IsKeptOnlyOnSuccess`, `...ReplayBillsReads`
@@ -415,8 +524,7 @@ engine's behavior separately:
     minidyn's own window is covered by the unit tests of `core`, `server` and
     `aws-v2/client` with an injected clock.
   Tokens are kept for the whole Local process, across tables and tests, so the
-  parity cases use a token no other test uses. Real DynamoDB is unverified
-  (#224). Local validates each item that needs no table before it looks the token
+  parity cases use a token no other test uses. Local validates each item that needs no table before it looks the token
   up, item by item (an item that sets no operation or two, an invalid number,
   an empty name value, an item over 400 KB), so a repeat with such an item is
   that ValidationException, not a mismatch, in both engines
@@ -427,6 +535,20 @@ engine's behavior separately:
   (`TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`) and a
   placeholder key without its `#` or `:` (`ExpressionAttributeNames contains
   invalid key: Syntax error`); minidyn answers the mismatch first.
+
+  **Real DynamoDB (2026-12-10, #224):** bills the first call of a 5 KB and a 9
+  KB put 28 write units and each repeat 10 `ReadCapacityUnits`, the numbers
+  minidyn bills without the field names. It treats a token as new 10 minutes
+  after its first call, a replay not extending it, as minidyn; reports an unused
+  name or a bad placeholder key before the token, as Local; and answers a repeat
+  that changes only `ReturnConsumedCapacity` with
+  `IdempotentParameterMismatchException` (`Specified idempotent token was used
+  with different request parameters within the idempotency window`). Records:
+  [R2CapTokenReplayBilling](../docs/verification/real-dynamodb-2026-12-10/R2CapTokenReplayBilling.json.gz),
+  [R2CapTokenWindow](../docs/verification/real-dynamodb-2026-12-10/R2CapTokenWindow.json.gz),
+  [TxnTokenReplayCapacity](../docs/verification/real-dynamodb-2026-12-10/TxnTokenReplayCapacity.json.gz),
+  [TxnTokenExpiry](../docs/verification/real-dynamodb-2026-12-10/TxnTokenExpiry.json.gz),
+  [TxnTokenMismatchVsUnusedName](../docs/verification/real-dynamodb-2026-12-10/TxnTokenMismatchVsUnusedName.json.gz).
 - **Transactional `ConditionCheck` billing**
   (`TestE2E_ConsumedCapacityConditionCheck`). DynamoDB Local bills 2 x the
   read units of the checked item (20 KB item: 10). The
@@ -435,6 +557,13 @@ engine's behavior separately:
   item in the transaction" and does not say which a `ConditionCheck` is, so
   minidyn keeps its approximation: 2 x the write units of the key (2). The
   test asserts both numbers.
+
+  **Real DynamoDB (2026-12-10, #224):** bills a check as a write of the checked
+  item, 2 x ceil(size / 1 KB) and at least 2 (5 KB: 10, 9 KB: 18, 3 of 3 times),
+  reported as `WriteCapacityUnits` with no index part: neither engine's number.
+  Records:
+  [R2CapConditionCheckBilling](../docs/verification/real-dynamodb-2026-12-10/R2CapConditionCheckBilling.json.gz),
+  [CapConditionCheck](../docs/verification/real-dynamodb-2026-12-10/CapConditionCheck.json.gz).
 - **Batch and transactional billing of small or missing items**
   (`TestE2E_ConsumedCapacityBatchGetMissingItem`,
   `TestE2E_ConsumedCapacityBatchDeleteMissingItem`,
@@ -456,8 +585,11 @@ engine's behavior separately:
     [transactions guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html#transaction-capacity-handling)
     says; Local 2 (#31; Local 2.6.1 gave 4).
 
-  Each test asserts both numbers. Verifying them against real DynamoDB is
-  tracked in #224.
+  Each test asserts both numbers.
+
+  **Real DynamoDB (2026-12-10, #224):** bills 0.5 (1 with `ConsistentRead`), 1
+  and 4, as minidyn. Records:
+  [CapBatchBilling](../docs/verification/real-dynamodb-2026-12-10/CapBatchBilling.json.gz).
 - **Table and index definitions (#212)**. Three differences remain, each with a
   per-engine test (the other two in
   `parity_table_definitions_divergence_test.go`, the order of the indexes in
@@ -496,6 +628,25 @@ engine's behavior separately:
     answers a `ValidationException`: "Invalid table/index name..." for the null
     entry, as for an index with no name, and "No provisioned throughput
     specified for the global secondary index" for the missing capacity.
+
+  **Real DynamoDB (2026-12-10, #224):** sorts the attribute definitions by bytes
+  on every call, `CreateTable` included, and drops the unused ones after an
+  `UpdateTable`. It lists active indexes in the iteration order of a Java
+  `HashMap` of their names inserted in sorted order, whatever the declared
+  order; Local agreed on the global ones tried, not on the local ones. It
+  answers a `null` index entry with a 500, as Local, 3 of 3 times a minute
+  apart, and the missing index capacity with `One or more parameter values were
+  invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for
+  index: <name>`. Records:
+  [R2TableAttrDefsSortOrder](../docs/verification/real-dynamodb-2026-12-10/R2TableAttrDefsSortOrder.json.gz),
+  [R2TableIndexOrderThreeTables](../docs/verification/real-dynamodb-2026-12-10/R2TableIndexOrderThreeTables.json.gz),
+  [R2TableIndexOrderSwappedPairs](../docs/verification/real-dynamodb-2026-12-10/R2TableIndexOrderSwappedPairs.json.gz),
+  [R2TableIndexOrderResize](../docs/verification/real-dynamodb-2026-12-10/R2TableIndexOrderResize.json.gz),
+  [R2TableIndexOrderUpdate](../docs/verification/real-dynamodb-2026-12-10/R2TableIndexOrderUpdate.json.gz),
+  [R2OrderTwo500s](../docs/verification/real-dynamodb-2026-12-10/R2OrderTwo500s.json.gz),
+  [TableAttributeOrder](../docs/verification/real-dynamodb-2026-12-10/TableAttributeOrder.json.gz),
+  [TableIndexOrder](../docs/verification/real-dynamodb-2026-12-10/TableIndexOrder.json.gz),
+  [TableDefinitionsLocalFails](../docs/verification/real-dynamodb-2026-12-10/TableDefinitionsLocalFails.json.gz).
 - **`Scan` of a `KEYS_ONLY` or `INCLUDE` index**
   (`TestE2E_ScanOnProjectingIndexBillsIndexEntry`). DynamoDB Local bills the
   consumed capacity of a `Scan` of such an index (global or local) by the whole
@@ -504,8 +655,17 @@ engine's behavior separately:
   both, as the
   [GSI guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html#GSI.ThroughputConsiderations)
   sizes an index read by "the sum of all projected attributes". The test
-  asserts each engine's number. Verifying the behavior against real DynamoDB is
-  tracked in #224.
+  asserts each engine's number.
+
+  **Real DynamoDB (2026-12-10, #224):** sums the item sizes per partition, not
+  per item. A provisioned table bills 0.5 for 12 tiny items and 1 for three
+  items of 1.5 KB, as minidyn, but an empty read bills 0.5 (minidyn 0). An
+  on-demand table's `Scan` bills as four partitions, 2 when empty or tiny, on
+  the table and on its index; that is why four ~5 KB items bill 4 on the table
+  and 2 on the index. Records:
+  [R2CapScanProvisioned](../docs/verification/real-dynamodb-2026-12-10/R2CapScanProvisioned.json.gz),
+  [R2CapScanOnDemand](../docs/verification/real-dynamodb-2026-12-10/R2CapScanOnDemand.json.gz),
+  [CapScanProjectingIndex](../docs/verification/real-dynamodb-2026-12-10/CapScanProjectingIndex.json.gz).
 - **`UpdateItem` of a local index key to an N or B value under an S key**
   (`TestE2E_IndexKeyType_LSIUpdateDivergence`). DynamoDB Local stores the item
   (`SET l = :v` with an N or B value, on a local index whose range key `l` is
@@ -526,6 +686,11 @@ engine's behavior separately:
   item it meets, so the reasons of a transaction with several invalid items
   differ, and its order against other items' failed conditions is not
   verified.
+
+  **Real DynamoDB (2026-12-10, #224):** rejects it, as minidyn: `One or more
+  parameter values were invalid: Type mismatch for Index Key l Expected: S
+  Actual: N IndexName: by-l`. Records:
+  [ItemIndexKeyTypes](../docs/verification/real-dynamodb-2026-12-10/ItemIndexKeyTypes.json.gz).
 - **A wrong-typed index key when `UpdateTable` creates an index**
   (`TestE2E_UpdateTableCreateIndexBackfill/WrongTypeIsSkippedByMinidynOnly`).
   DynamoDB Local fills a new index with the items the table already has, skips
@@ -545,6 +710,15 @@ engine's behavior separately:
   asserts each engine's index contents. The empty-value case is a parity test
   (`EmptyValueIsSkipped`); the test covers an empty string, not an empty
   binary.
+
+  **Real DynamoDB (2026-12-10, #224):** leaves wrong-typed and empty keys out of
+  the new index, as minidyn. An update of another attribute of such an item is
+  still rejected (`The update expression attempted to update the secondary index
+  key to unsupported type`); setting a valid key, removing the key, replacing or
+  deleting the item succeed, and the index follows, as in minidyn. Records:
+  [R2WriteBackfillViolators](../docs/verification/real-dynamodb-2026-12-10/R2WriteBackfillViolators.json.gz),
+  [SizeBackfillStrings](../docs/verification/real-dynamodb-2026-12-10/SizeBackfillStrings.json.gz),
+  [SizeBackfillBinary](../docs/verification/real-dynamodb-2026-12-10/SizeBackfillBinary.json.gz).
 - **A local index key over the size limit in an `UpdateItem`, and a key over the
   limit when `UpdateTable` creates an index** (#274,
   `TestE2E_KeySize_LocalUpdateDivergence`, `TestE2E_KeySize_BackfillDivergence`).
@@ -566,6 +740,18 @@ engine's behavior separately:
   hash and range. The item stays in the table; a write that would put it in the
   index is rejected on both engines with "Size limit exceeded" and a delete
   succeeds. Both tests assert each engine's outcome.
+
+  **Real DynamoDB (2026-12-10, #224):** rejects a `PutItem` or `UpdateItem` with
+  an oversized index key, as minidyn (`... Size limit exceeded for Index Key l
+  Actual Size: 1025 bytes Max Size: 1024 bytes IndexName: by-l`). It cancels a
+  transaction with a `ValidationError` reason carrying that text, at the item's
+  place, instead of failing the whole request (3 of 3), and leaves oversized
+  keys out of a new index, as minidyn. Records:
+  [R2WritePutIndexKey](../docs/verification/real-dynamodb-2026-12-10/R2WritePutIndexKey.json.gz),
+  [SizeLSIKeyUpdate](../docs/verification/real-dynamodb-2026-12-10/SizeLSIKeyUpdate.json.gz),
+  [R2WriteBackfillViolators](../docs/verification/real-dynamodb-2026-12-10/R2WriteBackfillViolators.json.gz),
+  [SizeBackfillStrings](../docs/verification/real-dynamodb-2026-12-10/SizeBackfillStrings.json.gz),
+  [SizeBackfillBinary](../docs/verification/real-dynamodb-2026-12-10/SizeBackfillBinary.json.gz).
 
 - **An attribute name of an item over 50000 bytes** (#344, #320,
   `TestE2E_AttributeName_LongItemNameDivergence`,
@@ -589,6 +775,16 @@ engine's behavior separately:
   engine's outcome. The text of the name error, and where it comes among the other
   checks, are minidyn's choice: Local never reaches them.
 
+  **Real DynamoDB (2026-12-10, #224):** stores names up to 65535 bytes, counted
+  in UTF-8, and rejects 65536 with `1 validation error detected: Attribute name
+  is too large, must be less than 65536 bytes`, ahead of the item size on
+  `PutItem` and `UpdateItem` (10 of 10): a 409601-byte name gets the name error.
+  The early size check of an `UpdateItem` comes after unused names and values
+  and syntax errors in either expression (10 of 10). Records:
+  [R2OrderAttrName](../docs/verification/real-dynamodb-2026-12-10/R2OrderAttrName.json.gz),
+  [R2OrderUpdateSize](../docs/verification/real-dynamodb-2026-12-10/R2OrderUpdateSize.json.gz),
+  [SizeAttributeName](../docs/verification/real-dynamodb-2026-12-10/SizeAttributeName.json.gz).
+
 - **The on-demand limits of a table in an `UpdateTable` that does not mention
   them** (`TestE2E_UpdateTableKeepsOnDemandThroughput`). DynamoDB Local removes
   the `OnDemandThroughput` of a table in any `UpdateTable` that does not carry
@@ -604,6 +800,9 @@ engine's behavior separately:
   does not expect the table to lose its limits. The limits are removed, as on
   Local, when the table goes back to provisioned. The test asserts each
   engine's description.
+
+  **Real DynamoDB (2026-12-10, #224):** keeps the limits, as minidyn. Records:
+  [TableOnDemandThroughput](../docs/verification/real-dynamodb-2026-12-10/TableOnDemandThroughput.json.gz).
 - **A limit with one side, and the values of a limit**
   (`TestE2E_OnDemandThroughputDocs`). The
   [CreateTable](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_CreateTable.html)
@@ -631,6 +830,17 @@ engine's behavior separately:
   error for a value out of range, so the message is the one Local already uses
   for the same input on `CreateTable`. The test asserts each engine's answer
   and the table it leaves.
+
+  **Real DynamoDB (2026-12-10, #224):** takes one side and keeps the other on
+  `UpdateTable`, and rejects 0, as minidyn. But it never describes a missing
+  side after a `CreateTable` (no `-1`), shows `-1` only in an `UpdateTable`
+  response and while the table is UPDATING, rejects `-1` on `CreateTable`, and
+  answers `{}` on `UpdateTable` with a 500, as Local, 3 of 3 times a minute
+  apart. Records:
+  [R2TableOnDemandCreateOneSide](../docs/verification/real-dynamodb-2026-12-10/R2TableOnDemandCreateOneSide.json.gz),
+  [R2TableOnDemandUpdate](../docs/verification/real-dynamodb-2026-12-10/R2TableOnDemandUpdate.json.gz),
+  [R2OrderTwo500s](../docs/verification/real-dynamodb-2026-12-10/R2OrderTwo500s.json.gz),
+  [TableOnDemandThroughput](../docs/verification/real-dynamodb-2026-12-10/TableOnDemandThroughput.json.gz).
 - **Requests DynamoDB Local answers with a 500** (`InternalFailure`).
   minidyn rejects them with a `ValidationException`, since a 500 says nothing
   about what is wrong with the request, and each has a test that asserts each
@@ -656,6 +866,12 @@ engine's behavior separately:
   from the conditions DynamoDB gives them for, so the minidyn-only detail after
   ` | ` says what happened. The one-sided limit on `UpdateTable` is no longer
   one of these: the documentation allows it (see above).
+
+  **Real DynamoDB (2026-12-10, #224):** gives a `BillingMode` of `FOO` minidyn's
+  text, and going back to provisioned with an index that has no capacity `One or
+  more parameter values were invalid: ProvisionedThroughput must be specified
+  for index: <name>`. Records:
+  [TableBillingModeValues](../docs/verification/real-dynamodb-2026-12-10/TableBillingModeValues.json.gz).
 - **A null member of a Binary Set** (`TestE2E_NullBinarySetMember`). DynamoDB
   Local rejects a null member of a String Set ("An string set may not have a
   null string as a member") and of a Number Set ("A value provided cannot be
@@ -670,6 +886,15 @@ engine's behavior separately:
   documentation names no error for it, and also ahead of every other problem of
   the value. The test asserts each engine's answer. The SDK cannot send a null
   member: the cases rewrite the request body on the wire.
+
+  **Real DynamoDB (2026-12-10, #224):** answers 400 `One or more parameter
+  values were invalid: Binary sets may not contain null or empty values`
+  (`Numeric sets may not contain null` for a Number Set). In an item it comes
+  before a bad number or an empty set elsewhere, as in minidyn; in
+  `ExpressionAttributeValues` it comes after them (10 of 10), where minidyn
+  reports it first. Records:
+  [R2WriteNullBS](../docs/verification/real-dynamodb-2026-12-10/R2WriteNullBS.json.gz),
+  [ItemNullBinarySet](../docs/verification/real-dynamodb-2026-12-10/ItemNullBinarySet.json.gz).
 - **Capacity for a new global secondary index of an on-demand table**
   (`TestE2E_GlobalIndexCapacityOnDemandCreate`). DynamoDB Local accepts it:
   `CreateTable` stores the capacity (even `0`) and an `UpdateTable` that
@@ -687,6 +912,17 @@ engine's behavior separately:
   (`TestE2E_CreateTableOnDemandIndexCapacityOrder`,
   `TestE2E_UpdateTableOnDemandIndexCapacityOrder`), and only one Local accepts
   gets this one (`TestE2E_OnDemandIndexCapacityRejectedLast`).
+
+  **Real DynamoDB (2026-12-10, #224):** rejects it on `CreateTable` with
+  minidyn's text, before an undefined or unused attribute, a duplicate index
+  name and the table's on-demand limits, and after a too-short index name, a
+  missing projection or key schema and a duplicated attribute name (6 of 6
+  each). On `UpdateTable` the other error comes first, and the text is `One or
+  more parameter values were invalid: Neither ReadCapacityUnits nor
+  WriteCapacityUnits can be specified for index: <name> when BillingMode is
+  PAY_PER_REQUEST`. Records:
+  [R2TableOnDemandIndexCapacityOrder](../docs/verification/real-dynamodb-2026-12-10/R2TableOnDemandIndexCapacityOrder.json.gz),
+  [TableOnDemandIndexCapacity](../docs/verification/real-dynamodb-2026-12-10/TableOnDemandIndexCapacity.json.gz).
 - **Order of the checks of one key's attributes**
   (`TestE2E_EmptySetBatchGetKeyWireOrder`). DynamoDB Local checks the
   attributes of a key in the order they come on the wire, so a `BatchGetItem`
@@ -698,6 +934,13 @@ engine's behavior separately:
   fixed order with a body-rewriting transport: with the hash key first both
   engines agree, with the sort key first Local reports the sort key's problem
   and minidyn still the hash key's. It asserts each engine's answer.
+
+  **Real DynamoDB (2026-12-10, #224):** reports one of a bad number, an empty
+  set or an empty attribute name at random, about half each, whatever the wire
+  order (20 repeats per order); a mismatch with the key schema always comes
+  after them. No order is DynamoDB's, so minidyn's fixed one stays. Records:
+  [R2WriteKeyWireOrder](../docs/verification/real-dynamodb-2026-12-10/R2WriteKeyWireOrder.json.gz),
+  [ItemKeyWireOrder](../docs/verification/real-dynamodb-2026-12-10/ItemKeyWireOrder.json.gz).
 - **Order of an empty attribute name and a bad number in one key**
   (`TestE2E_AttributeName_EmptyAndBadNumberKeyWireOrder`, #341). The same wire
   order decides a `BatchGetItem` key that has both an empty attribute name and
@@ -709,6 +952,12 @@ engine's behavior separately:
   answer; the cases of the key's problems alone, and in different keys of one
   batch (where the order of the list decides), stay plain parity cases in
   `TestE2E_AttributeName_EmptyInBatchGetKeys`.
+
+  **Real DynamoDB (2026-12-10, #224):** reports either at random, about half
+  each, whatever the wire order (20 repeats per order), so minidyn's fixed order
+  stays. Records:
+  [R2WriteKeyWireOrder](../docs/verification/real-dynamodb-2026-12-10/R2WriteKeyWireOrder.json.gz),
+  [ItemKeyWireOrder](../docs/verification/real-dynamodb-2026-12-10/ItemKeyWireOrder.json.gz).
 - **Order of several nested key paths on indexes of one kind**
   (`TestE2E_ValidationOrder_NestedKeyIndexOrderDivergence`). A map lookup or
   list index on a key attribute of the table or of any index is rejected naming
@@ -723,7 +972,17 @@ engine's behavior separately:
   order of the names. The only difference is which key a request that nests
   several of them reports first; either way it is rejected with the same text.
   The test asserts each engine's order for tables that have several indexes of
-  one kind. Verifying the behavior against real DynamoDB is tracked in #224.
+  one kind.
+
+  **Real DynamoDB (2026-12-10, #224):** checks only the keys of the table or
+  index it reads, also with items present: nested paths on other indexes' keys
+  match nothing, and the first path of the text is named. A Query with a nested
+  path on a key it queries answers `Filter Expression can only contain
+  non-primary key attributes`; any other checked key, `Key attributes must be
+  scalars`. Records:
+  [R2WriteNestedKeyItems](../docs/verification/real-dynamodb-2026-12-10/R2WriteNestedKeyItems.json.gz),
+  [ItemNestedKeyIndexRead](../docs/verification/real-dynamodb-2026-12-10/ItemNestedKeyIndexRead.json.gz),
+  [ItemNestedKeyOrderDivergence](../docs/verification/real-dynamodb-2026-12-10/ItemNestedKeyOrderDivergence.json.gz).
 
 - **Which problem of an update with several actions comes first on an item
   that lacks what it uses** (#215, #341; the cases that differ are listed here,

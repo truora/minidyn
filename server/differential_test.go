@@ -239,7 +239,7 @@ var knownDifferences = map[string]pin{
 	// An item that is not there: aws-v2 answers with an empty item map, server with a nil one. A
 	// missing item is a nil map from core. server passes it through mapTypesMapToAttributeValue, which
 	// keeps nil; aws-v2 wraps it in copyItem (aws-v2/client/minidyn.go, called by GetItem and
-	// TransactGetItems), which always allocates a map. mapTypesMapToDDBAttributeValue is only for the
+	// TransactGetItems), which always allocates a map. sdkmap's EmptyAsNil mapping is only for the
 	// Item of an error. The two are told apart in process by a nil check; this test does not say what
 	// a caller over HTTP sees.
 	"put and get/get a missing item": emptyItemWhereServerHasNone(func(o any) *map[string]types.AttributeValue { return &o.(*dynamodb.GetItemOutput).Item }),

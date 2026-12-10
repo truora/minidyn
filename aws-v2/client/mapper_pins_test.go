@@ -7,6 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -78,29 +79,26 @@ func TestMapTypesToDynamoMapItemKeepsAnEmptyMap(t *testing.T) {
 	require.Empty(t, out)
 }
 
-// An attribute definition without a type maps to a nil AttributeType, where server maps it to a
-// pointer to "".
-func TestAttributeDefinitionWithoutATypeMapsToNil(t *testing.T) {
-	def := mapDynamoToTypesAttributeDefinition(dynamodbtypes.AttributeDefinition{AttributeName: aws.String("pk")})
-	require.Nil(t, def.AttributeType)
-
-	defs := mapDynamoToTypesAttributeDefinitionSlice([]dynamodbtypes.AttributeDefinition{{AttributeName: aws.String("pk")}})
+// An attribute definition without a type maps to a pointer to "", as server maps it (it was a nil
+// AttributeType here before #456 shared the mapper; the difference was only internal).
+func TestAttributeDefinitionWithoutATypeMapsToAPointerToEmpty(t *testing.T) {
+	defs := sdkmap.FromSDKAttributeDefinitions([]dynamodbtypes.AttributeDefinition{{AttributeName: aws.String("pk")}})
 	require.Len(t, defs, 1)
-	require.Nil(t, defs[0].AttributeType)
+	require.NotNil(t, defs[0].AttributeType)
+	require.Empty(t, *defs[0].AttributeType)
 
-	typed := mapDynamoToTypesAttributeDefinition(dynamodbtypes.AttributeDefinition{
+	typed := sdkmap.FromSDKAttributeDefinitions([]dynamodbtypes.AttributeDefinition{{
 		AttributeName: aws.String("pk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS,
-	})
-	require.Equal(t, "S", aws.ToString(typed.AttributeType))
+	}})
+	require.Equal(t, "S", aws.ToString(typed[0].AttributeType))
 }
 
-// GlobalSecondaryIndexUpdates is always a non-nil slice, empty when the request has none, where
-// server maps an empty list to nil.
-func TestUpdateTableMapsNoIndexUpdatesToAnEmptySlice(t *testing.T) {
+// GlobalSecondaryIndexUpdates is nil when the request has none, as server maps it (it was an empty,
+// non-nil slice here before #456 shared the mapper; the difference was only internal).
+func TestUpdateTableMapsNoIndexUpdatesToNil(t *testing.T) {
 	for _, updates := range [][]dynamodbtypes.GlobalSecondaryIndexUpdate{nil, {}} {
 		in := mapDynamoToTypesUpdateTableInput(&dynamodb.UpdateTableInput{GlobalSecondaryIndexUpdates: updates})
-		require.NotNil(t, in.GlobalSecondaryIndexUpdates)
-		require.Empty(t, in.GlobalSecondaryIndexUpdates)
+		require.Nil(t, in.GlobalSecondaryIndexUpdates)
 	}
 
 	in := mapDynamoToTypesUpdateTableInput(&dynamodb.UpdateTableInput{

@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	serverImportPath = "github.com/truora/minidyn/server"
+	modulePath       = "github.com/truora/minidyn"
+	serverImportPath = modulePath + "/server"
 	sdkTypesPath     = "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
@@ -89,7 +90,20 @@ func (u fieldUses) has(pkgPath, typeName, field string) bool {
 	return u[pkgPath+"."+typeName][field]
 }
 
-// serverPackage is the type-checked server package (test files excluded).
+// surfacePackages are the packages, by directory under the repository root, whose code builds
+// the surface minidyn answers with. The first is the server package: its dispatch switch, its
+// request structs and its response mirrors are what the analysis reads. The others hold code
+// that server calls to map an SDK shape (internal/sdkmap), so a field they set or read counts as
+// set or read. Add a package here when more of the front end moves into one (internal/frontend).
+//
+// The invariant: a surface package holds only code that server uses. A field that code in one of
+// them sets or reads is counted as set or read by server, so a package that aws-v2/client alone
+// calls would hide a gap in server's surface. tools/importguard checks that aws-v2/client calls
+// nothing of internal/sdkmap that server does not.
+var surfacePackages = []string{"server", "internal/sdkmap"}
+
+// serverPackage is the type-checked server package (test files excluded), with the field uses
+// of the other surface packages.
 type serverPackage struct {
 	files map[string]*ast.File // by base name
 	pkg   *types.Package
@@ -99,16 +113,53 @@ type serverPackage struct {
 	uses  fieldUses
 }
 
-func loadServer(root string) (*serverPackage, error) {
-	dir := filepath.Join(root, "server")
+// loadPackages type-checks each of dirs (under root, test files excluded) and joins the field
+// uses of all of them. The first one is the server package.
+func loadPackages(root string, dirs []string) (*serverPackage, error) {
+	sp := &serverPackage{files: map[string]*ast.File{}, reads: fieldUses{}, uses: fieldUses{}}
+
+	for i, dir := range dirs {
+		importPath := modulePath + "/" + dir
+		if i == 0 {
+			importPath = serverImportPath
+		}
+
+		pkg, files, err := loadPackage(filepath.Join(root, dir), importPath, sp)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+
+		if i > 0 {
+			continue
+		}
+
+		sp.pkg = pkg
+
+		for name, f := range files {
+			sp.files[name] = f
+		}
+
+		for _, required := range []string{"server.go", "requests.go"} {
+			if sp.files[required] == nil {
+				return nil, fmt.Errorf("%s/%s not found: the analysis expects the dispatch switch and "+
+					"the generated request types there", dir, required)
+			}
+		}
+	}
+
+	return sp, nil
+}
+
+// loadPackage type-checks the package in dir and adds its field uses to sp.
+func loadPackage(dir, importPath string, sp *serverPackage) (*types.Package, map[string]*ast.File, error) {
 	fset := token.NewFileSet()
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	sp := &serverPackage{files: map[string]*ast.File{}, reads: fieldUses{}, uses: fieldUses{}}
+	byName := map[string]*ast.File{}
 
 	var files []*ast.File
 
@@ -120,10 +171,10 @@ func loadServer(root string) (*serverPackage, error) {
 
 		f, perr := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
 		if perr != nil {
-			return nil, perr
+			return nil, nil, perr
 		}
 
-		sp.files[name] = f
+		byName[name] = f
 		files = append(files, f)
 	}
 
@@ -134,23 +185,16 @@ func loadServer(root string) (*serverPackage, error) {
 
 	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
 
-	sp.pkg, err = conf.Check(serverImportPath, fset, files, info)
+	pkg, err := conf.Check(importPath, fset, files, info)
 	if err != nil {
-		return nil, fmt.Errorf("type-check server: %w", err)
+		return nil, nil, fmt.Errorf("type-check: %w", err)
 	}
 
 	for _, f := range files {
 		collectFieldUses(f, info, sp.reads, sp.uses)
 	}
 
-	for _, required := range []string{"server.go", "requests.go"} {
-		if sp.files[required] == nil {
-			return nil, fmt.Errorf("server/%s not found: the analysis expects the dispatch switch and "+
-				"the generated request types there", required)
-		}
-	}
-
-	return sp, nil
+	return pkg, byName, nil
 }
 
 func namedOf(t types.Type) (*types.Named, bool) {
@@ -255,7 +299,12 @@ func addCompositeLitUses(x *ast.CompositeLit, info *types.Info, uses fieldUses) 
 
 // analyze returns every gap, sorted by kind and name.
 func analyze(root string) ([]finding, error) {
-	sp, err := loadServer(root)
+	return analyzePackages(root, surfacePackages)
+}
+
+// analyzePackages is analyze over the given packages, the first of which is the server package.
+func analyzePackages(root string, dirs []string) ([]finding, error) {
+	sp, err := loadPackages(root, dirs)
 	if err != nil {
 		return nil, err
 	}

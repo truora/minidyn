@@ -1,0 +1,196 @@
+# Intentional divergences checked against real DynamoDB (2026-12-10)
+
+Issue #224 asked whether real DynamoDB agrees with minidyn where minidyn
+diverges from DynamoDB Local. This page records the answer.
+
+- **Where and how:** every case was sent to real DynamoDB in us-east-2 on
+  2026-12-10 with [`tools/probe-real`](../../tools/probe-real).
+- **Raw requests:** the probes send raw, SigV4-signed JSON requests. That lets
+  them send what the SDK cannot: null entries, invalid enum values, a fixed key
+  order, odd `X-Amz-Target` values.
+
+## Records
+
+Each case has a record in [`real-dynamodb-2026-12-10/`](real-dynamodb-2026-12-10).
+The records are gzipped JSON kept in Git LFS, so they stay out of the Go module
+download. Read one with `git lfs pull`, then
+`gunzip -c real-dynamodb-2026-12-10/<case>.json.gz`.
+
+- **Contents:** every request, the raw response, the HTTP status, the
+  `x-amzn-RequestId`, the UTC time and the duration of each call, and the probe's
+  notes.
+- **Clipping:** bodies over 16 KB are clipped in the record.
+- **Account IDs:** the AWS account ID in table ARNs is replaced with
+  `111122223333`. `123456789012` and `999999999999` are the deliberately wrong
+  accounts some probes send.
+
+## Two rounds
+
+**Round 1** sent most requests once. An independent review then found three
+problems:
+
+- Single samples could not show randomness, and real DynamoDB turned out to be
+  random in several places.
+- Some controls answered 200 where they had to fail.
+- Some data could not tell two rules apart.
+
+**Round 2** (cases named `R2...`) repeated each claim, from 3 to 80 times, as
+each row says.
+
+- Every probe has a control that must fail alone, and data chosen to separate
+  the competing rules.
+- Every call is recorded, including table polls and repeats.
+- Nothing is resent on a transport error.
+- 5xx and throttling answers are flagged in the record.
+
+Where the two rounds disagree, round 2 wins, and the row says so.
+
+Round 1's paging records are kept, though round 2 supersedes them. They come
+from single samples:
+
+- [CapLastEvaluatedKeyAtRangeEnd](real-dynamodb-2026-12-10/CapLastEvaluatedKeyAtRangeEnd.json.gz)
+- [PageTableLEK](real-dynamodb-2026-12-10/PageTableLEK.json.gz)
+- [PageGSI](real-dynamodb-2026-12-10/PageGSI.json.gz)
+- [PageIndexOther](real-dynamodb-2026-12-10/PageIndexOther.json.gz)
+- [PageFilterLimit](real-dynamodb-2026-12-10/PageFilterLimit.json.gz)
+- [PageSizeCut](real-dynamodb-2026-12-10/PageSizeCut.json.gz)
+- [PageStartKey](real-dynamodb-2026-12-10/PageStartKey.json.gz)
+- [PageScan](real-dynamodb-2026-12-10/PageScan.json.gz) Each verdict
+was checked against the raw exchanges, by a second reviewer in round 1 and by
+recounting the records in round 2.
+
+## Verdicts
+
+- **M**: real DynamoDB does what minidyn does. Keep minidyn.
+- **L**: real DynamoDB does what DynamoDB Local does. minidyn should follow it.
+- **X**: real DynamoDB differs from both engines (or from minidyn, where Local
+  was not run).
+- **?**: real DynamoDB gives no fixed answer. Any of its answers is correct, and
+  minidyn keeps its choice (D1 level 3).
+
+"Text" means the outcome matches but the error message does not.
+
+## Request-level enums and their order
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| Invalid `ReturnValuesOnConditionCheckFailure` in TransactWriteItems (#208) | 400 `1 validation error detected: Value 'BOGUS' at 'transactItems.N.member.<put\|update\|delete\|conditionCheck>.returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]`, N the 1-based position. `""` is rejected too; minidyn accepts it. With BOGUS in two items only the lowest index is named (10/10) | M (except `""`) | [TxnReturnValuesInvalid](real-dynamodb-2026-12-10/TxnReturnValuesInvalid.json.gz), [R2OrderRVOCCF](real-dynamodb-2026-12-10/R2OrderRVOCCF.json.gz) |
+| Order of that error against expression errors (#439) | Items are validated one by one, in order; within an item the enum comes before its expressions (13 groups, 10/10 each). So BOGUS in item 1 beats a syntax error in item 2, and an unused, undefined or invalid expression in item 1 beats BOGUS in item 2. minidyn runs every expression check before any enum check, so it reports item 2's syntax error | X (BOGUS in an earlier item); M (otherwise) | [R2OrderRVOCCF](real-dynamodb-2026-12-10/R2OrderRVOCCF.json.gz), [TxnReturnValuesOrder](real-dynamodb-2026-12-10/TxnReturnValuesOrder.json.gz) |
+| `ReturnConsumedCapacity` outside `INDEXES`, `TOTAL`, `NONE` (#136) | Rejected on all ten operations with minidyn's text. UpdateItem's text has no `1 validation error detected: ` prefix. `""`, `total` and `Indexes` are rejected too; minidyn accepts `""` | M (text, `""`) | [CapInvalidMode](real-dynamodb-2026-12-10/CapInvalidMode.json.gz) |
+| Order of that error (#243, #448) | 57 pairs, 10/10 each, each with a control that fails alone. **FOO alone** against conditions, runtime update errors, missing tables, key and type errors, duplicates, unused names and values, expression syntax, `Select: BOGUS` and a transactional `ReturnValuesOnConditionCheckFailure`. **Both, in one `2 validation errors detected` message**, with PutItem or DeleteItem `ReturnValues` or `ReturnValuesOnConditionCheckFailure` BOGUS, or a missing or 2-character `TableName`. **The other error alone** for list lengths (0 or 26 batch requests, 0 or 101 transaction items), `Limit: 0`, and UpdateItem's `ReturnValues` or `ReturnValuesOnConditionCheckFailure` BOGUS. minidyn never reports FOO first | X | [R2OrderConsumedCapacityFOO](real-dynamodb-2026-12-10/R2OrderConsumedCapacityFOO.json.gz), [CapInvalidModeOrder](real-dynamodb-2026-12-10/CapInvalidModeOrder.json.gz), [TxnTokenReplayInvalidCapacity](real-dynamodb-2026-12-10/TxnTokenReplayInvalidCapacity.json.gz) |
+| `X-Amz-Target` with a wrong prefix, wrong case, no dot, empty or missing (#415) | 400 `{"__type":"com.amazon.coral.service#UnknownOperationException"}`, with no message | M (text) | [TargetPrefix](real-dynamodb-2026-12-10/TargetPrefix.json.gz) |
+| Old API version `DynamoDB_20111205.ListTables` (#415) | 200: served | X, out of scope | [TargetPrefix](real-dynamodb-2026-12-10/TargetPrefix.json.gz) |
+| KeyType `""`, `FOO` or `range` in CreateTable (#417) | 400 `1 validation error detected: Value 'FOO' at 'keySchema.2.member.keyType' failed to satisfy constraint: Member must satisfy enum value set: [HASH, RANGE]` (3/3). Lower-case `range` is rejected too. A GSI says `at 'globalSecondaryIndexes.1.member.keySchema.2.member.keyType'` | X: both engines accept them | [R2TableKeyTypeValues](real-dynamodb-2026-12-10/R2TableKeyTypeValues.json.gz), [TableKeyTypeValues](real-dynamodb-2026-12-10/TableKeyTypeValues.json.gz) |
+| `BillingMode: "FOO"` | minidyn's exact text | M | [TableBillingModeValues](real-dynamodb-2026-12-10/TableBillingModeValues.json.gz) |
+
+## Capacity
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| Transactional `ConditionCheck` (#136) | Billed as a write of the checked item: 2 x ceil(size / 1 KB), at least 2. 5 KB bills 10, 9 KB bills 18, both together 28, a small or missing item 2 (3/3 each). Reported as `WriteCapacityUnits`, with no index part even when the item has a GSI key. minidyn bills a flat 2 and reports only `CapacityUnits` | X: minidyn 2, Local 10 | [R2CapConditionCheckBilling](real-dynamodb-2026-12-10/R2CapConditionCheckBilling.json.gz), [CapConditionCheck](real-dynamodb-2026-12-10/CapConditionCheck.json.gz) |
+| BatchGetItem of a missing item, BatchWriteItem delete of a missing item, TransactWriteItems of two puts | 0.5 (1 with `ConsistentRead`); 1; 4 | M | [CapBatchBilling](real-dynamodb-2026-12-10/CapBatchBilling.json.gz) |
+| Scan and Query billing (#211) | **Corrected in round 2: summed per partition, not rounded per item.** 12 tiny items bill 0.5 on a provisioned table and 3 x 1.5 KB bill 1. An on-demand table's Scan bills as if it had four partitions at 0.5 each: 2 when empty or tiny, 2.5 for 3 x 1.5 KB, the same on its GSI (3/3 each). An empty Query bills 0.5. Round 1's four ~5 KB items (Scan 4) fit the same rule. minidyn bills one partition: it matches provisioned tables but bills 0 for empty reads and 0.5 or 1 for on-demand Scans | X (on-demand Scan, empty reads); M (provisioned) | [R2CapScanProvisioned](real-dynamodb-2026-12-10/R2CapScanProvisioned.json.gz), [R2CapScanOnDemand](real-dynamodb-2026-12-10/R2CapScanOnDemand.json.gz), [CapScanProjectingIndex](real-dynamodb-2026-12-10/CapScanProjectingIndex.json.gz) |
+| Repeat of a token (#345) | The first call of a 5 KB + 9 KB put bills 28 write units: the table write is doubled. With an `ALL` GSI key it bills 42: `Table` 28 and index 14, so the index write is not doubled. Every replay bills 10 `ReadCapacityUnits`, with no index part (3 trials, 2 repeats each). minidyn bills the same table numbers without the field names, and doubles the index write (28) | X (fields, index units) | [R2CapTokenReplayBilling](real-dynamodb-2026-12-10/R2CapTokenReplayBilling.json.gz), [TxnTokenReplayCapacity](real-dynamodb-2026-12-10/TxnTokenReplayCapacity.json.gz) |
+| Transactional Put of an item with a new `ALL` GSI key | 5 KB bills 15: 10 for the table, 5 for the index. An overwrite with the same key bills 10. minidyn bills 20 | X | [R2CapConditionCheckBilling](real-dynamodb-2026-12-10/R2CapConditionCheckBilling.json.gz) |
+
+## Reads and paging
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| `LastEvaluatedKey` on a full Query page (#153) | **Corrected in round 2.** About 7,000 recorded queries on S, N and B sort keys, forward and backward, 20 eventual and 20 consistent per shape. **Items left in the range:** a key, always. **A table page that ends on an inclusive bound, or whose next item is outside the range:** never a key (0/80 per shape). **A page that ends at the partition end:** sometimes a key whose next page is empty. Eventually consistent reads return it about one time in three, in clusters. Consistent reads return it always or never, depending on the table (always on 3 of 13 tables). **GSI and LSI:** about one in three, even at an inclusive bound. The 1 MB cut follows the same rule. minidyn returns a key whenever `Limit` is reached | ?, with one fixed legal choice: return a key only when another item in the range follows | [R2PageTableSAlone](real-dynamodb-2026-12-10/R2PageTableSAlone.json.gz), [R2PageTableSNeigh](real-dynamodb-2026-12-10/R2PageTableSNeigh.json.gz), [R2PageTableN](real-dynamodb-2026-12-10/R2PageTableN.json.gz), [R2PageTableB](real-dynamodb-2026-12-10/R2PageTableB.json.gz), [R2PageIndexGSI](real-dynamodb-2026-12-10/R2PageIndexGSI.json.gz), [R2PageIndexLSI](real-dynamodb-2026-12-10/R2PageIndexLSI.json.gz), [R2PageSizeCut](real-dynamodb-2026-12-10/R2PageSizeCut.json.gz) |
+| `ExclusiveStartKey` at the end of the range (#153) | **Table:** a key equal to the inclusive end in the reading direction (`<= 6` with a/6, BETWEEN 2 AND 6 with a/6 forward or a/2 backward, `>= 2` backward with a/2), or outside the range, is `The provided starting key does not match the range key predicate` (10/10). For `sk = 3` with a/3: `The provided exclusive start key is invalid`. **Index:** the same key is accepted and gives an empty page. A key a page handed out is always accepted. minidyn accepts the table's bound key | X (table) | [R2PageHandout](real-dynamodb-2026-12-10/R2PageHandout.json.gz) |
+| Other `ExclusiveStartKey` errors | Stable 3/3. Another partition, with a sort condition: `The query can return at most one row and cannot be restarted` (with `=`: `does not match the range key predicate`). A pk-only Query: `The provided starting key is outside query boundaries based on provided conditions`. An extra attribute, a wrong type, a missing key or `{}`: `The provided starting key is invalid`. Wrong Scan segment: `The provided starting key is invalid: Invalid ExclusiveStartKey. Please use ExclusiveStartKey with correct Segment. TotalSegments: 2 Segment: 0`. minidyn has other texts for each | X (text) | [R2PageStartKeyTexts](real-dynamodb-2026-12-10/R2PageStartKeyTexts.json.gz) |
+| Scan with `Limit` equal to the item count | A key, then an empty page, 20/20 in both modes, also on a 1-item table | M | [R2PageScan](real-dynamodb-2026-12-10/R2PageScan.json.gz) |
+| Scan segments | The split follows the key hash and is the same across tables and repeats. It differs from minidyn's | ? (minidyn's split is stable; keep it) | [R2PageScan](real-dynamodb-2026-12-10/R2PageScan.json.gz) |
+| `Limit` values | 0 and negatives: `1 validation error detected: Value at 'Limit' failed to satisfy constraint: Member must have value greater than or equal to 1`. `1.5` is read as 1, `null` as no limit and `4294967296` is accepted. `"2"`: `SerializationException: STRING_VALUE cannot be converted to Integer`. minidyn answers `InternalFailure` to `1.5`, `"2"` and `4294967296` | X | [PageLimitValues](real-dynamodb-2026-12-10/PageLimitValues.json.gz) |
+| Paging a GSI over a range with tied index keys (#276) | No item is lost. Local's lost item is a Local bug. The key at the bound is the random end-of-range key above | M on the items | [CapIndexPagingTies](real-dynamodb-2026-12-10/CapIndexPagingTies.json.gz) |
+| One table by name and by ARN in one batch (#348) | **BatchWriteItem** reads them as one table: both writes apply, and a key named both ways is `Provided list of item keys contains duplicates`. **BatchGetItem** keeps one entry at random per request and drops the other entry's keys without an error: of 60 requests, 41 kept the ARN entry and 19 the name, whatever the wire order. The projection and the capacity's `TableName` follow the kept entry. minidyn merges both | M (BatchWriteItem); ? (BatchGetItem: minidyn's merge stays) | [R2OrderBatchGetARN](real-dynamodb-2026-12-10/R2OrderBatchGetARN.json.gz), [CapTableARNAndNameInBatch](real-dynamodb-2026-12-10/CapTableARNAndNameInBatch.json.gz) |
+| Nested paths on key attributes in a Query or Scan (#316) | Confirmed with items present. Only the keys of the table or index being read are scalar-only; other indexes' keys accept nested paths and match nothing. A Query with a nested path on a key it queries: `Filter Expression can only contain non-primary key attributes: Primary key attribute: <name>`; on any other checked key: `Key attributes must be scalars; ... Key: <name>`. minidyn rejects a nested path on every index key everywhere | X | [R2WriteNestedKeyItems](real-dynamodb-2026-12-10/R2WriteNestedKeyItems.json.gz), [ItemNestedKeyIndexRead](real-dynamodb-2026-12-10/ItemNestedKeyIndexRead.json.gz), [ItemNestedKeyOrderA](real-dynamodb-2026-12-10/ItemNestedKeyOrderA.json.gz), [ItemNestedKeyOrderDivergence](real-dynamodb-2026-12-10/ItemNestedKeyOrderDivergence.json.gz) |
+| Several invalid key attributes (#305, #396) | A bad number, an empty set and an empty attribute name: one is reported at random, about half each, whatever the wire order (20 repeats per order and operation). A type mismatch with the key schema always loses to them. Texts: `The parameter cannot be converted to a numeric value: abc`, `One or more parameter values were invalid: An string set  may not be empty` (two spaces), `Empty attribute name` | ? (minidyn's fixed order is fine; tests accept either) | [R2WriteKeyWireOrder](real-dynamodb-2026-12-10/R2WriteKeyWireOrder.json.gz), [ItemKeyWireOrder](real-dynamodb-2026-12-10/ItemKeyWireOrder.json.gz) |
+
+## Writes and values
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| `UPDATED_OLD` / `UPDATED_NEW` on nested writes (#218) | A sparse copy of the written paths. Map siblings are left out. A list keeps only the touched elements, in index order whatever the expression order: `SET l[2] = :a, l[0] = :b` gives `[old0, old2]` and `[b, a]` (10/10). A path missing before (OLD) or after (NEW) is dropped, so `SET l[10]` past the end returns no `Attributes`. `REMOVE l[1]` returns, as NEW, the element that moved into index 1. Unchanged values are returned. Set `ADD` and `DELETE`, `list_append` and whole attributes return the whole attribute. minidyn always returns the whole top-level attribute | X | [R2WriteUpdatedValues](real-dynamodb-2026-12-10/R2WriteUpdatedValues.json.gz), [ItemUpdatedValuesNested](real-dynamodb-2026-12-10/ItemUpdatedValuesNested.json.gz) |
+| Number text (#259) | Trailing zeros are trimmed in arithmetic, `ADD`, `SET`, lists, maps and sets: 2.3, 0, 1.2, 1.5, `[1]` | M | [ItemNumberText](real-dynamodb-2026-12-10/ItemNumberText.json.gz) |
+| Number past 10^2147483648 (#395) | From `1e126` up: `1 validation error detected: Number overflow. Attempting to store a number with magnitude larger than supported range`. `1e125` is stored | X: minidyn rejects with another text | [ItemHugeNumber](real-dynamodb-2026-12-10/ItemHugeNumber.json.gz) |
+| Empty value of the wrong type in a key (#213, #314) | **Put and transactional Put** answer the type mismatch, as in minidyn. Real adds `expected: S actual: B` and the index name. **UpdateItem and transactional Update** into a GSI or LSI key also answer `Type mismatch for Index Key ...`, not the empty-value error | M (Put); X (Update) | [ItemIndexKeyTypes](real-dynamodb-2026-12-10/ItemIndexKeyTypes.json.gz) |
+| Null member of a Binary Set (#281) | 400 `One or more parameter values were invalid: Binary sets may not contain null or empty values`, without the `1 validation error detected: ` prefix. **In an item** it is reported before a bad number or an empty set elsewhere, whatever the order (10/10). **In `ExpressionAttributeValues`** it is reported after them (10/10): `ExpressionAttributeValues contains invalid value: ... for key :b`. A null in an NS gets `Numeric sets may not contain null`. minidyn reports the null member first in both, with another text | X (expression values, text) | [R2WriteNullBS](real-dynamodb-2026-12-10/R2WriteNullBS.json.gz), [ItemNullBinarySet](real-dynamodb-2026-12-10/ItemNullBinarySet.json.gz) |
+| `CONVERT` as an attribute name (#338) | Accepted everywhere, in any case, as an unreserved name. `COMMENT` is rejected as reserved. The AWS reserved-word list includes `CONVERT`, but the service does not enforce it | L | [ItemConvertReserved](real-dynamodb-2026-12-10/ItemConvertReserved.json.gz) |
+| Legacy parameters (#397) | Accepted and evaluated exactly as their expression twins: `Expected`, `QueryFilter`, `ScanFilter`, `KeyConditions`, `AttributeUpdates`, `ConditionalOperator`, each with a matching and a failing case (round 2, 0 differences). With an expression parameter: `Can not use both expression and non-expression parameters in the same request: ...` | L (minidyn rejects them by choice, ADR 2026-12-05) | [R2WriteLegacy](real-dynamodb-2026-12-10/R2WriteLegacy.json.gz), [ItemLegacyParams](real-dynamodb-2026-12-10/ItemLegacyParams.json.gz) |
+
+## Size limits
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| Index key over its limit or of the wrong type (#274) | **PutItem, UpdateItem:** `One or more parameter values were invalid: Size limit exceeded for Index Key l Actual Size: 1025 bytes Max Size: 1024 bytes IndexName: by-l`, or `Type mismatch for Index Key g Expected: S Actual: N IndexName: by-g` (3/3). **Transactional Put and Update:** `TransactionCanceledException` with a `ValidationError` reason carrying that text, at the item's place. minidyn answers a whole-request error for an oversized key, and a reason without the details for a type mismatch | M (single item, text); X (transaction) | [R2WritePutIndexKey](real-dynamodb-2026-12-10/R2WritePutIndexKey.json.gz), [SizeLSIKeyUpdate](real-dynamodb-2026-12-10/SizeLSIKeyUpdate.json.gz) |
+| New GSI over items with oversized, wrong-type or empty keys (#274) | All are left out of the index. An update of another attribute is still rejected: `The update expression attempted to update the secondary index key beyond allowed size limits` (or `... to unsupported type`, or `... cannot contain an empty string value`). Setting a valid key, removing the key, replacing or deleting the item all succeed, and the index follows | M (texts differ) | [R2WriteBackfillViolators](real-dynamodb-2026-12-10/R2WriteBackfillViolators.json.gz), [SizeBackfillStrings](real-dynamodb-2026-12-10/SizeBackfillStrings.json.gz), [SizeBackfillBinary](real-dynamodb-2026-12-10/SizeBackfillBinary.json.gz) |
+| UpdateItem early size check (#320, #343) | `Item size to update has exceeded the maximum allowed size` when the resolved target names plus values exceed 409600 bytes. A 100-byte name counts 100 bytes as alias or literal; B values count their bytes; an NS counts its stored size, about 20 bytes per 38-digit number. It comes after unused names and values, undefined values and syntax errors in either expression (10/10 each). minidyn has the same thresholds but puts the check before unused names and values and condition syntax errors | X (order) | [R2OrderUpdateSize](real-dynamodb-2026-12-10/R2OrderUpdateSize.json.gz), [SizeUpdateEarlyCheck](real-dynamodb-2026-12-10/SizeUpdateEarlyCheck.json.gz) |
+| Attribute names of 50000 to 409601 bytes (#320, #344) | Up to 65535 bytes, counted in UTF-8, are stored. From 65536 bytes: `1 validation error detected: Attribute name is too large, must be less than 65536 bytes`. This comes before the item size check on PutItem and UpdateItem (10/10). minidyn gives the item size error first on PutItem | M (limit, UpdateItem); X (PutItem order, prefix) | [R2OrderAttrName](real-dynamodb-2026-12-10/R2OrderAttrName.json.gz), [SizeAttributeName](real-dynamodb-2026-12-10/SizeAttributeName.json.gz) |
+| Expression text, names and values over 1 MiB (#386) | `Invalid FilterExpression: Expression size has exceeded the maximum allowed size;`. Names and values together over 2 MiB: `Combined size of ExpressionAttributeNames and ExpressionAttributeValues exceeds max size` | L | [SizeExpressionTotal](real-dynamodb-2026-12-10/SizeExpressionTotal.json.gz) |
+| Size of a number set in an expression value (#394) | The encoded size counts, about 20 bytes per 38-digit number. minidyn already counts it so | M | [SizeNumberSetValues](real-dynamodb-2026-12-10/SizeNumberSetValues.json.gz) |
+
+## Transactions and tokens
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| `null` entry in `TransactItems` (#319) | 400 `TransactItems can't be null`, also in TransactGetItems | X: a 400 like minidyn, other text | [TxnNullEntry](real-dynamodb-2026-12-10/TxnNullEntry.json.gz) |
+| Empty or 37-character `ClientRequestToken` | 400 `1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1` (or `less than or equal to 36`). The value is not echoed | M (text) | [TxnEmptyToken](real-dynamodb-2026-12-10/TxnEmptyToken.json.gz) |
+| Cancellation reasons beside a `ValidationError` (#414) | Only the first `ValidationError` is reported, at its item's place. Every other item gets `None`: a second key update, and a ConditionCheck that fails on an existing or a missing item (5/5 each). Without a `ValidationError`, failing checks get `ConditionalCheckFailed`. A Put over 400 KB is a plain `ValidationException`, not a cancellation. minidyn reports every `ValidationError` and the other items' condition results | X (other items) | [R2OrderTxnReasons](real-dynamodb-2026-12-10/R2OrderTxnReasons.json.gz), [TxnUpdateOfKey](real-dynamodb-2026-12-10/TxnUpdateOfKey.json.gz) |
+| Token window (#384) | A repeat at +6 minutes is a replay. At +11 minutes the write is applied again, whether or not it was repeated at +6, so a replay does not extend the window. Round 1 saw it applied again at +10.5 minutes | M | [R2CapTokenWindow](real-dynamodb-2026-12-10/R2CapTokenWindow.json.gz), [TxnTokenExpiry](real-dynamodb-2026-12-10/TxnTokenExpiry.json.gz) |
+| Repeat that changes only `ReturnConsumedCapacity` | `IdempotentParameterMismatchException`: `Specified idempotent token was used with different request parameters within the idempotency window` (both rounds). minidyn and Local replay it, and their mismatch has no message | X | [R2CapTokenReplayBilling](real-dynamodb-2026-12-10/R2CapTokenReplayBilling.json.gz), [TxnTokenReplayCapacity](real-dynamodb-2026-12-10/TxnTokenReplayCapacity.json.gz) |
+| Mismatched repeat with an unused name or a bad placeholder key (#384) | The name or key ValidationException, before the token lookup | L | [TxnTokenMismatchVsUnusedName](real-dynamodb-2026-12-10/TxnTokenMismatchVsUnusedName.json.gz) |
+| A token used by name and then by ARN, or the reverse (#392) | A replay: name and ARN are the same parameter. The capacity is reported under the reference written | X | [TxnTokenTableARN](real-dynamodb-2026-12-10/TxnTokenTableARN.json.gz) |
+| Table ARN in TransactWriteItems and TransactGetItems (#348) | Accepted | M | [TxnTableARN](real-dynamodb-2026-12-10/TxnTableARN.json.gz) |
+| Region, partition and account of a table ARN | Checked, 3/3 each, on GetItem and TransactGetItems. Any other region, valid or not: `Invalid AWS region`. `aws-cn`, `aws-us-gov`: `Invalid AWS partition`. Another account: `AccessDeniedException`. An index or stream ARN: the `Valid ARN format is ...` error. An empty account: `Invalid subscriber ID`. minidyn ignores region and account | X | [R2TableARNRegionAccount](real-dynamodb-2026-12-10/R2TableARNRegionAccount.json.gz), [TxnTableARN](real-dynamodb-2026-12-10/TxnTableARN.json.gz) |
+
+## Table definitions
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| Order of the attribute definitions (#212, #341) | Sorted by bytes (`B`, `_x`, `a`) on CreateTable, UpdateTable and DescribeTable, on every table. An unused definition is rejected on CreateTable (`Number of attributes in KeySchema does not exactly match ...` or `Some AttributeDefinitions are not used ...`); after an UpdateTable that drops an index, unused ones are dropped. minidyn keeps the declared order until an index-changing UpdateTable | X (order); M (unused rejected, text) | [R2TableAttrDefsSortOrder](real-dynamodb-2026-12-10/R2TableAttrDefsSortOrder.json.gz), [R2TableAttrDefsUnused](real-dynamodb-2026-12-10/R2TableAttrDefsUnused.json.gz), [TableAttributeOrder](real-dynamodb-2026-12-10/TableAttributeOrder.json.gz) |
+| Order of the indexes (#454) | Once ACTIVE: the iteration order of a Java `HashMap` holding the index names, inserted in sorted order (16 buckets up to 12 names, 32 up to 24). This reproduces every ACTIVE description: 3 identical tables at ACTIVE, +1 and +10 minutes; colliding names declared in both orders; 18 GSIs; indexes added one by one by UpdateTable. The declared order does not matter. While CREATING the order varies between calls. minidyn sorts alphabetically, which agrees only within a bucket | X | [R2TableIndexOrderThreeTables](real-dynamodb-2026-12-10/R2TableIndexOrderThreeTables.json.gz), [R2TableIndexOrderSwappedPairs](real-dynamodb-2026-12-10/R2TableIndexOrderSwappedPairs.json.gz), [R2TableIndexOrderResize](real-dynamodb-2026-12-10/R2TableIndexOrderResize.json.gz), [R2TableIndexOrderUpdate](real-dynamodb-2026-12-10/R2TableIndexOrderUpdate.json.gz), [TableIndexOrder](real-dynamodb-2026-12-10/TableIndexOrder.json.gz) |
+| `null` entry in `GlobalSecondaryIndexes` (#212) | 500 `InternalFailure` with an empty message, 3/3, 60 s apart, a fresh table name each time | L (minidyn's 400 says more) | [R2OrderTwo500s](real-dynamodb-2026-12-10/R2OrderTwo500s.json.gz), [TableDefinitionsLocalFails](real-dynamodb-2026-12-10/TableDefinitionsLocalFails.json.gz) |
+| UpdateTable creating a GSI without capacity on a provisioned table (#212) | 400 `One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: fresh` | X: a 400 like minidyn, other text | [TableDefinitionsLocalFails](real-dynamodb-2026-12-10/TableDefinitionsLocalFails.json.gz) |
+| Capacity on a GSI of an on-demand table (#398, #388) | **CreateTable:** minidyn's exact text. It beats an undefined or unused attribute, a table `OnDemandThroughput` of 0, a duplicate index name, the same attribute as hash and range, and INCLUDE without `NonKeyAttributes`. It loses to a too-short index name, a missing `Projection` or `KeySchema`, and a duplicated attribute name (6/6 each, each control failing alone). **UpdateTable:** `Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: <name> when BillingMode is PAY_PER_REQUEST`; the other error wins there. **Capacity 0:** the `>= 1` constraint error. minidyn always reports the other error first | M (CreateTable text); X (order, UpdateTable text) | [R2TableOnDemandIndexCapacityOrder](real-dynamodb-2026-12-10/R2TableOnDemandIndexCapacityOrder.json.gz), [TableOnDemandIndexCapacity](real-dynamodb-2026-12-10/TableOnDemandIndexCapacity.json.gz) |
+| Back to `PROVISIONED` with a GSI that has no capacity | `One or more parameter values were invalid: ProvisionedThroughput must be specified for index: existing` | X (text) | [TableBillingModeValues](real-dynamodb-2026-12-10/TableBillingModeValues.json.gz) |
+| `OnDemandThroughput` limits | **Matches minidyn:** one side on UpdateTable keeps the other, an UpdateTable of deletion protection keeps the limits, 0 is rejected. **Differs from minidyn:** CreateTable with one side never shows the other, not even as `-1`. UpdateTable with `-1` echoes `-1` in its response and while the table is UPDATING, then drops that side (and the whole object for `-1`/`-1`); minidyn keeps showing `-1`. `-1` is rejected on CreateTable. **`{}` on UpdateTable:** 500 `InternalFailure`, 3/3, 60 s apart, on a fresh table, as on Local | M / X / L | [R2TableOnDemandCreateOneSide](real-dynamodb-2026-12-10/R2TableOnDemandCreateOneSide.json.gz), [R2TableOnDemandUpdate](real-dynamodb-2026-12-10/R2TableOnDemandUpdate.json.gz), [R2OrderTwo500s](real-dynamodb-2026-12-10/R2OrderTwo500s.json.gz), [TableOnDemandThroughput](real-dynamodb-2026-12-10/TableOnDemandThroughput.json.gz) |
+
+## Error texts
+
+Many outcomes match while the text differs.
+
+- **The `1 validation error detected: ` prefix:** the standalone PutItem,
+  UpdateItem and DeleteItem put it before their expression errors. The
+  transactional ones do not.
+- **Two errors in one message:** several field-level checks are reported
+  together as `2 validation errors detected: `.
+- **Full texts:** the rows above quote each one.
+
+## What is random on real DynamoDB
+
+These answers vary between identical requests, so minidyn keeps its own fixed
+choice (D1 level 3). Tests must not pin the real answer:
+
+- which of two invalid key attributes is reported (#305, #396);
+- which entry survives when BatchGetItem names one table both ways (#348);
+- a `LastEvaluatedKey` at the end of the partition or index range (#153);
+- the order of indexes while they are CREATING (#454).
+
+## Re-running
+
+```bash
+go run ./tools/probe-real -list
+go run ./tools/probe-real -profile <profile> -region <region> -out <dir> -case '^R2Cap'
+go run ./tools/probe-real -engine minidyn -out <dir> -case '^R2'   # in-process, free
+go run ./tools/probe-real -slow -case '^R2TableIndexOrderUpdate$'  # index creation, minutes
+go run ./tools/probe-real -cleanup                                 # tables left by a crash
+```
+
+The probes create pay-per-request tables named `m224-...` and delete them when
+they end. Slow cases wait for:
+
+- an index backfill (9 to 43 minutes on 2026-12-10);
+- a token to expire (11 minutes);
+- descriptions 10 minutes apart.

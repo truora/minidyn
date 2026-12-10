@@ -776,11 +776,12 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
 	indexName := aws.ToString(input.IndexName)
 
-	if input.ScanIndexForward == nil {
-		input.ScanIndexForward = aws.Bool(true)
-	}
-
 	query := mapDynamoToTypesQueryInput(input, indexName)
+	if input.ScanIndexForward == nil {
+		// The AWS SDK never changes a request it is given, so read the default
+		// without writing it into the caller's input (#460).
+		query.ScanIndexForward = true
+	}
 	query.TrackRead = mode != capacity.ModeNone
 
 	res, err := table.SearchData(query)

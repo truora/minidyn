@@ -91,3 +91,44 @@ func TestDeleteInvalidReturnValuesWinsOverOtherFailures(t *testing.T) {
 	c.ErrorContains(err, "Return values set to invalid value")
 	c.Len(table.Data, 1)
 }
+
+// A condition that matches item A must not let a delete of item B succeed, and B stays.
+func TestDeleteConditionMatchingOnlyAnotherItemFails(t *testing.T) {
+	c := require.New(t)
+	table := newDeleteTestTable(t)
+
+	_, err := table.Put(&types.PutItemInput{
+		TableName: &table.Name,
+		Item:      map[string]*types.Item{"id": {S: new("150")}, "name": {S: new("Mewtwo")}},
+	})
+	c.NoError(err)
+
+	old, err := table.Delete(&types.DeleteItemInput{
+		TableName:                 &table.Name,
+		Key:                       map[string]*types.Item{"id": {S: new("150")}},
+		ConditionExpression:       new("#n = :n"),
+		ExpressionAttributeNames:  map[string]*string{"#n": new("name")},
+		ExpressionAttributeValues: map[string]*types.Item{":n": {S: new("Pikachu")}},
+	})
+
+	var ccf *types.ConditionalCheckFailedException
+
+	c.ErrorAs(err, &ccf)
+	c.Nil(old)
+	c.Len(table.Data, 2)
+
+	storedKey, err := table.KeySchema.GetKey(table.AttributesDef, map[string]*types.Item{"id": {S: new("150")}})
+	c.NoError(err)
+	c.Equal("Mewtwo", *table.Data[storedKey]["name"].S)
+
+	// The same condition deletes the item it matches.
+	_, err = table.Delete(&types.DeleteItemInput{
+		TableName:                 &table.Name,
+		Key:                       map[string]*types.Item{"id": {S: new("025")}},
+		ConditionExpression:       new("#n = :n"),
+		ExpressionAttributeNames:  map[string]*string{"#n": new("name")},
+		ExpressionAttributeValues: map[string]*types.Item{":n": {S: new("Pikachu")}},
+	})
+	c.NoError(err)
+	c.Len(table.Data, 1)
+}

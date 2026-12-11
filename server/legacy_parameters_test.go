@@ -176,6 +176,7 @@ func TestServerLegacyParametersEmptyAreNotRejected(t *testing.T) {
 	}{
 		{"PutItem", `{"TableName":"orders","Item":{"id":{"S":"1"}},"Expected":{}}`},
 		{"UpdateItem", `{"TableName":"orders","Key":{"id":{"S":"1"}},"AttributeUpdates":{},"UpdateExpression":"SET a = :a","ExpressionAttributeValues":{":a":{"S":"x"}}}`},
+		{"UpdateItem", `{"TableName":"orders","Key":{"id":{"S":"1"}},"Expected":{},"UpdateExpression":"SET a = :a","ExpressionAttributeValues":{":a":{"S":"y"}}}`},
 		{"DeleteItem", `{"TableName":"orders","Key":{"id":{"S":"2"}},"Expected":{}}`},
 		{"GetItem", `{"TableName":"orders","Key":{"id":{"S":"1"}},"AttributesToGet":[]}`},
 		{"Scan", `{"TableName":"orders","ScanFilter":{},"AttributesToGet":[]}`},

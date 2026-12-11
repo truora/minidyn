@@ -282,6 +282,7 @@ var knownDifferences = map[string]pin{
 	"legacy parameters/put with Expected and a value":                           errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
 	"legacy parameters/put with Expected, a comparison and OR":                  errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
 	"legacy parameters/put with Expected and a condition expression":            errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
+	"item parameters/put with a ConditionalOperator alone":                      errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
 	"local secondary indexes/create with a local secondary index":               awsNeverReportsLSIItemCount(0),
 	"local secondary indexes/describe it":                                       awsNeverReportsLSIItemCount(0),
 	"local secondary indexes/describe after the puts":                           awsNeverReportsLSIItemCount(4),
@@ -595,6 +596,9 @@ func diffCases() []diffCase {
 		{name: "batch write", steps: batchWriteSteps()},
 		{name: "transact get", steps: transactGetSteps()},
 		{name: "transact write", steps: transactWriteSteps()},
+		{name: "table settings", steps: dfSettingSteps()},
+		{name: "item parameters", steps: dfItemParameterSteps()},
+		{name: "list tables", steps: dfListTablesSteps()},
 	}
 }
 

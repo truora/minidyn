@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
@@ -512,4 +513,330 @@ func TestATableARNReachesTheNameCheckUnresolved(t *testing.T) {
 		_, err := e.DescribeTable(new("arn:aws:dynamodb:us-east-1:123456789012:table/a"))
 		requireError(t, err, "ValidationException", "Invalid table/index name")
 	})
+}
+
+// requireExactError checks the code and the whole text of a finished SDK error: the texts of the
+// table and index validation are DynamoDB Local's, to the character.
+func requireExactError(t *testing.T, err error, code, message string) {
+	t.Helper()
+
+	apiErr, ok := errors.AsType[smithy.APIError](err)
+	require.True(t, ok, "%T is an SDK error: %v", err, err)
+	require.Equal(t, code, apiErr.ErrorCode())
+	require.Equal(t, message, apiErr.ErrorMessage())
+}
+
+const (
+	noKeySchemaText = "No defined key schema.  A key schema containing at least a hash key must be defined for all tables"
+	includeNeeds    = "If Projection type INCLUDE is specified, some non-key attributes to include in the projection " +
+		"must be specified as well"
+)
+
+func schemaOf(names ...string) []*types.KeySchemaElement {
+	keys := []*types.KeySchemaElement{{AttributeName: names[0], KeyType: "HASH"}}
+
+	if len(names) > 1 {
+		keys = append(keys, &types.KeySchemaElement{AttributeName: names[1], KeyType: "RANGE"})
+	}
+
+	return keys
+}
+
+func stringAttr(name string) *types.AttributeDefinition {
+	return &types.AttributeDefinition{AttributeName: new(name), AttributeType: new("S")}
+}
+
+func projecting(kind string, names ...string) *types.Projection {
+	p := &types.Projection{ProjectionType: new(kind)}
+
+	for _, name := range names {
+		p.NonKeyAttributes = append(p.NonKeyAttributes, new(name))
+	}
+
+	return p
+}
+
+// limitsRequest is a table with a string hash key pk and range key sk, globals global indexes on
+// g0, g1... and locals local indexes on l0, l1..., each projecting everything.
+func limitsRequest(globals, locals int) *CreateTable {
+	req := &CreateTable{
+		Name:                 "limits",
+		Primary:              &types.CreateTableInput{KeySchema: schemaOf("pk", "sk")},
+		AttributeDefinitions: []*types.AttributeDefinition{stringAttr("pk"), stringAttr("sk")},
+		BillingMode:          new("PAY_PER_REQUEST"),
+	}
+
+	for i := range globals {
+		attr := fmt.Sprintf("g%d", i)
+		req.AttributeDefinitions = append(req.AttributeDefinitions, stringAttr(attr))
+		req.GSIs = append(req.GSIs, &types.GlobalSecondaryIndex{
+			IndexName: new("by-" + attr), KeySchema: schemaOf(attr), Projection: projecting("ALL"),
+		})
+	}
+
+	for i := range locals {
+		attr := fmt.Sprintf("l%d", i)
+		req.AttributeDefinitions = append(req.AttributeDefinitions, stringAttr(attr))
+		req.LSIs = append(req.LSIs, &types.LocalSecondaryIndex{
+			IndexName: new("by-" + attr), KeySchema: schemaOf("pk", attr), Projection: projecting("ALL"),
+		})
+	}
+
+	return req
+}
+
+// Each text below is asserted whole, as DynamoDB Local words it, with the detail the front ends
+// put after the bar. Until the engine asserted them, only the tests of the front ends did.
+func TestCreateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
+	const validation = "ValidationException"
+
+	tests := []struct {
+		name    string
+		build   func() *CreateTable
+		message string
+	}{
+		{"a GSI without a projection", func() *CreateTable {
+			req := createRequest("tbl")
+			req.GSIs = []*types.GlobalSecondaryIndex{{IndexName: new("by-id"), KeySchema: schemaOf("id")}}
+
+			return req
+		}, "Indexes must have a projection specified | index: by-id"},
+		{"a GSI without a key schema", func() *CreateTable {
+			req := createRequest("tbl")
+			req.GSIs = []*types.GlobalSecondaryIndex{{IndexName: new("by-id"), Projection: projecting("ALL")}}
+
+			return req
+		}, noKeySchemaText + " | index: by-id"},
+		{"two keys with the same name come before the attribute definitions", func() *CreateTable {
+			req := createRequest("tbl")
+			req.Primary.KeySchema = schemaOf("id", "id")
+			req.AttributeDefinitions = []*types.AttributeDefinition{{AttributeType: new("S")}}
+
+			return req
+		}, "Two keys can not have the same name | table: tbl"},
+		{"no attribute definitions", func() *CreateTable {
+			req := createRequest("tbl")
+			req.AttributeDefinitions = nil
+
+			return req
+		}, "No Attribute Schema Defined | table: tbl"},
+		{"an empty list of global indexes", func() *CreateTable {
+			req := createRequest("tbl")
+			req.GSIs = []*types.GlobalSecondaryIndex{}
+
+			return req
+		}, "GSI list is empty/invalid | table: tbl"},
+		{"an attribute definition without a type", func() *CreateTable {
+			req := createRequest("tbl")
+			req.AttributeDefinitions = []*types.AttributeDefinition{{AttributeName: new("id")}}
+
+			return req
+		}, "Invalid Attribute value. Must contain exactly one of the supported datatypes. | attribute: id; table: tbl"},
+		{"a global index that projects names without INCLUDE", func() *CreateTable {
+			req := limitsRequest(1, 0)
+			req.GSIs[0].Projection = projecting("ALL", "a")
+
+			return req
+		}, "No attributes should be specified to be projected unless projection type is INCLUDE | index: by-g0"},
+		{"a local index that projects names without INCLUDE", func() *CreateTable {
+			req := limitsRequest(0, 1)
+			req.LSIs[0].Projection = projecting("KEYS_ONLY", "a")
+
+			return req
+		}, "No attributes should be specified to be projected unless projection type is INCLUDE | index: by-l0"},
+		{"INCLUDE without names", func() *CreateTable {
+			req := limitsRequest(1, 0)
+			req.GSIs[0].Projection = projecting("INCLUDE")
+
+			return req
+		}, includeNeeds + " | index: by-g0"},
+		{"more projected names than the table allows", func() *CreateTable {
+			req := limitsRequest(1, 0)
+
+			names := make([]string, 101)
+			for i := range names {
+				names[i] = fmt.Sprintf("a%d", i)
+			}
+
+			req.GSIs[0].Projection = projecting("INCLUDE", names...)
+
+			return req
+		}, "No more than 20 attributes per table can be projected into Local Secondary Indices | index: by-g0; limit: 100"},
+		{
+			"six local indexes", func() *CreateTable { return limitsRequest(0, 6) },
+			"Cannot have more than 5 local secondary indexes per table | table: limits",
+		},
+		{
+			"twenty-one global indexes", func() *CreateTable { return limitsRequest(21, 0) },
+			"GlobalSecondaryIndex count exceeds the per-table limit | table: limits",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New(Options{})
+
+			req := tt.build()
+			name := req.Name
+
+			_, err := e.CreateTable(req)
+			requireExactError(t, err, validation, tt.message)
+
+			_, err = e.DescribeTable(&name)
+			requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
+		})
+	}
+
+	t.Run("the limits are met exactly: twenty global and five local indexes are fine", func(t *testing.T) {
+		_, err := New(Options{}).CreateTable(limitsRequest(20, 5))
+		require.NoError(t, err)
+	})
+}
+
+func TestUpdateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
+	create := func(name string, keys []*types.KeySchemaElement, projection *types.Projection) *types.GlobalSecondaryIndexUpdate {
+		action := &types.CreateGlobalSecondaryIndexAction{KeySchema: keys, Projection: projection}
+		if name != "" {
+			action.IndexName = new(name)
+		}
+
+		return &types.GlobalSecondaryIndexUpdate{Create: action}
+	}
+
+	all := projecting("ALL")
+	idKeys := schemaOf("id")
+
+	tests := []struct {
+		name    string
+		updates []*types.GlobalSecondaryIndexUpdate
+		code    string
+		message string
+	}{
+		{
+			"a delete without a name",
+			[]*types.GlobalSecondaryIndexUpdate{{Delete: &types.DeleteGlobalSecondaryIndexAction{}}},
+			"ValidationException", "Invalid global secondary index name",
+		},
+		{
+			"a create without a name",
+			[]*types.GlobalSecondaryIndexUpdate{create("", idKeys, all)},
+			"ValidationException", "Invalid global secondary index name",
+		},
+		{
+			"an update without a name",
+			[]*types.GlobalSecondaryIndexUpdate{{Update: &types.UpdateGlobalSecondaryIndexAction{}}},
+			"ValidationException", "Invalid global secondary index name",
+		},
+		{
+			"a create without a key schema",
+			[]*types.GlobalSecondaryIndexUpdate{create("by-id", nil, all)},
+			"ValidationException", noKeySchemaText + " | index: by-id",
+		},
+		{
+			"a create without a projection",
+			[]*types.GlobalSecondaryIndexUpdate{create("by-id", idKeys, nil)},
+			"ValidationException", "Indexes must have a projection specified | index: by-id",
+		},
+		{
+			"an update with no action",
+			[]*types.GlobalSecondaryIndexUpdate{{}},
+			"ValidationException", "Update global secondary index action is null",
+		},
+		{
+			"two creates",
+			[]*types.GlobalSecondaryIndexUpdate{create("by-a", idKeys, all), create("by-b", idKeys, all)},
+			"LimitExceededException",
+			"Subscriber limit exceeded: Only 1 online index can be created or deleted simultaneously per table | table: pokemons; changes: 2",
+		},
+		{
+			"a create that projects names without INCLUDE",
+			[]*types.GlobalSecondaryIndexUpdate{create("by-id", idKeys, projecting("ALL", "a"))},
+			"ValidationException", "No attributes should be specified to be projected unless projection type is INCLUDE | index: by-id",
+		},
+		{
+			"a create that projects names with KEYS_ONLY",
+			[]*types.GlobalSecondaryIndexUpdate{create("by-id", idKeys, projecting("KEYS_ONLY", "a"))},
+			"ValidationException", "No attributes should be specified to be projected unless projection type is INCLUDE | index: by-id",
+		},
+		{
+			"a create with INCLUDE and no names",
+			[]*types.GlobalSecondaryIndexUpdate{create("by-id", idKeys, projecting("INCLUDE"))},
+			"ValidationException", includeNeeds + " | index: by-id",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New(Options{})
+
+			_, err := e.CreateTable(createRequest("pokemons"))
+			require.NoError(t, err)
+
+			_, err = e.UpdateTable(new("pokemons"), &types.UpdateTableInput{
+				AttributeDefinitions:        []*types.AttributeDefinition{stringAttr("id")},
+				GlobalSecondaryIndexUpdates: tt.updates,
+			})
+			requireExactError(t, err, tt.code, tt.message)
+
+			desc, err := e.DescribeTable(new("pokemons"))
+			require.NoError(t, err)
+			require.Empty(t, desc.GlobalSecondaryIndexes, "nothing was applied")
+		})
+	}
+
+	t.Run("a create without attribute definitions of its own", func(t *testing.T) {
+		e := New(Options{})
+
+		_, err := e.CreateTable(createRequest("pokemons"))
+		require.NoError(t, err)
+
+		_, err = e.UpdateTable(new("pokemons"), &types.UpdateTableInput{
+			GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{create("by-type", schemaOf("type"), all)},
+		})
+		requireExactError(t, err, "ValidationException", "No Attribute Schema Defined | table: pokemons")
+	})
+
+	t.Run("the twenty-first global index is a LimitExceededException before its name", func(t *testing.T) {
+		e := New(Options{})
+
+		_, err := e.CreateTable(limitsRequest(19, 0))
+		require.NoError(t, err)
+
+		update := func(name string) error {
+			_, err := e.UpdateTable(new("limits"), &types.UpdateTableInput{
+				AttributeDefinitions:        []*types.AttributeDefinition{stringAttr("n1")},
+				GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{create(name, schemaOf("n1"), all)},
+			})
+
+			return err
+		}
+
+		require.NoError(t, update("by-n1"))
+
+		const text = "Number of global secondary indexes exceeds per-table limit | table: limits; limit: 20"
+
+		requireExactError(t, update("by-n2"), "LimitExceededException", text)
+		requireExactError(t, update("ab"), "LimitExceededException", text)
+	})
+}
+
+// A wrong-type value of the key of an index is rejected with DynamoDB Local's text, naming the
+// index, the attribute and the two types (#213).
+func TestPutItemRejectsAWrongTypeIndexKeyWithTheExactText(t *testing.T) {
+	e := New(Options{})
+
+	_, err := e.CreateTable(createWithIndex("orders"))
+	require.NoError(t, err)
+
+	item := func(user *types.Item) map[string]*types.Item {
+		return map[string]*types.Item{"id": str("a"), "user": user}
+	}
+
+	_, err = put(e, types.PutItemInput{TableName: new("orders"), Item: item(&types.Item{N: new("1")})})
+	requireExactError(t, err, "ValidationException",
+		"One or more parameter values were invalid: Type mismatch for Index Key | index: by_user; attribute: user; expected: S; actual: N")
+
+	_, err = put(e, types.PutItemInput{TableName: new("orders"), Item: item(&types.Item{NULL: new(true)})})
+	requireExactError(t, err, "ValidationException",
+		"Invalid attribute value type | index: by_user; attribute: user; expected: S; actual: NULL")
 }

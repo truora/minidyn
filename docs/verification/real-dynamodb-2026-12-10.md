@@ -55,9 +55,13 @@ from single samples:
 - [PageFilterLimit](real-dynamodb-2026-12-10/PageFilterLimit.json.gz)
 - [PageSizeCut](real-dynamodb-2026-12-10/PageSizeCut.json.gz)
 - [PageStartKey](real-dynamodb-2026-12-10/PageStartKey.json.gz)
-- [PageScan](real-dynamodb-2026-12-10/PageScan.json.gz) Each verdict
-was checked against the raw exchanges, by a second reviewer in round 1 and by
-recounting the records in round 2.
+- [PageScan](real-dynamodb-2026-12-10/PageScan.json.gz)
+
+Each verdict was checked against the raw exchanges, by a second reviewer in
+round 1 and by recounting the records in rounds 2 and 3.
+
+**Round 3** (cases named `R3...`) answers issue #341 for three error texts. See
+[Expression texts](#expression-texts-round-3-341).
 
 ## Verdicts
 
@@ -158,6 +162,29 @@ recounting the records in round 2.
 | Back to `PROVISIONED` with a GSI that has no capacity | `One or more parameter values were invalid: ProvisionedThroughput must be specified for index: existing` | X (text) | [TableBillingModeValues](real-dynamodb-2026-12-10/TableBillingModeValues.json.gz) |
 | `OnDemandThroughput` limits | **Matches minidyn:** one side on UpdateTable keeps the other, an UpdateTable of deletion protection keeps the limits, 0 is rejected. **Differs from minidyn:** CreateTable with one side never shows the other, not even as `-1`. UpdateTable with `-1` echoes `-1` in its response and while the table is UPDATING, then drops that side (and the whole object for `-1`/`-1`); minidyn keeps showing `-1`. `-1` is rejected on CreateTable. **`{}` on UpdateTable:** 500 `InternalFailure`, 3/3, 60 s apart, on a fresh table, as on Local | M / X / L | [R2TableOnDemandCreateOneSide](real-dynamodb-2026-12-10/R2TableOnDemandCreateOneSide.json.gz), [R2TableOnDemandUpdate](real-dynamodb-2026-12-10/R2TableOnDemandUpdate.json.gz), [R2OrderTwo500s](real-dynamodb-2026-12-10/R2OrderTwo500s.json.gz), [TableOnDemandThroughput](real-dynamodb-2026-12-10/TableOnDemandThroughput.json.gz) |
 
+## Expression texts (round 3, #341)
+
+Issue #341 lists the places where DynamoDB Local's answer follows the iteration
+order of a Java hash map. In three of them a request with one kind of mistake
+gets a text the developer reads, so they were recorded too.
+
+- **When:** 2026-12-11, 00:32 to 00:38 UTC (2026-12-10 local time).
+- **Repeats:** 10 per request, and 20 where a random answer was expected. No
+  answer was a 5xx or a throttle.
+- **Tool version:** the case file was not committed yet, so the records name
+  the commit before it.
+
+| Item | Real DynamoDB | Verdict | Record |
+|---|---|---|---|
+| `attribute_type` with a path as the type (#368) | 400 `Incorrect operand type for operator or function; operator or function: attribute_type, operand type: {S,SS,N,NS,B,BS,BOOL,NULL,L,M,HD,DOUBLE,FLOAT,HDS,FS,DOUBLESET,DICT,DECIMAL,INT,DECIMALSET,INTSET}`. The same text, in the same order, 400 of 400 times: a path, an alias, a nested path, a list element or a missing attribute, on Scan, Query, PutItem, UpdateItem and DeleteItem. The path is never read: the item's `b` held `S`, a valid type name. It is reported before an undefined value in another term. `attribute_type(a, a)` is the distinct-operands error. Local's set changes order between runs. minidyn reads the path and uses its value as the type: it answers 200 when the value is a type name, and `Syntax error: ERROR: invalid type NULL` otherwise | L (rejected), in one fixed order | [R3TextAttributeType](real-dynamodb-2026-12-10/R3TextAttributeType.json.gz) |
+| Unknown type name in `attribute_type` | `Invalid attribute type name found; type: X, valid types: {S,SS,N,NS,B,BS,BOOL,NULL,L,M}` (50/50). minidyn lists `{N,BS,L,B,NULL,M,S,SS,NS,BOOL}` | X (text) | [R3TextAttributeType](real-dynamodb-2026-12-10/R3TextAttributeType.json.gz) |
+| Overlapping paths of an update with three or more paths (#164) | Always two paths that overlap, the earlier one of the text as `path one` (10/10 on 25 updates). With several pairs it names the first one found walking from the last path to the first: `SET a, b, a, b` and `SET a, b, b, a` name `[b]`, and `SET a, a.b, a.b.c` names `[a, b]` and `[a, b, c]`. Local sometimes names a path that does not overlap | M | [R3TextOverlap](real-dynamodb-2026-12-10/R3TextOverlap.json.gz) |
+| Overlapping paths of a projection with three or more paths (#435) | Always two paths that overlap, in the order of the text, on GetItem, Query and Scan (10/10 on 14 projections each). With several pairs it names the first one found walking from the first path to the last: `a, b, a, b` names `[a]`, `b, a, b, a` names `[b]`, and `a.b.c, a.b, a` names `[a, b, c]` and `[a, b]`. minidyn walks from the last path, as for an update, and names the other pair in these three | M (a pair that overlaps); X (which pair) | [R3TextOverlap](real-dynamodb-2026-12-10/R3TextOverlap.json.gz) |
+| Several unused names or values (#242) | All of them are listed, in an order that changes with every request. Six keys came back in 10 different orders in 10 requests, for each of three wire orders, on Scan, Query and UpdateItem. Two keys came back in both orders. Unused names are reported before unused values (10/10). minidyn lists them sorted | ? (minidyn's sorted list is one of the legal answers) | [R3TextPlaceholderKeys](real-dynamodb-2026-12-10/R3TextPlaceholderKeys.json.gz) |
+| Several keys that are not placeholders (#242) | One is reported at random, whatever the wire order: `ExpressionAttributeNames contains invalid key: Syntax error; key: "bad"` or the same for `"worse"`, about half each. Of six, five or six different ones were named in 20 requests. A bad name key is reported before a bad value key and before an unused name (10/10). minidyn reports the lowest key | ? | [R3TextPlaceholderKeys](real-dynamodb-2026-12-10/R3TextPlaceholderKeys.json.gz) |
+| Several undefined names or values in one expression | The first one of the text, 10/10, in a filter and in an update: `SET #zeta = :v, #alpha = :v` reports `#zeta`, and `SET a = :zeta, b = :alpha` reports `:zeta`. minidyn reports the last one of an update | M (filter); X (update) | [R3TextPlaceholderKeys](real-dynamodb-2026-12-10/R3TextPlaceholderKeys.json.gz) |
+| Two invalid numbers in one values map (#296) | Either one at random, whatever the wire order. With `abc` used by the update and `abd` by the condition, UpdateItem reported `abc` 14 and 8 times of 20. A Scan filter using both reported it 8 and 8 times of 20. The text names the number and not the key: `The parameter cannot be converted to a numeric value: abc` | ? (which one); X (text, #472) | [R3TextPlaceholderKeys](real-dynamodb-2026-12-10/R3TextPlaceholderKeys.json.gz) |
+
 ## Error texts
 
 Many outcomes match while the text differs.
@@ -177,7 +204,10 @@ choice (D1 level 3). Tests must not pin the real answer:
 - which of two invalid key attributes is reported (#305, #396);
 - which entry survives when BatchGetItem names one table both ways (#348);
 - a `LastEvaluatedKey` at the end of the partition or index range (#153);
-- the order of indexes while they are CREATING (#454).
+- the order of indexes while they are CREATING (#454);
+- the order in which several unused names or values are listed (#242);
+- which of several keys that are not placeholders is reported (#242);
+- which of two invalid numbers in one values map is reported (#296).
 
 ## Follow-up issues
 
@@ -201,6 +231,7 @@ The fixes where real DynamoDB differs from minidyn are tracked separately:
 go run ./tools/probe-real -list
 go run ./tools/probe-real -profile <profile> -region <region> -out <dir> -case '^R2Cap'
 go run ./tools/probe-real -engine minidyn -out <dir> -case '^R2'   # in-process, free
+go run ./tools/probe-real -out <dir> -case '^R3Text'               # round 3, 6 minutes
 go run ./tools/probe-real -slow -case '^R2TableIndexOrderUpdate$'  # index creation, minutes
 go run ./tools/probe-real -cleanup                                 # tables left by a crash
 ```

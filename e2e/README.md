@@ -145,11 +145,10 @@ reads it as an invalid name.
 
 ### Intentional divergences
 
-Every entry but the last two (#215, #435) was checked against real DynamoDB on
-2026-12-10 (#224), and ends with what real DynamoDB answered and the records of
-the requests. Records named `R2...` repeat each request, 3 to 80 times, so a
-random answer shows. The results
-are summarized in
+Every entry but #215 was checked against real DynamoDB on 2026-12-10 (#224,
+and #341 for the last one), and ends with what real DynamoDB answered and the
+records of the requests. Records named `R2...` and `R3...` repeat each request,
+3 to 80 times, so a random answer shows. The results are summarized in
 [`docs/verification/real-dynamodb-2026-12-10.md`](../docs/verification/real-dynamodb-2026-12-10.md).
 Where real DynamoDB contradicts minidyn, the entry still describes what
 minidyn does today; the fixes are tracked in #463 to #472.
@@ -1075,6 +1074,14 @@ separately:
   (`TestE2E_UpdateTargetConflictNamesValues`), and, for the Update of a
   TransactWriteItems, before the table and the key of that item
   (`TestE2E_UpdateTargetConflictTransactOrder`, #444, #243).
+
+  **Real DynamoDB (2026-12-10, #341):** always names two paths that overlap, in
+  the order of the text, 10 of 10 times. For an update it walks from the last
+  path to the first, as minidyn does: all 25 updates tried match. For a
+  projection it walks from the first path to the last, so `a, b, a, b` names
+  `[a]` where minidyn names `[b]`, and `a.b.c, a.b, a` names `[a, b, c]` and
+  `[a, b]`. Local's path that does not overlap is Local's own. Record:
+  [R3TextOverlap](../docs/verification/real-dynamodb-2026-12-10/R3TextOverlap.json.gz).
 
 A divergence test that asserts each engine passes while both engines do what
 its entry says, and fails if either changes. If one fails, minidyn has stopped

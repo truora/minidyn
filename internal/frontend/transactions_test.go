@@ -404,6 +404,22 @@ func TestTransactWriteInvalidModeComesLast(t *testing.T) {
 		requireError(t, write(e, ops, func(req *TransactWrite) { withToken("tok")(req); withMode("FOO")(req) }).err, "ValidationException", "returnConsumedCapacity")
 	})
 
+	t.Run("its token is not kept", func(t *testing.T) {
+		e, _ := tokenEngine(t)
+		ops := []core.TransactWriteOp{tput(0, "pokemons", "1")}
+
+		bad := func(req *TransactWrite) { withToken("tok")(req); withMode("FOO")(req) }
+		good := func(req *TransactWrite) { withToken("tok")(req); withMode("TOTAL")(req) }
+
+		requireError(t, write(e, ops, bad).err, "ValidationException", "returnConsumedCapacity")
+		require.False(t, stored(t, e, "pokemons", "1"))
+
+		out := write(e, ops, good)
+		require.NoError(t, out.err)
+		require.Len(t, out.consumed, 1)
+		require.True(t, stored(t, e, "pokemons", "1"))
+	})
+
 	t.Run("with a mode that bills, a missing table later is the answer and nothing panics", func(t *testing.T) {
 		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
 
@@ -703,6 +719,83 @@ func TestTransactWriteBillsTheCapacityAsked(t *testing.T) {
 	out = write(e, []core.TransactWriteOp{tput(0, "pokemons", "3"), tcheck(1, "pokemons", "9", there)}, withMode("TOTAL"))
 	require.Error(t, out.err)
 	require.Empty(t, out.consumed)
+}
+
+// A write bills the larger of the item before and after, whichever kind of operation it is: an Update
+// that grows a small item, an Update that shrinks a big one and a Put over a big one all bill the big
+// size. Billing an Update as a Put or as a Delete would bill the wrong side of each.
+func TestTransactWriteBillsEachKindOfWriteByTheLargerItem(t *testing.T) {
+	big := strings.Repeat("x", 20000)
+	setName := func(index int, id, value string) core.TransactWriteOp {
+		op := tupdate(index, id, "")
+		op.UpdateExpression, op.Values = new("SET #n = :v"), map[string]*types.Item{":v": str(value)}
+		op.Names = map[string]string{"#n": "name"}
+
+		return op
+	}
+	putWith := func(id, name string) core.TransactWriteOp {
+		return core.TransactWriteOp{Index: 0, Kind: core.TransactItemPut, Table: "pokemons", Item: map[string]*types.Item{"id": str(id), "name": str(name)}}
+	}
+
+	tests := map[string]struct {
+		seed string
+		op   core.TransactWriteOp
+	}{
+		"Update that grows a small item": {"a", setName(0, "a", big)},
+		"Update that shrinks a big item": {big, setName(0, "a", "s")},
+		"Put over a big item":            {big, putWith("a", "s")},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+
+			require.NoError(t, write(e, []core.TransactWriteOp{putWith("a", tt.seed)}, nil).err)
+
+			out := write(e, []core.TransactWriteOp{tt.op}, withMode("TOTAL"))
+			require.NoError(t, out.err)
+			require.Len(t, out.consumed, 1)
+			require.Equal(t, 40.0, out.consumed[0].CapacityUnits)
+		})
+	}
+}
+
+// Inside a TransactWriteItems an Update whose target name and values add up to over 409600 bytes by
+// themselves fails the whole request with Local's text, ahead of its own failing condition (#343). At
+// 409600 bytes the condition decides and cancels the transaction.
+func TestTransactWriteUpdateOperandsSizeLimit(t *testing.T) {
+	const updateSize = "Item size to update has exceeded the maximum allowed size"
+
+	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	update := func(n int) core.TransactWriteOp {
+		op := tupdate(0, "1", "attribute_exists(zzz)")
+		op.UpdateExpression, op.Values = new("SET n = :v"), map[string]*types.Item{":v": str(strings.Repeat("x", n))}
+
+		return op
+	}
+
+	out := write(e, []core.TransactWriteOp{update(409599)}, nil)
+	requireCanceled(t, out.err, []string{"ConditionalCheckFailed"}, []string{"The conditional request failed"})
+
+	out = write(e, []core.TransactWriteOp{update(409600)}, nil)
+	requireError(t, out.err, "ValidationException", updateSize)
+
+	// it is an error of the request, found in the order of the items: ahead of a check that fails
+	// before it and of a bad number after it, and after a bad number before it
+	bad := tput(1, "pokemons", "2")
+	bad.Item["x"] = &types.Item{N: new("abc")}
+
+	badFirst, updateSecond := bad, update(409600)
+	badFirst.Index, updateSecond.Index = 0, 1
+
+	out = write(e, []core.TransactWriteOp{tcheck(0, "pokemons", "zzz", there), updateSecond}, nil)
+	requireError(t, out.err, "ValidationException", updateSize)
+
+	out = write(e, []core.TransactWriteOp{update(409600), bad}, nil)
+	requireError(t, out.err, "ValidationException", updateSize)
+
+	out = write(e, []core.TransactWriteOp{badFirst, updateSecond}, nil)
+	requireError(t, out.err, "ValidationException", badNumberMessage)
 }
 
 // A TransactWriteItems judges every item and answers the reason of each one that fails, as DynamoDB

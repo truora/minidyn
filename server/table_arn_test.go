@@ -408,7 +408,7 @@ func newARNAPI(t *testing.T) tableARNAPI {
 	return cli
 }
 
-// requireAPIErrorStarting is requireAPIError for an answer that goes on with minidyn's own detail,
+// requireAPIErrorStarting is requireServerAPIError for an answer that goes on with minidyn's own detail,
 // after " | " (D4).
 func requireAPIErrorStarting(t *testing.T, err error, code, message string) {
 	t.Helper()
@@ -417,7 +417,8 @@ func requireAPIErrorStarting(t *testing.T, err error, code, message string) {
 
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, code, apiErr.ErrorCode())
-	require.True(t, apiErr.ErrorMessage() == message || strings.HasPrefix(apiErr.ErrorMessage(), message+" | "), apiErr.ErrorMessage())
+	require.True(t, apiErr.ErrorMessage() == message || strings.HasPrefix(apiErr.ErrorMessage(), message+" | "),
+		"want %q, optionally followed by \" | \" and a detail; got %q", message, apiErr.ErrorMessage())
 }
 
 // An emulated failure armed for a table fails the operations that name it by its ARN too.

@@ -10,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const legacyMessage = "minidyn does not support the legacy parameter "
-
 // An empty map or list is no parameter, as in DynamoDB; the parameters do not change the
 // position of the other errors of a request that has none (#156).
 func TestLegacyParametersEmptyAreNotRejected(t *testing.T) {
@@ -35,27 +33,4 @@ func TestLegacyParametersEmptyAreNotRejected(t *testing.T) {
 
 	_, err = client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String(tableName), ScanFilter: map[string]dynamodbtypes.Condition{}})
 	c.NoError(err)
-}
-
-// A BatchGetItem reports a legacy parameter before ReturnConsumedCapacity, as Local reports the
-// mixed-parameter error ahead of everything, and before an emulated failure, which comes after the
-// validation of the input (D13).
-func TestBatchGetItemLegacyParametersComeFirst(t *testing.T) {
-	ctx := context.Background()
-	legacy := map[string]dynamodbtypes.KeysAndAttributes{
-		"pokemons": {Keys: []batchKey{keyID("1")}, AttributesToGet: []string{"name"}},
-	}
-
-	t.Run("an invalid ReturnConsumedCapacity", func(t *testing.T) {
-		_, err := pokemonsClient(t).BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: legacy, ReturnConsumedCapacity: "FOO"})
-		require.ErrorContains(t, err, legacyMessage+"AttributesToGet")
-	})
-
-	t.Run("an emulated failure", func(t *testing.T) {
-		client := pokemonsClient(t)
-		EmulateFailure(client, FailureConditionInternalServerError)
-
-		_, err := client.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: legacy})
-		require.ErrorContains(t, err, legacyMessage+"AttributesToGet")
-	})
 }

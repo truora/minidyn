@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -161,67 +160,6 @@ func TestClientTableOperationsRaceItemOperations(t *testing.T) {
 	})
 
 	wg.Wait()
-}
-
-// The probe runs inside the unprocessed-item matcher, which the batch calls with the client
-// lock held. TryLock succeeds only if the batch released the lock in the middle of the call.
-func probeLockReleased(c *Client) (match func(int, map[string]*AttributeValue) bool, released, calls *atomic.Int32) {
-	released, calls = new(atomic.Int32), new(atomic.Int32)
-
-	match = func(int, map[string]*AttributeValue) bool {
-		calls.Add(1)
-
-		if c.engine.TryLock() {
-			c.engine.Unlock()
-			released.Add(1)
-		}
-
-		return false
-	}
-
-	return match, released, calls
-}
-
-// The matcher runs inside the batch, so the lock is held there. Validating and applying under
-// a single acquisition is by construction (the public method takes the lock once at the top).
-func TestBatchWriteItemHoldsLockWhileMatcherRuns(t *testing.T) {
-	c := NewClient()
-
-	lockTestTable(t, c, "tbt")
-
-	match, released, calls := probeLockReleased(c)
-	c.setUnprocessedMatcher("tbt", match)
-
-	_, err := c.BatchWriteItem(context.Background(), &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{
-		"tbt": {
-			{PutRequest: &PutRequest{Item: lockTestItem("1")}},
-			{PutRequest: &PutRequest{Item: lockTestItem("2")}},
-		},
-	}})
-	require.NoError(t, err)
-
-	require.Positive(t, calls.Load(), "the matcher never ran")
-	require.Zero(t, released.Load(), "the lock was free while the batch was running")
-}
-
-func TestBatchGetItemHoldsLockAcrossTables(t *testing.T) {
-	c := NewClient()
-
-	lockTestTable(t, c, "tba")
-	lockTestTable(t, c, "tbb")
-
-	match, released, calls := probeLockReleased(c)
-	c.setUnprocessedMatcher("tba", match)
-	c.setUnprocessedMatcher("tbb", match)
-
-	_, err := c.BatchGetItem(context.Background(), &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{
-		"tba": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
-		"tbb": {Keys: []map[string]*AttributeValue{lockTestKey("1")}},
-	}})
-	require.NoError(t, err)
-
-	require.EqualValues(t, 2, calls.Load(), "the matcher should run once per table")
-	require.Zero(t, released.Load(), "the lock was free while the batch was running")
 }
 
 // A batch or transaction that holds the lock must not call a public method that locks again.

@@ -38,3 +38,42 @@ func createDescribedTable(t *testing.T, client FakeClient, name string, in *dyna
 
 	return out
 }
+
+const (
+	transactBogusShapeMessage  = "returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]"
+	transactInvalidModeMessage = "1 validation error detected: Value 'FOO' at 'returnConsumedCapacity' failed to " +
+		"satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"
+)
+
+type batchKey = map[string]dynamodbtypes.AttributeValue
+
+func batchStr(v string) dynamodbtypes.AttributeValue {
+	return &dynamodbtypes.AttributeValueMemberS{Value: v}
+}
+
+func pokemonsClient(t *testing.T) *Client {
+	t.Helper()
+
+	client := NewClient()
+	require.NoError(t, AddTable(context.Background(), client, "pokemons", "id", ""))
+
+	return client
+}
+
+func requireTransactValidation(t *testing.T, err error, message string) {
+	t.Helper()
+
+	var apiErr smithy.APIError
+
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, "ValidationException", apiErr.ErrorCode())
+	require.Contains(t, apiErr.ErrorMessage(), message)
+}
+
+func putTransactItem(table, id string) dynamodbtypes.TransactWriteItem {
+	return dynamodbtypes.TransactWriteItem{Put: &dynamodbtypes.Put{TableName: aws.String(table), Item: keyID(id)}}
+}
+
+func getTransactItem(table, id string) dynamodbtypes.TransactGetItem {
+	return dynamodbtypes.TransactGetItem{Get: &dynamodbtypes.Get{TableName: aws.String(table), Key: keyID(id)}}
+}

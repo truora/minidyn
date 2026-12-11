@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
@@ -148,4 +149,31 @@ func BenchmarkClearTable(b *testing.B) {
 		err = ClearTable(client, tableName)
 		c.NoError(err)
 	}
+}
+
+// AddTable with a range key makes a table keyed by both: two items with the same hash key are two
+// items, and the key schema lists the hash key and then the range key.
+func TestAddTableWithARangeKey(t *testing.T) {
+	ctx := context.Background()
+	c := NewClient()
+
+	require.NoError(t, AddTable(ctx, c, "ranged", "pk", "sk"))
+
+	described, err := c.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String("ranged")})
+	require.NoError(t, err)
+	require.Equal(t, []dynamodbtypes.KeySchemaElement{
+		{AttributeName: aws.String("pk"), KeyType: dynamodbtypes.KeyTypeHash},
+		{AttributeName: aws.String("sk"), KeyType: dynamodbtypes.KeyTypeRange},
+	}, described.Table.KeySchema)
+
+	for _, sk := range []string{"1", "2"} {
+		_, err = c.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("ranged"), Item: map[string]dynamodbtypes.AttributeValue{
+			"pk": &dynamodbtypes.AttributeValueMemberS{Value: "a"}, "sk": &dynamodbtypes.AttributeValueMemberS{Value: sk},
+		}})
+		require.NoError(t, err)
+	}
+
+	scanned, err := c.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String("ranged")})
+	require.NoError(t, err)
+	require.Len(t, scanned.Items, 2)
 }

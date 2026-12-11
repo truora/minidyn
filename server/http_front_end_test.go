@@ -97,3 +97,59 @@ func TestTheHandlerServesTablesAndItemsOverHTTP(t *testing.T) {
 	_, err = cli.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String("httptable")})
 	require.Error(t, err)
 }
+
+// A cancelled transaction is a TransactionCanceledException over HTTP, with the reason of each
+// item: its code, its message and, for an item that asked for it, the item that failed the
+// condition. The tests of the two front ends read the reasons from the error in process, so this is
+// the one that stands for the wire shape of a cancellation.
+func TestTheHandlerAnswersACancelledTransactionOverHTTP(t *testing.T) {
+	ctx := context.Background()
+
+	ts := httptest.NewServer(NewServer())
+	defer ts.Close()
+
+	cli := newTestDynamoClient(t, ts.URL)
+
+	_, err := cli.CreateTable(ctx, &dynamodb.CreateTableInput{
+		TableName:            aws.String("httptx"),
+		BillingMode:          ddbtypes.BillingModePayPerRequest,
+		KeySchema:            []ddbtypes.KeySchemaElement{{AttributeName: aws.String("pk"), KeyType: ddbtypes.KeyTypeHash}},
+		AttributeDefinitions: []ddbtypes.AttributeDefinition{{AttributeName: aws.String("pk"), AttributeType: ddbtypes.ScalarAttributeTypeS}},
+	})
+	require.NoError(t, err)
+
+	stored := map[string]ddbtypes.AttributeValue{
+		"pk": &ddbtypes.AttributeValueMemberS{Value: "a"}, "n": &ddbtypes.AttributeValueMemberN{Value: "1"},
+	}
+
+	_, err = cli.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("httptx"), Item: stored})
+	require.NoError(t, err)
+
+	_, err = cli.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []ddbtypes.TransactWriteItem{
+		{Put: &ddbtypes.Put{
+			TableName: aws.String("httptx"), Item: map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "b"}},
+		}},
+		{Put: &ddbtypes.Put{
+			TableName: aws.String("httptx"), Item: map[string]ddbtypes.AttributeValue{"pk": stored["pk"]},
+			ConditionExpression:                 aws.String("attribute_not_exists(pk)"),
+			ReturnValuesOnConditionCheckFailure: ddbtypes.ReturnValuesOnConditionCheckFailureAllOld,
+		}},
+	}})
+
+	var canceled *ddbtypes.TransactionCanceledException
+
+	require.ErrorAs(t, err, &canceled)
+	require.Equal(t, "Transaction cancelled, please refer cancellation reasons for specific reasons [None, ConditionalCheckFailed]", aws.ToString(canceled.Message))
+	require.Len(t, canceled.CancellationReasons, 2)
+	require.Equal(t, "None", aws.ToString(canceled.CancellationReasons[0].Code))
+	require.Empty(t, canceled.CancellationReasons[0].Item)
+	require.Equal(t, "ConditionalCheckFailed", aws.ToString(canceled.CancellationReasons[1].Code))
+	require.Equal(t, "The conditional request failed", aws.ToString(canceled.CancellationReasons[1].Message))
+	require.Equal(t, stored, canceled.CancellationReasons[1].Item)
+
+	got, err := cli.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String("httptx"), Key: map[string]ddbtypes.AttributeValue{"pk": &ddbtypes.AttributeValueMemberS{Value: "b"}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, got.Item, "the transaction was rolled back")
+}

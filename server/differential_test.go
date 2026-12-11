@@ -599,6 +599,9 @@ func diffCases() []diffCase {
 		{name: "table settings", steps: dfSettingSteps()},
 		{name: "item parameters", steps: dfItemParameterSteps()},
 		{name: "list tables", steps: dfListTablesSteps()},
+		{name: "search parameters", steps: dfSearchSteps()},
+		{name: "batch get parameters", steps: dfBatchGetSteps()},
+		{name: "transaction parameters", steps: dfTransactSteps()},
 	}
 }
 

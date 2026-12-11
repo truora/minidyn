@@ -44,6 +44,17 @@ func allocItem(i int) map[string]*AttributeValue {
 	return it
 }
 
+// allocWideValues is an ExpressionAttributeValues of n entries, ":v0" to ":v<n-1>".
+func allocWideValues(n int) map[string]*AttributeValue {
+	values := make(map[string]*AttributeValue, n)
+
+	for i := range n {
+		values[":v"+strconv.Itoa(i)] = allocNum(i)
+	}
+
+	return values
+}
+
 // allocClient returns a client with a pk/sk table of size items.
 func allocClient(t *testing.T, size int) *Client {
 	t.Helper()
@@ -170,6 +181,94 @@ var allocOps = []allocOp{
 		}
 
 		return func() { mustDo[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryConsumedCapacity", func(t *testing.T, c *Client, _ int) func() {
+		in := &QueryInput{
+			TableName:                 aws.String(allocTable),
+			KeyConditionExpression:    aws.String("pk = :p"),
+			ExpressionAttributeValues: map[string]*AttributeValue{":p": allocStr("p0")},
+			ReturnConsumedCapacity:    ddbtypes.ReturnConsumedCapacityTotal,
+		}
+
+		return func() { mustDo[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryFilterLimit", func(t *testing.T, c *Client, _ int) func() {
+		in := &QueryInput{
+			TableName:              aws.String(allocTable),
+			KeyConditionExpression: aws.String("pk = :p"),
+			FilterExpression:       aws.String("n > :n"),
+			Limit:                  aws.Int32(5),
+			ExpressionAttributeValues: map[string]*AttributeValue{
+				":p": allocStr("p0"),
+				":n": allocNum(2),
+			},
+		}
+
+		return func() { mustDo[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryMissingTable", func(t *testing.T, c *Client, _ int) func() {
+		in := &QueryInput{
+			TableName:                 aws.String("missing"),
+			KeyConditionExpression:    aws.String("pk = :p"),
+			ExpressionAttributeValues: map[string]*AttributeValue{":p": allocStr("p0")},
+		}
+
+		return func() { mustFail[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryInvalidKeyCondition", func(t *testing.T, c *Client, _ int) func() {
+		in := &QueryInput{
+			TableName:                 aws.String(allocTable),
+			KeyConditionExpression:    aws.String("pk ="),
+			ExpressionAttributeValues: map[string]*AttributeValue{":p": allocStr("p0")},
+		}
+
+		return func() { mustFail[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	// The table is missing, so the values and the start key of the request are never mapped: the
+	// count must not grow with them. The next two fail at the Limit and at the index, which come
+	// after the table and before the mapping.
+	{"QueryFirstFailure", func(t *testing.T, c *Client, _ int) func() {
+		in := &QueryInput{
+			TableName:                 aws.String("missing"),
+			KeyConditionExpression:    aws.String("pk = :v0"),
+			ExpressionAttributeValues: allocWideValues(10),
+			ExclusiveStartKey:         allocKey(3),
+		}
+
+		return func() { mustFail[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryLimitFirstFailure", func(t *testing.T, c *Client, _ int) func() {
+		in := &QueryInput{
+			TableName:                 aws.String(allocTable),
+			KeyConditionExpression:    aws.String("pk = :v0"),
+			Limit:                     aws.Int32(0),
+			ExpressionAttributeValues: allocWideValues(10),
+			ExclusiveStartKey:         allocKey(3),
+		}
+
+		return func() { mustFail[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"ScanFirstFailure", func(t *testing.T, c *Client, _ int) func() {
+		in := &ScanInput{
+			TableName:                 aws.String(allocTable),
+			IndexName:                 aws.String("missing"),
+			FilterExpression:          aws.String("n > :v0"),
+			ExpressionAttributeValues: allocWideValues(10),
+			ExclusiveStartKey:         allocKey(3),
+		}
+
+		return func() { mustFail[*ScanOutput](t)(c.Scan(context.Background(), in)) }
+	}},
+	// A page of ten, so that the count does not depend on the size of the table.
+	{"Scan", func(t *testing.T, c *Client, _ int) func() {
+		in := &ScanInput{TableName: aws.String(allocTable), Limit: aws.Int32(10)}
+
+		return func() { mustDo[*ScanOutput](t)(c.Scan(context.Background(), in)) }
+	}},
+	{"ScanExclusiveStartKey", func(t *testing.T, c *Client, _ int) func() {
+		in := &ScanInput{TableName: aws.String(allocTable), Limit: aws.Int32(10), ExclusiveStartKey: allocKey(3)}
+
+		return func() { mustDo[*ScanOutput](t)(c.Scan(context.Background(), in)) }
 	}},
 	{"BatchWriteItem", func(t *testing.T, c *Client, n int) func() {
 		reqs := make([]WriteRequest, n)

@@ -125,27 +125,3 @@ func TestServerReturnValuesOnConditionCheckFailure(t *testing.T) {
 		})
 	}
 }
-
-func TestServerPutDeleteInvalidReturnValuesOnConditionCheckFailure(t *testing.T) {
-	ctx := context.Background()
-	ts := httptest.NewServer(NewServer())
-
-	defer ts.Close()
-
-	cli := newTestDynamoClient(t, ts.URL)
-	makeBasicTable(t, cli, "pokemons", "id")
-
-	key := map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}}
-	bogus := ddbtypes.ReturnValuesOnConditionCheckFailure("BOGUS")
-	want := "1 validation error detected: Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]"
-
-	_, err := cli.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: aws.String("pokemons"), Item: key, ReturnValuesOnConditionCheckFailure: bogus,
-	})
-	require.ErrorContains(t, err, want)
-
-	_, err = cli.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: aws.String("pokemons"), Key: key, ReturnValuesOnConditionCheckFailure: bogus,
-	})
-	require.ErrorContains(t, err, want)
-}

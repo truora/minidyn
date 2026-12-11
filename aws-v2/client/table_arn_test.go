@@ -12,6 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	invalidTableName = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
+	missingTable     = "Cannot do operations on a non-existent table"
+)
+
 // The cases of this file pin the table ARNs of #348. The AWS API reference says of every TableName
 // that "You can also provide the Amazon Resource Name (ARN) of the table in this parameter". DynamoDB
 // Local takes the ARN in every operation but the transactions, ignores the region and the account of

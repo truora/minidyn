@@ -3,15 +3,25 @@
 # For another architecture: GOARCH=amd64 go test ./server -run TestAllocationCounts -update
 amd64-go1.27 BatchWriteItem 1197
 amd64-go1.27 DeleteItem 44
+amd64-go1.27 DeleteItemConditionFailed 31
 amd64-go1.27 GetItem 18
+amd64-go1.27 GetItemMissingTable 8
 amd64-go1.27 PutItem 32
+amd64-go1.27 PutItemConditionFailed 52
+amd64-go1.27 PutItemWithoutKey 26
 amd64-go1.27 Query 280
 amd64-go1.27 TransactWriteItems 1089
 amd64-go1.27 UpdateItem 114
+amd64-go1.27 UpdateItemConditionFailed 51
 arm64-go1.27 BatchWriteItem 1197
 arm64-go1.27 DeleteItem 44
+arm64-go1.27 DeleteItemConditionFailed 31
 arm64-go1.27 GetItem 18
+arm64-go1.27 GetItemMissingTable 8
 arm64-go1.27 PutItem 32
+arm64-go1.27 PutItemConditionFailed 52
+arm64-go1.27 PutItemWithoutKey 26
 arm64-go1.27 Query 280
 arm64-go1.27 TransactWriteItems 1089
 arm64-go1.27 UpdateItem 114
+arm64-go1.27 UpdateItemConditionFailed 51

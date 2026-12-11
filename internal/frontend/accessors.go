@@ -53,19 +53,7 @@ func (e *Engine) GlobalFailure() error { return e.forceFailureErr }
 // over a table-wide one. Callers must hold the lock.
 //
 // Transitional (#456): removed in PR 7.
-func (e *Engine) FailureErrFor(table, index string) error {
-	if e.forceFailureErr != nil {
-		return e.forceFailureErr
-	}
-
-	if index != "" {
-		if err := e.tableFailureErrs[failureKey(table, index)]; err != nil {
-			return err
-		}
-	}
-
-	return e.tableFailureErrs[failureKey(table, "")]
-}
+func (e *Engine) FailureErrFor(table, index string) error { return e.failureErrFor(table, index) }
 
 // UnprocessedMatcher returns the predicate armed for the table, as SetUnprocessedMatcher got it.
 // Callers must hold the lock.

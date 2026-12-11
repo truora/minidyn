@@ -85,7 +85,52 @@ func mustDo[T any](t *testing.T) func(T, error) {
 	return func(_ T, err error) { require.NoError(t, err) }
 }
 
+// mustFail is mustDo for a call that the front end rejects: the error paths cost allocations too
+// (the error, its message, and what a rejected request had mapped).
+func mustFail[T any](t *testing.T) func(T, error) {
+	return func(_ T, err error) { require.Error(t, err) }
+}
+
 var allocOps = []allocOp{
+	{"PutItemConditionFailed", func(t *testing.T, c *Client, _ int) func() {
+		in := &PutItemInput{
+			TableName:           aws.String(allocTable),
+			Item:                allocItem(3),
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}
+
+		return func() { mustFail[*PutItemOutput](t)(c.PutItem(context.Background(), in)) }
+	}},
+	{"PutItemWithoutKey", func(t *testing.T, c *Client, _ int) func() {
+		in := &PutItemInput{TableName: aws.String(allocTable), Item: map[string]*AttributeValue{"n": allocNum(3)}}
+
+		return func() { mustFail[*PutItemOutput](t)(c.PutItem(context.Background(), in)) }
+	}},
+	{"UpdateItemConditionFailed", func(t *testing.T, c *Client, _ int) func() {
+		in := &UpdateItemInput{
+			TableName:                 aws.String(allocTable),
+			Key:                       allocKey(3),
+			UpdateExpression:          aws.String("SET n = n + :one"),
+			ConditionExpression:       aws.String("attribute_not_exists(pk)"),
+			ExpressionAttributeValues: map[string]*AttributeValue{":one": allocNum(1)},
+		}
+
+		return func() { mustFail[*UpdateItemOutput](t)(c.UpdateItem(context.Background(), in)) }
+	}},
+	{"DeleteItemConditionFailed", func(t *testing.T, c *Client, _ int) func() {
+		in := &DeleteItemInput{
+			TableName:           aws.String(allocTable),
+			Key:                 allocKey(3),
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}
+
+		return func() { mustFail[*DeleteItemOutput](t)(c.DeleteItem(context.Background(), in)) }
+	}},
+	{"GetItemMissingTable", func(t *testing.T, c *Client, _ int) func() {
+		in := &GetItemInput{TableName: aws.String("missing"), Key: allocKey(3)}
+
+		return func() { mustFail[*GetItemOutput](t)(c.GetItem(context.Background(), in)) }
+	}},
 	{"PutItem", func(t *testing.T, c *Client, _ int) func() {
 		in := &PutItemInput{TableName: aws.String(allocTable), Item: allocItem(3)}
 

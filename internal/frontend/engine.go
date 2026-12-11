@@ -93,6 +93,23 @@ func (e *Engine) tableOnlyFailureErr(table string) error {
 	return e.tableFailureErrs[failureKey(table, "")]
 }
 
+// failureErrFor resolves the emulated error for an operation targeting the given table and index. A
+// global failure overrides everything; otherwise an index-scoped failure (when index is set) wins
+// over a table-wide one. Callers must hold the lock.
+func (e *Engine) failureErrFor(table, index string) error {
+	if e.forceFailureErr != nil {
+		return e.forceFailureErr
+	}
+
+	if index != "" {
+		if err := e.tableFailureErrs[failureKey(table, index)]; err != nil {
+			return err
+		}
+	}
+
+	return e.tableFailureErrs[failureKey(table, "")]
+}
+
 // SetUnprocessedMatcher stores the predicate that marks matching sub-requests of a batch operation
 // on table as unprocessed. The engine does not call it and does not know its type: the front end
 // that armed it reads it back with UnprocessedMatcher. A nil match clears the predicate of that

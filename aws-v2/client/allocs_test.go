@@ -86,7 +86,52 @@ func ok[T any](t *testing.T) func(T, error) {
 	return func(_ T, err error) { require.NoError(t, err) }
 }
 
+// fails is ok for a call that the client rejects: the error paths cost allocations too (the error,
+// its message, and what a rejected request had mapped).
+func fails[T any](t *testing.T) func(T, error) {
+	return func(_ T, err error) { require.Error(t, err) }
+}
+
 var allocOps = []allocOp{
+	{"PutItemConditionFailed", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.PutItemInput{
+			TableName:           aws.String(allocTable),
+			Item:                allocItem(3),
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}
+
+		return func() { fails[*dynamodb.PutItemOutput](t)(c.PutItem(context.Background(), in)) }
+	}},
+	{"PutItemWithoutKey", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.PutItemInput{TableName: aws.String(allocTable), Item: map[string]types.AttributeValue{"n": num(3)}}
+
+		return func() { fails[*dynamodb.PutItemOutput](t)(c.PutItem(context.Background(), in)) }
+	}},
+	{"UpdateItemConditionFailed", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.UpdateItemInput{
+			TableName:                 aws.String(allocTable),
+			Key:                       allocKey(3),
+			UpdateExpression:          aws.String("SET n = n + :one"),
+			ConditionExpression:       aws.String("attribute_not_exists(pk)"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1)},
+		}
+
+		return func() { fails[*dynamodb.UpdateItemOutput](t)(c.UpdateItem(context.Background(), in)) }
+	}},
+	{"DeleteItemConditionFailed", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.DeleteItemInput{
+			TableName:           aws.String(allocTable),
+			Key:                 allocKey(3),
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		}
+
+		return func() { fails[*dynamodb.DeleteItemOutput](t)(c.DeleteItem(context.Background(), in)) }
+	}},
+	{"GetItemMissingTable", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.GetItemInput{TableName: aws.String("missing"), Key: allocKey(3)}
+
+		return func() { fails[*dynamodb.GetItemOutput](t)(c.GetItem(context.Background(), in)) }
+	}},
 	{"PutItem", func(t *testing.T, c *client.Client, _ int) func() {
 		in := &dynamodb.PutItemInput{TableName: aws.String(allocTable), Item: allocItem(3)}
 

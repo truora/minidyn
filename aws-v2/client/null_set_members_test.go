@@ -65,3 +65,41 @@ func TestNilBinarySetMembersAreDuplicates(t *testing.T) {
 		require.Contains(t, err.Error(), "contains duplicates", name)
 	}
 }
+
+const numberDigits38 = "12345678901234567890123456789012345678"
+
+func numberAV(s string) dynamodbtypes.AttributeValue {
+	return &dynamodbtypes.AttributeValueMemberN{Value: s}
+}
+
+func numberPrecisionClient(t *testing.T) *Client {
+	t.Helper()
+
+	client := NewClient()
+	_, err := client.CreateTable(context.Background(), &dynamodb.CreateTableInput{
+		TableName: aws.String("numbers"),
+		KeySchema: []dynamodbtypes.KeySchemaElement{
+			{AttributeName: aws.String("pk"), KeyType: dynamodbtypes.KeyTypeHash},
+			{AttributeName: aws.String("sk"), KeyType: dynamodbtypes.KeyTypeRange},
+		},
+		AttributeDefinitions: []dynamodbtypes.AttributeDefinition{
+			{AttributeName: aws.String("pk"), AttributeType: dynamodbtypes.ScalarAttributeTypeS},
+			{AttributeName: aws.String("sk"), AttributeType: dynamodbtypes.ScalarAttributeTypeN},
+		},
+		BillingMode: dynamodbtypes.BillingModePayPerRequest,
+	})
+	require.NoError(t, err)
+
+	return client
+}
+
+func numberPrecisionKey() map[string]dynamodbtypes.AttributeValue {
+	return map[string]dynamodbtypes.AttributeValue{"pk": &dynamodbtypes.AttributeValueMemberS{Value: "a"}, "sk": numberAV(numberDigits38)}
+}
+
+func numberItemWith(attr dynamodbtypes.AttributeValue) map[string]dynamodbtypes.AttributeValue {
+	item := numberPrecisionKey()
+	item["x"] = attr
+
+	return item
+}

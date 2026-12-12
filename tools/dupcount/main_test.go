@@ -111,14 +111,14 @@ func TestRunPrintsTotals(t *testing.T) {
 }
 
 func TestCompareReportsFunctionsOfDifferentNamesAsPairs(t *testing.T) {
-	a := map[string][]string{"mapDynamoToTypesProjection": {"x", "y"}, "onlyHere": {"z"}}
-	b := map[string][]string{"mapProjection": {"x", "y", "w"}}
+	a := map[string][]string{"mapDynamoToTypesSliceItem": {"x", "y"}, "onlyHere": {"z"}}
+	b := map[string][]string{"mapAttributeValueListToTypes": {"x", "y", "w"}}
 
 	r := compare("a.go", "b.go", a, b)
 
 	require.Equal(t, 1, countPaired(r))
 	require.Equal(t, []funcStat{
-		{Name: "mapProjection", A: 2, B: 3, Identical: 2},
+		{Name: "mapAttributeValueListToTypes", A: 2, B: 3, Identical: 2},
 		{Name: "onlyHere", A: 1},
 	}, r.Funcs)
 }

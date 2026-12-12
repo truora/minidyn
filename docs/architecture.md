@@ -50,7 +50,8 @@ types     (internal item form types.Item, errors, types.WithDetail)
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks. The placeholder checks left in a front end are GetItem's `core.ValidateReadNamesNeedProjection` and the empty-map check (`validateEmptyMaps`, which calls `core.ValidateEmptyAttributeMaps`) of a GetItem, a PutItem and a DeleteItem, before the table lookup, and of each TransactGetItems item, after that item's table lookup: PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks. The placeholder checks left in a front end are GetItem's `core.ValidateReadNamesNeedProjection` and the empty-map check (`validateEmptyMaps`, which calls `core.ValidateEmptyAttributeMaps`) of a GetItem, a PutItem and a DeleteItem, before the table lookup, and of each TransactGetItems item, after that item's table lookup: PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>Test knobs (D13)</li><li>`ReturnConsumedCapacity` (D12)</li><li>Mapping `types.Error` to SDK errors (`mapKnownError`, a call of `sdkmap.MapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`, or in `internal/sdkmap` when it is mapping code. |
+| `internal/sdkmap` | Mapping code both front ends share: `types.*` to the SDK's element types and back (table descriptions, items, indexes), `MapKnownError`, `MapConditionCheckError`, the `TransactionCanceledException` builder, the table-reference helpers, the consumed-capacity loop | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (only `service/dynamodb/types`). See D2. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -86,6 +87,7 @@ ADRs for the layers:
 - [`2022-09-23-keep-core-and-interpreter-free-of-aws-sdk-types.md`](adr/2022-09-23-keep-core-and-interpreter-free-of-aws-sdk-types.md)
 - [`2025-12-22-expose-minidyn-as-an-http-server-for-the-dynamodb-json-api.md`](adr/2025-12-22-expose-minidyn-as-an-http-server-for-the-dynamodb-json-api.md)
 - [`2026-05-06-support-only-aws-sdk-go-v2.md`](adr/2026-05-06-support-only-aws-sdk-go-v2.md)
+- [`2026-12-10-share-front-end-logic-in-internal-packages.md`](adr/2026-12-10-share-front-end-logic-in-internal-packages.md)
 
 ## 2. Decisions
 
@@ -110,11 +112,28 @@ ADRs for the layers:
   under "Intentional divergences"?
 - **ADR:** [`2026-11-07-follow-the-aws-docs-before-dynamodb-local.md`](adr/2026-11-07-follow-the-aws-docs-before-dynamodb-local.md)
 
-### D2. Behavior lives in `core`; front ends stay thin and symmetric
+### D2. Behavior lives in `core`; front ends map shapes; shared front-end logic lives in `internal/`
 
-- **Decision:** anything both front ends need goes in `core` (or `capacity`).
-  - A front-end-only change is allowed only for SDK or JSON mapping. The
-    placeholder checks left in a front end are GetItem's call of
+- **Decision:** `core` (and `capacity`) owns DynamoDB behavior. The front ends
+  map SDK and JSON shapes. Logic that both front ends need and that is not
+  DynamoDB behavior lives in a package under `internal/` that both import.
+  - Anything both front ends need that DynamoDB defines (a validation, an
+    order of checks, an error text, a limit) goes in `core` (or `capacity`).
+  - Shared front-end logic is `internal/sdkmap`: the mappers between
+    minidyn's types and the SDK's element types, the SDK errors
+    (`MapKnownError`, `MapConditionCheckError`, the
+    `TransactionCanceledException` builder), the table-reference helpers and the
+    consumed-capacity loop. The engine that runs an operation, `internal/frontend`,
+    joins it in the next PR of #456. A package under `internal/` never decides
+    what DynamoDB answers, and `server` and `internal/sdkmap` never import the
+    SDK client package `service/dynamodb` (from that module they import only
+    `service/dynamodb/types`); a test in
+    `tools/importguard` checks it.
+  - A front-end-only change is allowed only for SDK or JSON mapping: the
+    mapping of a whole request (`*dynamodb.CreateTableInput`, a JSON body)
+    stays in its front end. Where the two front ends show their callers a
+    different result, each keeps its own at its boundary, and a pin test says
+    so. The placeholder checks left in a front end are GetItem's call of
     `core.ValidateReadNamesNeedProjection` and the empty-map check
     (`validateEmptyMaps`) of a GetItem, a PutItem and a DeleteItem, before
     the table lookup, and of each TransactGetItems item, after that item's
@@ -125,14 +144,23 @@ ADRs for the layers:
     TransactWriteItems checks the keys, the expressions and the unused names
     and values of each item in `core.ValidateWriteValues` (#243).
   - A change in one front end needs the same change, and the same test, in the
-    other.
+    other, unless it moved into a shared package, where one change and one
+    test serve both.
   - A new request-level check belongs in `core`, unless it is about the shape
     of the SDK or JSON request.
-- **Why:** `server` and `aws-v2/client` each keep their own request
-  validation and error mapping, and they have drifted apart before.
+- **Why:** `server` and `aws-v2/client` each kept their own request
+  validation and error mapping, and they drifted apart before. `core` cannot
+  hold the mapping code that both need, because it must stay free of SDK
+  types, so that code needs a shared place of its own.
 - **Check:** does the diff touch `server/client.go` or `aws-v2/client/client.go`
-  without touching both? Are there tests in both `server` and `aws-v2/client`?
-- **ADR:** [`2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md`](adr/2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md)
+  without touching both, or without moving the code into `internal/`? Is a
+  mapper of an SDK element type, an SDK error or a table reference written in a
+  front end instead of `internal/sdkmap`? Does a package under `internal/` decide
+  something DynamoDB defines, or import `service/dynamodb`? Are there tests in
+  both `server` and `aws-v2/client`, and in `internal/sdkmap` for what moved?
+- **ADR:** [`2026-12-10-share-front-end-logic-in-internal-packages.md`](adr/2026-12-10-share-front-end-logic-in-internal-packages.md),
+  which updates
+  [`2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md`](adr/2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md)
 
 ### D3. Validate the request up front, once, in DynamoDB's order
 

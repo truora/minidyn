@@ -100,6 +100,17 @@ order question tracked in #243.
 front ends no longer run the unused-names pre-check or call `ValidateSearchIndex` and
 `ValidateConsistentRead`; `core` does, in Local's order. The writes are still part of it.
 
+**Update 2026-12-10 (#475):** the Negative consequence above, that each front
+end keeps its own copy of the mapping and the orchestration so that a change is two
+changes (Gaps #243 and #275 are instances of it), is being closed in steps, and the
+Decision is not changed. The code that both front ends need and that `core` must
+not hold, because `core` must stay free of SDK types, now has a place:
+`internal/sdkmap` (the SDK mappers, the SDK errors and the table-reference helpers),
+with `internal/frontend` (the engine) to follow. `core` still owns DynamoDB
+behavior. See
+[`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
+D2 in `docs/architecture.md` states the rule for the shared code.
+
 ## References
 
 - `docs/architecture.md` (D2, section 1)

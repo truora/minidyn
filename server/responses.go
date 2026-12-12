@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -58,7 +59,7 @@ func dropUnset(v any) any {
 
 // describeTableJSON wraps a table description for a response, or returns nil for none.
 func describeTableJSON(td *types.TableDescription) any {
-	desc := mapTableDescriptionToDDB(td)
+	desc := sdkmap.ToSDKTableDescription(td)
 	if desc == nil {
 		return nil
 	}

@@ -98,6 +98,119 @@ func TestAnalyzeServer(t *testing.T) {
 	require.False(t, keys["response TableDescription.TableStatus"])
 }
 
+func keysOf(findings []finding) map[string]bool {
+	keys := map[string]bool{}
+	for _, f := range findings {
+		keys[f.key()] = true
+	}
+
+	return keys
+}
+
+// A field of an SDK type that is set only in a package other than server, as internal/sdkmap sets
+// the fields of a table description, counts as set when that package is a surface package; a
+// field that is set nowhere is still a gap.
+func TestAnalyzeCountsTheFieldsSetInTheOtherPackages(t *testing.T) {
+	const fixtures = "testdata/surface"
+
+	alone, err := analyzePackages(fixtures, []string{"server"})
+	require.NoError(t, err)
+
+	keys := keysOf(alone)
+	require.True(t, keys["response TableDescription.KeySchema"], "server alone never sets it")
+	require.True(t, keys["response TableDescription.TableStatus"])
+
+	joined, err := analyzePackages(fixtures, []string{"server", "sdkmap"})
+	require.NoError(t, err)
+
+	keys = keysOf(joined)
+	require.False(t, keys["response TableDescription.KeySchema"], "sdkmap sets it")
+	require.True(t, keys["response TableDescription.TableStatus"], "nothing sets it, so it is still a gap")
+}
+
+// mapImporter resolves the imports of a type-checked source from packages already checked.
+type mapImporter map[string]*types.Package
+
+func (m mapImporter) Import(path string) (*types.Package, error) {
+	if p, ok := m[path]; ok {
+		return p, nil
+	}
+
+	return nil, errors.New("unknown package " + path)
+}
+
+// checkSource parses and type-checks one source file as the package at path.
+func checkSource(t *testing.T, path, src string, imports mapImporter) (*ast.File, *types.Info, *types.Package) {
+	t.Helper()
+
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "src.go", src, 0)
+	require.NoError(t, err)
+
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	pkg, err := (&types.Config{Importer: imports}).Check(path, fset, []*ast.File{f}, info)
+	require.NoError(t, err)
+
+	return f, info, pkg
+}
+
+// The read direction: a request field that only a shared package reads counts as read, and one that
+// nothing reads is still a gap. A source is type-checked in memory because the shared package must
+// import server's request types, which the fixture directories cannot give it.
+func TestAnalyzeCountsTheRequestFieldsReadInTheOtherPackages(t *testing.T) {
+	serverFile, serverInfo, serverPkg := checkSource(t, serverImportPath, `package server
+
+type QueryInput struct {
+	TableName *string
+	Limit     *int32
+	Select    *string
+}
+
+func name(in *QueryInput) *string { return in.TableName }
+`, nil)
+
+	sharedFile, sharedInfo, _ := checkSource(t, modulePath+"/internal/shared", `package shared
+
+import "`+serverImportPath+`"
+
+func Limit(in *server.QueryInput) *int32 { return in.Limit }
+`, mapImporter{serverImportPath: serverPkg})
+
+	unread := func(withShared bool) map[string]bool {
+		sp := &serverPackage{
+			files: map[string]*ast.File{"requests.go": serverFile},
+			reads: fieldUses{},
+			uses:  fieldUses{},
+		}
+
+		collectFieldUses(serverFile, serverInfo, sp.reads, sp.uses)
+
+		if withShared {
+			collectFieldUses(sharedFile, sharedInfo, sp.reads, sp.uses)
+		}
+
+		return keysOf(unreadRequestFields(sp))
+	}
+
+	require.Equal(t, map[string]bool{"request QueryInput.Limit": true, "request QueryInput.Select": true}, unread(false))
+	require.Equal(t, map[string]bool{"request QueryInput.Select": true}, unread(true),
+		"Limit is read in the shared package; Select is read nowhere")
+}
+
+// The real analysis reads internal/sdkmap after server: a request to add a package, such as
+// internal/frontend, is one more entry here.
+func TestSurfacePackagesAreServerThenTheSharedPackages(t *testing.T) {
+	require.Equal(t, []string{"server", "internal/sdkmap"}, surfacePackages)
+}
+
+func TestLoadPackagesErrors(t *testing.T) {
+	_, err := loadPackages("testdata/surface", []string{"sdkmap"})
+	require.ErrorContains(t, err, "server.go not found", "the first package must be the server")
+
+	_, err = loadPackages("testdata/surface", []string{"server", "missing"})
+	require.ErrorContains(t, err, "missing")
+}
+
 // TestAllowlistUpToDate is `go run ./tools/parity-surface -check` as a unit test, so CI
 // fails when a gap appears that nobody triaged, or when a fixed gap is still allowlisted.
 func TestAllowlistUpToDate(t *testing.T) {

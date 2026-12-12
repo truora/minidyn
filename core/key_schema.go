@@ -191,7 +191,9 @@ func (ks keySchema) appendKeyParts(dst []byte, attrs map[string]string, item map
 }
 
 // describe is the key schema as DescribeTable lists it: one element per attribute, the HASH ones
-// first, each part in the order the request gave it.
+// first, each part in the order the request gave it. It returns a fresh slice on every call:
+// internal/sdkmap points the key names of the SDK description into it instead of copying them, so
+// a caller that cached or shared the slice would let a response change it.
 func (ks *keySchema) describe() []types.KeySchemaElement {
 	desc := make([]types.KeySchemaElement, 0, len(ks.Hash)+len(ks.Range))
 

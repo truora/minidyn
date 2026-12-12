@@ -1884,7 +1884,7 @@ func TestServerPutItemMissingPartitionKeyValidation(t *testing.T) {
 
 func TestServerUpdateItemConditionalFailureReturnsAllOldItem(t *testing.T) {
 	// In-memory client: HTTP error responses only encode __type and message, so Item is
-	// not round-tripped through the SDK; mapTypesMapToDDBAttributeValue is exercised here.
+	// not round-tripped through the SDK; sdkmap's EmptyAsNil item mapping is exercised here.
 	srv := NewServer()
 	ctx := context.Background()
 

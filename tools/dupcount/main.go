@@ -47,36 +47,16 @@ var defaultPairs = [][2]string{
 }
 
 // namePairs maps the name of an aws-v2 function to the name of the server function that does the
-// same work, for the functions of the two mapper files whose names differ. The function that
-// converts a list of strings has two aws-v2 spellings for each direction; only one is paired.
+// same work, for the functions of the two mapper files whose names differ. Since PR 1 of #456 the
+// mappers of the SDK's element types (table descriptions, indexes, the items and errors the SDK
+// returns) live in internal/sdkmap, which both front ends call, so only the mappers of requests
+// and of the items of a request are left to pair here: the table that listed the others is gone
+// with them.
 var namePairs = map[string]string{
-	"mapDynamoToTypesAttributeDefinitionSlice":         "mapAttributeDefinitions",
-	"mapDynamoToTypesKeySchemaElements":                "mapKeySchema",
-	"mapDynamoToTypesProjection":                       "mapProjection",
-	"mapDynamoToTypesProvisionedThroughput":            "mapProvisionedThroughput",
-	"mapDynamoToTypesOnDemandThroughput":               "mapOnDemandThroughput",
-	"mapDynamoToTypesGlobalSecondaryIndexes":           "mapGSI",
-	"mapDynamoToTypesLocalSecondaryIndexes":            "mapLSI",
-	"mapDynamoToTypesCreateGlobalSecondaryIndexAction": "mapCreateGSI",
-	"mapDynamoToTypesDeleteGlobalSecondaryIndexAction": "mapDeleteGSI",
-	"mapDynamoToTypesUpdateGlobalSecondaryIndexAction": "mapUpdateGSI",
-	"mapDynamoToTypesStringSlice":                      "toStringPtrs",
-	"mapDynamoToTypesItem":                             "mapAttributeValueToTypes",
-	"mapDynamoToTypesSliceItem":                        "mapAttributeValueListToTypes",
-	"mapDynamoToTypesMapItem":                          "mapAttributeValueMapToTypes",
-	"toString":                                         "toStringPtr",
-	"mapTypesToDynamoTableDescription":                 "mapTableDescriptionToDDB",
-	"mapTypesToDynamoAttributeDefinitions":             "mapTypesAttributeDefinitions",
-	"mapTypesToDynamoBillingModeSummary":               "mapTypesBillingModeSummary",
-	"mapTypesToDynamoOnDemandThroughput":               "mapTypesOnDemandThroughput",
-	"mapTypesToDynamoKeySchemaElements":                "mapTypesKeySchema",
-	"mapTypesToDynamoTableThroughput":                  "mapTypesTableThroughput",
-	"mapTypesToDynamoProvisionedThroughput":            "mapTypesProvisionedThroughput",
-	"mapTypesToDynamoTypesGlobalSecondaryIndexes":      "mapTypesGSI",
-	"mapTypesToDynamoLocalSecondaryIndexes":            "mapTypesLSI",
-	"mapTypesToDynamoStringSlice":                      "fromStringPtrs",
-	"mapTypesToDynamoItem":                             "mapTypesToDDBAttributeValue",
-	"mapTypesToDynamoMapItem":                          "mapTypesMapToDDBAttributeValue",
+	"mapDynamoToTypesItem":      "mapAttributeValueToTypes",
+	"mapDynamoToTypesSliceItem": "mapAttributeValueListToTypes",
+	"mapDynamoToTypesMapItem":   "mapAttributeValueMapToTypes",
+	"toString":                  "toStringPtr",
 }
 
 const (

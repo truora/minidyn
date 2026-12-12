@@ -2,17 +2,14 @@ package server
 
 import (
 	"context"
-	"errors"
-	"maps"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/smithy-go"
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
@@ -195,37 +192,17 @@ func (c *Client) setIndexActivationDelay(delay time.Duration) {
 
 // Table helpers
 
-// withTableARN returns input with the name of the table an ARN stands for in place of the ARN: a
-// table is named by its ARN wherever DynamoDB takes a table name (#348). Everything after it, the
-// failures armed for the table, the lookup, the capacity and the names in the answer, goes by the
-// name of the table, as DynamoDB Local answers. What is not the ARN of a table is left as it is, for
-// the check of the name to report. input is not changed: a request that names its table by ARN is
-// copied.
-func withTableARN[T any](input *T, table func(*T) **string) *T {
-	name := aws.ToString(*table(input))
-
-	resolved := core.TableNameOf(name)
-	if resolved == name {
-		return input
-	}
-
-	out := *input
-	*table(&out) = &resolved
-
-	return &out
-}
-
 // withBatchWriteTableARNs names the tables of a BatchWriteItem by their names, where the request
 // names them by ARN. A table named twice, by its name and by an ARN, is one table with the requests
 // of both, so its keys are compared with each other. DynamoDB Local keeps them apart (#348).
 func withBatchWriteTableARNs(input *BatchWriteItemInput) *BatchWriteItemInput {
-	if !namesATableARN(input.RequestItems) {
+	if !sdkmap.NamesATableARN(input.RequestItems) {
 		return input
 	}
 
 	requests := make(map[string][]WriteRequest, len(input.RequestItems))
 
-	for _, ref := range tableNames(input.RequestItems) {
+	for _, ref := range sdkmap.TableNames(input.RequestItems) {
 		name := core.TableNameOf(ref)
 
 		if reqs, merged := requests[name]; merged {
@@ -245,32 +222,11 @@ func withBatchWriteTableARNs(input *BatchWriteItemInput) *BatchWriteItemInput {
 // names a table by its ARN, by the reference the request wrote, as Local does. It comes before the
 // entries of one table are merged, where an empty list would go away in the other.
 func validateBatchWriteLists(requestItems map[string][]WriteRequest) error {
-	if !namesATableARN(requestItems) {
+	if !sdkmap.NamesATableARN(requestItems) {
 		return nil
 	}
 
-	return mapKnownError(core.ValidateBatchWriteLists(listLengths(requestItems)))
-}
-
-// listLengths is the length of the list of each entry of a batch.
-func listLengths[V any](requestItems map[string][]V) map[string]int {
-	lengths := make(map[string]int, len(requestItems))
-	for ref, list := range requestItems {
-		lengths[ref] = len(list)
-	}
-
-	return lengths
-}
-
-// namesATableARN reports whether a key of a batch is the ARN of a table.
-func namesATableARN[V any](requestItems map[string]V) bool {
-	for ref := range requestItems {
-		if core.TableNameOf(ref) != ref {
-			return true
-		}
-	}
-
-	return false
+	return mapKnownError(core.ValidateBatchWriteLists(sdkmap.ListLengths(requestItems)))
 }
 
 // withTransactWriteTableARNs names the table of every operation of a TransactWriteItems by its
@@ -412,13 +368,14 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	table := core.NewTable(tableName)
 
 	primary := &types.CreateTableInput{
-		KeySchema:                 mapKeySchema(input.KeySchema),
-		ProvisionedThroughput:     mapProvisionedThroughput(input.ProvisionedThroughput),
+		KeySchema:                 sdkmap.FromSDKKeySchema(input.KeySchema),
+		ProvisionedThroughput:     sdkmap.FromSDKProvisionedThroughput(input.ProvisionedThroughput),
 		DeletionProtectionEnabled: input.DeletionProtectionEnabled,
-		OnDemandThroughput:        mapOnDemandThroughput(input.OnDemandThroughput),
+		OnDemandThroughput:        sdkmap.FromSDKOnDemandThroughput(input.OnDemandThroughput),
 	}
 
-	gsis, lsis := mapGSI(input.GlobalSecondaryIndexes), mapLSI(input.LocalSecondaryIndexes)
+	gsis := sdkmap.FromSDKGlobalSecondaryIndexes(input.GlobalSecondaryIndexes)
+	lsis := sdkmap.FromSDKLocalSecondaryIndexes(input.LocalSecondaryIndexes)
 	input.raw.apply(primary.KeySchema, gsis, lsis)
 
 	// DynamoDB reads the shape of the key schema before the attribute definitions
@@ -426,7 +383,7 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 		return nil, mapKnownError(err)
 	}
 
-	if err := table.SetCreateAttributeDefinitions(mapAttributeDefinitions(input.AttributeDefinitions)); err != nil {
+	if err := table.SetCreateAttributeDefinitions(sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions)); err != nil {
 		return nil, mapKnownError(err)
 	}
 
@@ -458,7 +415,7 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *UpdateTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *UpdateTableInput) **string { return &in.TableName })
 
 	tableName := aws.ToString(input.TableName)
 
@@ -475,16 +432,16 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 		return nil, mapKnownError(core.TableNotFoundError(tableName))
 	}
 
-	updates := mapGSIUpdate(input.GlobalSecondaryIndexUpdates)
+	updates := sdkmap.FromSDKGlobalSecondaryIndexUpdates(input.GlobalSecondaryIndexUpdates)
 	input.raw.apply(updates)
 
 	desc, err := table.UpdateTable(tableName, &types.UpdateTableInput{
-		AttributeDefinitions:        mapAttributeDefinitions(input.AttributeDefinitions),
+		AttributeDefinitions:        sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions),
 		BillingMode:                 toStringPtr(string(input.BillingMode)),
 		DeletionProtectionEnabled:   input.DeletionProtectionEnabled,
 		GlobalSecondaryIndexUpdates: updates,
-		OnDemandThroughput:          mapOnDemandThroughput(input.OnDemandThroughput),
-		ProvisionedThroughput:       mapProvisionedThroughput(input.ProvisionedThroughput),
+		OnDemandThroughput:          sdkmap.FromSDKOnDemandThroughput(input.OnDemandThroughput),
+		ProvisionedThroughput:       sdkmap.FromSDKProvisionedThroughput(input.ProvisionedThroughput),
 		UnsupportedChanges:          types.HasUnsupportedUpdateTableChanges(input),
 	})
 
@@ -496,7 +453,7 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *DeleteTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *DeleteTableInput) **string { return &in.TableName })
 
 	tableName := aws.ToString(input.TableName)
 
@@ -530,7 +487,7 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *DescribeTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *DescribeTableInput) **string { return &in.TableName })
 
 	tableName := aws.ToString(input.TableName)
 
@@ -619,7 +576,7 @@ func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutp
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *PutItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *PutItemInput) **string { return &in.TableName })
 
 	return c.putItemLocked(ctx, input)
 }
@@ -684,7 +641,7 @@ func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*Delet
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
 
 	return c.deleteItemLocked(ctx, input)
 }
@@ -752,7 +709,7 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *UpdateItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *UpdateItemInput) **string { return &in.TableName })
 
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: core reports it right before the write (#243).
@@ -823,7 +780,7 @@ func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutp
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *GetItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *GetItemInput) **string { return &in.TableName })
 
 	return c.getItemLocked(ctx, input)
 }
@@ -907,7 +864,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *QueryInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *QueryInput) **string { return &in.TableName })
 
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: after the search
@@ -997,7 +954,7 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	input = withTableARN(input, func(in *ScanInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(input, func(in *ScanInput) **string { return &in.TableName })
 
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: after the search
@@ -1156,7 +1113,7 @@ func (c *Client) BatchWriteItem(ctx context.Context, input *BatchWriteItemInput)
 
 	input = withBatchWriteTableARNs(input)
 
-	emulation := c.batchEmulationLocked(tableNames(input.RequestItems)...)
+	emulation := c.batchEmulationLocked(sdkmap.TableNames(input.RequestItems)...)
 	if emulation.failErr != nil {
 		return nil, emulation.failErr
 	}
@@ -1283,10 +1240,6 @@ func batchWriteTarget(tableName string, req WriteRequest) capacity.WriteTarget {
 	return capacity.WriteTarget{Table: tableName, Kind: capacity.WriteCheck}
 }
 
-func tableNames[V any](requestItems map[string]V) []string {
-	return slices.Sorted(maps.Keys(requestItems))
-}
-
 // validateBatchGetKeys runs the checks DynamoDB makes on the keys of a BatchGetItem before it looks
 // at any of them (core.ValidateBatchGetKeys), and returns the keys it mapped, by the reference of
 // each entry, for the read.
@@ -1307,10 +1260,10 @@ func validateBatchGetKeys(requestItems map[string]KeysAndAttributes) (map[string
 	}
 
 	// the entries of one table, by its name and by its ARN, are one list of keys for the duplicates
-	if len(batchTableNames(requestItems)) < len(requestItems) {
+	if len(sdkmap.BatchTableNames(requestItems)) < len(requestItems) {
 		merged := make(map[string][]map[string]*types.Item, len(requestItems))
 
-		for _, ref := range tableNames(requests) {
+		for _, ref := range sdkmap.TableNames(requests) {
 			name := core.TableNameOf(ref)
 			merged[name] = append(merged[name], requests[ref]...)
 		}
@@ -1335,8 +1288,8 @@ func (c *Client) BatchGetItem(ctx context.Context, input *BatchGetItemInput) (*B
 
 	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
 	// own. One table named twice is read entry by entry and answered once, by its name (#348).
-	refs := tableNames(input.RequestItems)
-	names := batchTableNames(input.RequestItems)
+	refs := sdkmap.TableNames(input.RequestItems)
+	names := sdkmap.BatchTableNames(input.RequestItems)
 	entries := batchGetEntries(refs, input.RequestItems)
 
 	// DynamoDB Local reads the names sent with no projection of any entry before anything else
@@ -1422,18 +1375,6 @@ func withUnprocessedKeys(unprocessed map[string]KeysAndAttributes, tableName str
 	again.Keys = append(again.Keys, keys...)
 
 	return again
-}
-
-// batchTableNames lists the table of each entry of a batch, by name, once each.
-func batchTableNames[V any](requestItems map[string]V) []string {
-	names := make([]string, 0, len(requestItems))
-	for ref := range requestItems {
-		names = append(names, core.TableNameOf(ref))
-	}
-
-	slices.Sort(names)
-
-	return slices.Compact(names)
 }
 
 // batchGetItemForTable answers one entry of a BatchGetItem from the items core read for it: the
@@ -1647,7 +1588,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	// A transaction that does not apply is rolled back, whatever stopped it.
 	cancel, execErr := core.ApplyTransactWrite(len(input.TransactItems), run, undo)
 	if execErr == nil && cancel.Failed() {
-		execErr = newServerTransactionCanceledError(&cancel)
+		execErr = sdkmap.TransactionCanceled(&cancel, sdkmap.EmptyAsNil)
 	}
 
 	if execErr == nil && modeErr != nil {
@@ -2212,15 +2153,10 @@ func runTransactConditionCheck(table *core.Table, i int, check *ConditionCheck) 
 	return core.CancellationReason{}, false, nil
 }
 
-// mapConditionCheckError is the error of evaluating a ConditionCheck's condition. One that has a
-// type already (a validation error of core) is mapped as the rest of the front end maps them, so its
-// text has the code once; an interpreter error has none and is a ValidationException.
+// mapConditionCheckError is sdkmap.MapConditionCheckError, with the empty item an error carries
+// as nil, as server answers.
 func mapConditionCheckError(err error) error {
-	if _, ok := errors.AsType[types.Error](err); ok {
-		return mapKnownError(err)
-	}
-
-	return &smithy.GenericAPIError{Code: "ValidationException", Message: err.Error()}
+	return sdkmap.MapConditionCheckError(err, sdkmap.EmptyAsNil)
 }
 
 // serverTransactFailure is the answer to a write item that failed with opErr: its cancellation
@@ -2233,29 +2169,6 @@ func serverTransactFailure(kind core.TransactItemKind, opErr error) (core.Cancel
 	return core.CancellationReason{}, false, mapKnownError(opErr)
 }
 
-// newServerTransactionCanceledError is the TransactionCanceledException for the items that failed.
-func newServerTransactionCanceledError(cancel *core.TransactCancellation) error {
-	reasons := cancel.Reasons()
-	out := make([]ddbtypes.CancellationReason, len(reasons))
-
-	for i, r := range reasons {
-		out[i] = ddbtypes.CancellationReason{Code: aws.String(r.Code)}
-
-		if r.Message != "" {
-			out[i].Message = aws.String(r.Message)
-		}
-
-		if r.Item != nil {
-			out[i].Item = mapTypesMapToDDBAttributeValue(r.Item)
-		}
-	}
-
-	return &ddbtypes.TransactionCanceledException{
-		Message:             aws.String(cancel.Message()),
-		CancellationReasons: out,
-	}
-}
-
 // Utilities
 func mapTypesSliceToAttributeValue(items []map[string]*types.Item) []map[string]*AttributeValue {
 	out := make([]map[string]*AttributeValue, len(items))
@@ -2266,34 +2179,10 @@ func mapTypesSliceToAttributeValue(items []map[string]*types.Item) []map[string]
 	return out
 }
 
+// mapKnownError is sdkmap.MapKnownError, with the empty item an error carries as nil, as server
+// answers.
 func mapKnownError(err error) error {
-	if err == nil {
-		return nil
-	}
-
-	intErr, ok := errors.AsType[types.Error](err)
-	if !ok {
-		return err
-	}
-
-	switch intErr.Code() {
-	case "ConditionalCheckFailedException":
-		checkErr := &ddbtypes.ConditionalCheckFailedException{
-			Message: aws.String(intErr.Message()),
-		}
-
-		if conditionalErr, ok := errors.AsType[*types.ConditionalCheckFailedException](err); ok {
-			checkErr.Item = mapTypesMapToDDBAttributeValue(conditionalErr.Item)
-		}
-
-		return checkErr
-	case "ResourceNotFoundException":
-		return &ddbtypes.ResourceNotFoundException{Message: aws.String(intErr.Message())}
-	case "IdempotentParameterMismatchException":
-		return &ddbtypes.IdempotentParameterMismatchException{Message: aws.String(intErr.Message())}
-	default:
-		return &smithy.GenericAPIError{Code: intErr.Code(), Message: intErr.Message()}
-	}
+	return sdkmap.MapKnownError(err, sdkmap.EmptyAsNil)
 }
 
 func toStringPtrMap(in map[string]string) map[string]*string {

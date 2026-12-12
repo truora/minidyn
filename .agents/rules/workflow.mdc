@@ -27,6 +27,7 @@ minidyn/
     requests.go       # Auto-generated — do not edit manually
     types.go          # Concrete AttributeValue used by the HTTP layer
   aws-v2/client/      # In-memory client wrapping AWS SDK v2
+  internal/sdkmap/    # SDK mapping code shared by both front ends (never imports service/dynamodb)
   types/              # Shared error and type definitions
   tools/
     generate_requests/ # Code-gen tool for server/requests.go

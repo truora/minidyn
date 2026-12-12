@@ -6,13 +6,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
 func TestMapDynamoToTypesStringSlice(t *testing.T) {
 	c := require.New(t)
 
-	slice := mapDynamoToTypesStringSlice([]string{"1", "2", "3"})
+	slice := sdkmap.FromSDKStringSlice([]string{"1", "2", "3"})
 
 	c.Equal(len(slice), 3)
 }
@@ -58,10 +59,10 @@ func TestMapTypesToDynamo(t *testing.T) {
 	tableDescriptionOutput := mapTypesToDynamoTableDescription(nil)
 	c.Nil(tableDescriptionOutput)
 
-	provisionedThroughputOutput := mapTypesToDynamoProvisionedThroughput(nil)
+	provisionedThroughputOutput := sdkmap.ToSDKProvisionedThroughput(nil)
 	c.Nil(provisionedThroughputOutput)
 
-	provisionedThroughputOutput = mapTypesToDynamoProvisionedThroughput(&types.ProvisionedThroughput{ReadCapacityUnits: 1})
+	provisionedThroughputOutput = sdkmap.ToSDKProvisionedThroughput(&types.ProvisionedThroughput{ReadCapacityUnits: 1})
 	c.Equal(aws.Int64(1), provisionedThroughputOutput.ReadCapacityUnits)
 
 	var expectedAttributteValue dynamodbtypes.AttributeValue = &dynamodbtypes.AttributeValueMemberM{
@@ -69,19 +70,19 @@ func TestMapTypesToDynamo(t *testing.T) {
 	}
 	input := &types.Item{M: map[string]*types.Item{}}
 
-	attributeDefinitionMapOutput := mapTypesToDynamoAttributeDefinitionMapOrList(input)
+	attributeDefinitionMapOutput := sdkmap.ToSDKItem(input)
 	c.Equal(expectedAttributteValue, attributeDefinitionMapOutput)
 
 	input.M = map[string]*types.Item{"test": {S: new("test")}}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberM{Value: map[string]dynamodbtypes.AttributeValue{"test": &dynamodbtypes.AttributeValueMemberS{Value: "test"}}}
 
-	attributeDefinitionMapOutput = mapTypesToDynamoAttributeDefinitionMapOrList(input)
+	attributeDefinitionMapOutput = sdkmap.ToSDKItem(input)
 	c.Equal(expectedAttributteValue, attributeDefinitionMapOutput)
 
 	item := &types.Item{B: []byte("test")}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberB{Value: []byte("test")}
 
-	resultItem := mapTypesToDynamoItem(item)
+	resultItem := sdkmap.ToSDKItem(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
 	trueValue := true
@@ -89,35 +90,35 @@ func TestMapTypesToDynamo(t *testing.T) {
 	item = &types.Item{BOOL: &trueValue}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberBOOL{Value: true}
 
-	resultItem = mapTypesToDynamoItem(item)
+	resultItem = sdkmap.ToSDKItem(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
 	item = &types.Item{BS: [][]byte{[]byte("test")}}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberBS{Value: [][]byte{[]byte("test")}}
 
-	resultItem = mapTypesToDynamoItem(item)
+	resultItem = sdkmap.ToSDKItem(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
 	item = &types.Item{NS: []*string{new("1")}}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberNS{Value: []string{"1"}}
 
-	resultItem = mapTypesToDynamoItem(item)
+	resultItem = sdkmap.ToSDKItem(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
-	sliceResult := mapTypesToDynamoStringSlice([]*string{new("1")})
+	sliceResult := sdkmap.ToSDKStringSlice([]*string{new("1")})
 	c.Equal([]string{"1"}, sliceResult)
 
-	projection := mapTypesToDynamoProjection(nil)
+	projection := sdkmap.ToSDKProjection(nil)
 	c.Nil(projection)
 }
 
 func TestMapDynamoToTypesProjection(t *testing.T) {
 	c := require.New(t)
 
-	output := mapDynamoToTypesProjection(nil)
+	output := sdkmap.FromSDKProjection(nil)
 	c.Nil(output)
 
-	output = mapDynamoToTypesProjection(&dynamodbtypes.Projection{})
+	output = sdkmap.FromSDKProjection(&dynamodbtypes.Projection{})
 	c.NotNil(output)
 }
 
@@ -163,12 +164,12 @@ func TestMapEmptyMapAndListBothWays(t *testing.T) {
 
 	c.Equal(typed, mapDynamoToTypesMapItem(dynamo))
 	c.Equal(dynamo, mapTypesToDynamoMapItem(typed))
-	c.Equal(&dynamodbtypes.AttributeValueMemberNULL{Value: true}, mapTypesToDynamoItem(&types.Item{}))
+	c.Equal(&dynamodbtypes.AttributeValueMemberNULL{Value: true}, sdkmap.ToSDKItem(&types.Item{}))
 }
 
 func TestMapTypesToDynamoTableThroughputNil(t *testing.T) {
-	require.Nil(t, mapTypesToDynamoTableThroughput(nil))
-	require.Nil(t, mapTypesToDynamoBillingModeSummary(nil))
-	require.Nil(t, mapTypesToDynamoOnDemandThroughput(nil))
-	require.Nil(t, mapTypesToDynamoAttributeDefinitions(nil))
+	require.Nil(t, sdkmap.ToSDKTableThroughput(nil))
+	require.Nil(t, sdkmap.ToSDKBillingModeSummary(nil))
+	require.Nil(t, sdkmap.ToSDKOnDemandThroughput(nil))
+	require.Nil(t, sdkmap.ToSDKAttributeDefinitions(nil))
 }

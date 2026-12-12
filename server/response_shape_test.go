@@ -23,6 +23,34 @@ func TestDescribeTableJSONNil(t *testing.T) {
 	require.Nil(t, describeTableJSON(nil))
 }
 
+// The boundary of what a response leaves out: a null and an empty string are unset, and everything
+// else is a value, however empty it looks. Asserted as bytes, field by field, at every depth.
+func TestUnsetFieldsOmittedDropsOnlyNullsAndEmptyStrings(t *testing.T) {
+	tests := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"a null", map[string]any{"a": nil, "b": "x"}, `{"b":"x"}`},
+		{"an empty string", map[string]any{"a": "", "b": "x"}, `{"b":"x"}`},
+		{"a string of one blank", map[string]any{"a": " "}, `{"a":" "}`},
+		{"a string that starts with a quote", map[string]any{"a": `""`}, `{"a":"\"\""}`},
+		{"a zero and a false", map[string]any{"a": 0, "b": false}, `{"a":0,"b":false}`},
+		{"an empty list and an empty map", map[string]any{"a": []any{}, "b": map[string]any{}}, `{"a":[],"b":{}}`},
+		{"a null in a map in a list", map[string]any{"a": []any{map[string]any{"x": nil, "y": "", "z": "keep"}}}, `{"a":[{"z":"keep"}]}`},
+		{"a null in a list is kept", map[string]any{"a": []any{nil, "x"}}, `{"a":[null,"x"]}`},
+		{"a number with many digits is not rounded", map[string]any{"a": json.Number("12345678901234567890.123")}, `{"a":12345678901234567890.123}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := json.Marshal(unsetFieldsOmitted{tt.in})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(got))
+		})
+	}
+}
+
 func TestUnsetFieldsOmittedKeepsSetValues(t *testing.T) {
 	out, err := json.Marshal(unsetFieldsOmitted{map[string]any{
 		"zero":  0,

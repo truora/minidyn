@@ -1,0 +1,214 @@
+//go:build !tinygo
+
+// Allocation counts measure the gc toolchain's runtime; TinyGo's allocator differs.
+
+package server
+
+import (
+	"context"
+	"strconv"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/stretchr/testify/require"
+)
+
+// These tests measure what server.Client allocates for each operation, with the request already
+// built. The tests of this file assert invariants: a cost that grows with the table or with the
+// items of a request does not depend on the architecture or the Go version. The exact counts are
+// in allocs_golden_test.go, compared per toolchain against testdata/allocs.golden. They are the
+// baseline for sharing code between the front ends (#456), where an engine in the middle must
+// not add an allocation to a call.
+
+const (
+	allocTable    = "items"
+	allocRuns     = 50
+	allocSmall    = 50
+	allocLarge    = 1000
+	allocBatchMax = 20
+)
+
+func allocStr(v string) *AttributeValue { return &AttributeValue{S: aws.String(v)} }
+func allocNum(i int) *AttributeValue    { return &AttributeValue{N: aws.String(strconv.Itoa(i))} }
+
+func allocKey(i int) map[string]*AttributeValue {
+	return map[string]*AttributeValue{"pk": allocStr("p" + strconv.Itoa(i/10)), "sk": allocStr("s" + strconv.Itoa(i%10))}
+}
+
+func allocItem(i int) map[string]*AttributeValue {
+	it := allocKey(i)
+	it["n"] = allocNum(i)
+	it["info"] = &AttributeValue{M: map[string]*AttributeValue{"name": allocStr("item " + strconv.Itoa(i))}}
+
+	return it
+}
+
+// allocClient returns a client with a pk/sk table of size items.
+func allocClient(t *testing.T, size int) *Client {
+	t.Helper()
+
+	ctx := context.Background()
+	c := NewClient()
+
+	_, err := c.CreateTable(ctx, &CreateTableInput{
+		TableName: aws.String(allocTable),
+		KeySchema: []ddbtypes.KeySchemaElement{
+			{AttributeName: aws.String("pk"), KeyType: ddbtypes.KeyTypeHash},
+			{AttributeName: aws.String("sk"), KeyType: ddbtypes.KeyTypeRange},
+		},
+		AttributeDefinitions: []ddbtypes.AttributeDefinition{
+			{AttributeName: aws.String("pk"), AttributeType: ddbtypes.ScalarAttributeTypeS},
+			{AttributeName: aws.String("sk"), AttributeType: ddbtypes.ScalarAttributeTypeS},
+		},
+		BillingMode: ddbtypes.BillingModePayPerRequest,
+	})
+	require.NoError(t, err)
+
+	for i := range size {
+		_, err := c.PutItem(ctx, &PutItemInput{TableName: aws.String(allocTable), Item: allocItem(i)})
+		require.NoError(t, err)
+	}
+
+	return c
+}
+
+// allocOp builds the call to measure on a client with a table of size items, from a request of n
+// items (n only matters to the batch and the transaction). The request is built once, outside the
+// measured call, so only the front end's own work is counted.
+type allocOp struct {
+	name string
+	call func(t *testing.T, c *Client, n int) func()
+}
+
+func mustDo[T any](t *testing.T) func(T, error) {
+	return func(_ T, err error) { require.NoError(t, err) }
+}
+
+var allocOps = []allocOp{
+	{"PutItem", func(t *testing.T, c *Client, _ int) func() {
+		in := &PutItemInput{TableName: aws.String(allocTable), Item: allocItem(3)}
+
+		return func() { mustDo[*PutItemOutput](t)(c.PutItem(context.Background(), in)) }
+	}},
+	{"GetItem", func(t *testing.T, c *Client, _ int) func() {
+		in := &GetItemInput{TableName: aws.String(allocTable), Key: allocKey(3)}
+
+		return func() { mustDo[*GetItemOutput](t)(c.GetItem(context.Background(), in)) }
+	}},
+	{"UpdateItem", func(t *testing.T, c *Client, _ int) func() {
+		in := &UpdateItemInput{
+			TableName:                 aws.String(allocTable),
+			Key:                       allocKey(3),
+			UpdateExpression:          aws.String("SET n = n + :one"),
+			ConditionExpression:       aws.String("attribute_exists(pk)"),
+			ExpressionAttributeValues: map[string]*AttributeValue{":one": allocNum(1)},
+		}
+
+		return func() { mustDo[*UpdateItemOutput](t)(c.UpdateItem(context.Background(), in)) }
+	}},
+	{"DeleteItem", func(t *testing.T, c *Client, _ int) func() {
+		del := &DeleteItemInput{TableName: aws.String(allocTable), Key: allocKey(3)}
+		put := &PutItemInput{TableName: aws.String(allocTable), Item: allocItem(3)}
+
+		// the item is put back so every run deletes an existing one; the Put is measured too
+		return func() {
+			mustDo[*DeleteItemOutput](t)(c.DeleteItem(context.Background(), del))
+			mustDo[*PutItemOutput](t)(c.PutItem(context.Background(), put))
+		}
+	}},
+	{"Query", func(t *testing.T, c *Client, _ int) func() {
+		in := &QueryInput{
+			TableName:                 aws.String(allocTable),
+			KeyConditionExpression:    aws.String("pk = :p"),
+			ExpressionAttributeValues: map[string]*AttributeValue{":p": allocStr("p0")},
+		}
+
+		return func() { mustDo[*QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"BatchWriteItem", func(t *testing.T, c *Client, n int) func() {
+		reqs := make([]WriteRequest, n)
+		for i := range reqs {
+			reqs[i] = WriteRequest{PutRequest: &PutRequest{Item: allocItem(i)}}
+		}
+
+		in := &BatchWriteItemInput{RequestItems: map[string][]WriteRequest{allocTable: reqs}}
+
+		return func() { mustDo[*BatchWriteItemOutput](t)(c.BatchWriteItem(context.Background(), in)) }
+	}},
+	{"TransactWriteItems", func(t *testing.T, c *Client, n int) func() {
+		items := make([]TransactWriteItem, n)
+		for i := range items {
+			items[i] = TransactWriteItem{Put: &Put{TableName: aws.String(allocTable), Item: allocItem(i)}}
+		}
+
+		in := &TransactWriteItemsInput{TransactItems: items}
+
+		return func() { mustDo[*TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
+	}},
+}
+
+// measure counts the allocations of op on a table of size items and a request of n items.
+func (op allocOp) measure(t *testing.T, size, n int) float64 {
+	t.Helper()
+
+	call := op.call(t, allocClient(t, size), n)
+
+	return testing.AllocsPerRun(allocRuns, call)
+}
+
+// batched are the operations whose request carries a list of items.
+var batched = map[string]bool{"BatchWriteItem": true, "TransactWriteItems": true}
+
+// TestAllocationsDoNotGrow asserts, for every operation, that the front end's cost depends on
+// the request and not on the table: a table twenty times larger allocates the same (the tolerance
+// is for the growth of a slice and a map). For the operations that take a list of items it also
+// asserts the cost per item does not climb with the list: the allocations added by the second
+// half of the list are at most those of the first half, plus a small slack.
+func TestAllocationsDoNotGrow(t *testing.T) {
+	for _, op := range allocOps {
+		t.Run(op.name, func(t *testing.T) {
+			n := 2
+
+			if batched[op.name] {
+				n = allocBatchMax
+			}
+
+			small, large := op.measure(t, allocSmall, n), op.measure(t, allocLarge, n)
+			require.LessOrEqual(t, large, small*1.2+5,
+				"%s allocates %.0f on %d items and %.0f on %d: the cost grows with the table", op.name, small, allocSmall, large, allocLarge)
+
+			if !batched[op.name] {
+				return
+			}
+
+			quarter, half, full := op.measure(t, allocSmall, n/4), op.measure(t, allocSmall, n/2), op.measure(t, allocSmall, n)
+			require.Greater(t, half, quarter, "%s: a longer list must allocate more, or the measure is blind", op.name)
+			require.LessOrEqual(t, full-half, 2*(half-quarter)+10,
+				"%s allocates %.0f, %.0f and %.0f for %d, %d and %d items: the cost per item climbs", op.name, quarter, half, full, n/4, n/2, n)
+		})
+	}
+}
+
+// TestAllocationsOfAReadAreBelowAWrite pins the order of the operations, which does not depend on
+// the platform: a read allocates less than the write of the same item, and an update (it parses
+// and evaluates two expressions) allocates more than a put.
+func TestAllocationsOfAReadAreBelowAWrite(t *testing.T) {
+	byName := map[string]float64{}
+
+	for _, name := range []string{"GetItem", "PutItem", "UpdateItem"} {
+		found := false
+
+		for _, op := range allocOps {
+			if op.name == name {
+				byName[name] = op.measure(t, allocSmall, 2)
+				found = true
+			}
+		}
+
+		require.True(t, found, "allocOps has no operation named %s", name)
+	}
+
+	require.Less(t, byName["GetItem"], byName["PutItem"])
+	require.Less(t, byName["PutItem"], byName["UpdateItem"])
+}

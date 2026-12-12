@@ -1,0 +1,17 @@
+# Allocations per operation, by toolchain. Regenerate the lines of yours with
+# go test ./server -run TestAllocationCounts -update
+# For another architecture: GOARCH=amd64 go test ./server -run TestAllocationCounts -update
+amd64-go1.27 BatchWriteItem 1197
+amd64-go1.27 DeleteItem 44
+amd64-go1.27 GetItem 18
+amd64-go1.27 PutItem 32
+amd64-go1.27 Query 280
+amd64-go1.27 TransactWriteItems 1089
+amd64-go1.27 UpdateItem 114
+arm64-go1.27 BatchWriteItem 1197
+arm64-go1.27 DeleteItem 44
+arm64-go1.27 GetItem 18
+arm64-go1.27 PutItem 32
+arm64-go1.27 Query 280
+arm64-go1.27 TransactWriteItems 1089
+arm64-go1.27 UpdateItem 114

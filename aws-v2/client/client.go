@@ -289,169 +289,127 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.PutItemInput) **string { return &in.TableName })
 
-	fd.engine.Lock()
-	defer fd.engine.Unlock()
-
-	return fd.putItemLocked(ctx, input)
+	return fd.putItem(input, false)
 }
 
 // putItemLocked is PutItem for callers that hold the client lock.
 func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: core reports it right before the write (#243).
-	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+	return fd.putItem(input, true)
+}
 
-	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
+// putItem runs a PutItem in the engine, which takes the client lock unless the caller holds it. The
+// engine calls load and done, which map the rest of the request and the answer; they are closures
+// that only the engine calls, which is what keeps the inputs on the stack.
+func (fd *Client) putItem(input *dynamodb.PutItemInput, locked bool) (*dynamodb.PutItemOutput, error) {
+	req := frontend.Request{
+		Table:                  tableRef(input.TableName),
+		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:         core.AnySent(input.ConditionExpression),
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
-		return nil, err
+	// loaded says the engine got to the table: after load only the table can fail the request
+	loaded := false
+
+	load := func() mtypes.PutItemInput {
+		loaded = true
+
+		return *mapDynamoToTypesPutItemInput(input)
 	}
 
-	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
-		return nil, err
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *dynamodb.PutItemOutput
+
+	done := func(res frontend.Result) {
+		out = &dynamodb.PutItemOutput{
+			Attributes:       mapTypesToDynamoMapItem(res.Item),
+			ConsumedCapacity: toSDKConsumed(res.Consumed),
+		}
 	}
 
-	table, err := fd.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, mapKnownError(err)
+	var err error
+	if locked {
+		err = fd.engine.PutItemLocked(&req, load, done)
+	} else {
+		err = fd.engine.PutItem(&req, load, done)
 	}
 
-	putInput := mapDynamoToTypesPutItemInput(input)
-
-	var before map[string]*mtypes.Item
-	if mode != capacity.ModeNone {
-		before = table.StoredItem(putInput.Item)
+	// An error of the table comes with an empty output, and the errors found before it with a nil one:
+	// callers of this client read it (see TestPutItemAnswersATableErrorWithAnEmptyOutput).
+	if err != nil && loaded {
+		return &dynamodb.PutItemOutput{}, err
 	}
 
-	item, err := table.Put(putInput)
-	if err != nil {
-		return &dynamodb.PutItemOutput{Attributes: mapTypesToDynamoMapItem(item)}, mapKnownError(err)
-	}
-
-	return &dynamodb.PutItemOutput{
-		Attributes: mapTypesToDynamoMapItem(item),
-		ConsumedCapacity: toSDKConsumed(capacity.ForItemWrite(
-			mode, table, aws.ToString(input.TableName), putInput.Item, before, putInput.Item,
-		)),
-	}, nil
+	return out, err
 }
 
 // DeleteItem mock response for dynamodb
 func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteItemInput) **string { return &in.TableName })
 
-	fd.engine.Lock()
-	defer fd.engine.Unlock()
-
-	return fd.deleteItemLocked(ctx, input)
+	return fd.deleteItem(input, false)
 }
 
 // deleteItemLocked is DeleteItem for callers that hold the client lock.
 func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: core reports it right before the write (#243).
-	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+	return fd.deleteItem(input, true)
+}
 
-	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
+// deleteItem runs a DeleteItem in the engine, as putItem does a PutItem.
+func (fd *Client) deleteItem(input *dynamodb.DeleteItemInput, locked bool) (*dynamodb.DeleteItemOutput, error) {
+	req := frontend.Request{
+		Table:                  tableRef(input.TableName),
+		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:         core.AnySent(input.ConditionExpression),
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
-		return nil, err
+	load := func() mtypes.DeleteItemInput { return *mapDynamoToTypesDeleteItemInput(input) }
+
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *dynamodb.DeleteItemOutput
+
+	done := func(res frontend.Result) {
+		out = &dynamodb.DeleteItemOutput{
+			Attributes:       mapTypesToDynamoMapItem(res.Item),
+			ConsumedCapacity: toSDKConsumed(res.Consumed),
+		}
 	}
 
-	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
-		return nil, err
+	var err error
+	if locked {
+		err = fd.engine.DeleteItemLocked(&req, load, done)
+	} else {
+		err = fd.engine.DeleteItem(&req, load, done)
 	}
 
-	table, err := fd.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	deleteInput := mapDynamoToTypesDeleteItemInput(input)
-
-	// Delete only returns the old item for ALL_OLD, so measure it before deleting.
-	var stored map[string]*mtypes.Item
-	if mode != capacity.ModeNone {
-		stored = table.StoredItem(deleteInput.Key)
-	}
-
-	item, err := table.Delete(deleteInput)
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	consumed := toSDKConsumed(capacity.ForItemWrite(
-		mode, table, aws.ToString(input.TableName), deleteInput.Key, stored, nil,
-	))
-
-	if item == nil {
-		return &dynamodb.DeleteItemOutput{ConsumedCapacity: consumed}, nil
-	}
-
-	return &dynamodb.DeleteItemOutput{
-		Attributes:       mapTypesToDynamoMapItem(item),
-		ConsumedCapacity: consumed,
-	}, nil
+	return out, err
 }
 
 // UpdateItem mock response for dynamodb
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.UpdateItemInput) **string { return &in.TableName })
 
-	fd.engine.Lock()
-	defer fd.engine.Unlock()
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *dynamodb.UpdateItemOutput
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: core reports it right before the write (#243).
-	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+	err := fd.engine.UpdateItem(
+		&frontend.Request{
+			Table:                  tableRef(input.TableName),
+			ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+		},
+		func() mtypes.UpdateItemInput { return *mapDynamoToTypesUpdateItemInput(input) },
+		func(res frontend.Result) {
+			out = &dynamodb.UpdateItemOutput{
+				Attributes:       mapTypesToDynamoMapItem(res.Item),
+				ConsumedCapacity: toSDKConsumed(res.Consumed),
+			}
+		},
+	)
 
-	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
-		return nil, err
-	}
-
-	// DynamoDB looks the table up before the rest of the request, which Table.Update checks in
-	// its order (#243).
-	table, err := fd.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	updateInput := mapDynamoToTypesUpdateItemInput(input)
-
-	var before map[string]*mtypes.Item
-	if mode != capacity.ModeNone {
-		before = table.StoredItem(updateInput.Key)
-	}
-
-	item, err := table.Update(updateInput)
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	var after map[string]*mtypes.Item
-	if mode != capacity.ModeNone {
-		after = table.StoredItem(updateInput.Key)
-	}
-
-	output := &dynamodb.UpdateItemOutput{
-		ConsumedCapacity: toSDKConsumed(capacity.ForItemWrite(
-			mode, table, aws.ToString(input.TableName), updateInput.Key, before, after,
-		)),
-	}
-
-	if item != nil {
-		output.Attributes = mapTypesToDynamoMapItem(item)
-	}
-
-	return output, nil
+	return out, err
 }
 
 // updateItemLegacy is the legacy parameters of an UpdateItem.
@@ -467,86 +425,46 @@ func updateItemLegacy(input *dynamodb.UpdateItemInput) mtypes.LegacyParameters {
 func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.GetItemInput) **string { return &in.TableName })
 
-	fd.engine.Lock()
-	defer fd.engine.Unlock()
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *dynamodb.GetItemOutput
 
-	return fd.getItemLocked(ctx, input)
-}
-
-// getItemLocked is GetItem for callers that hold the client lock.
-func (fd *Client) getItemLocked(ctx context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
-	out, _, err := fd.getItemStoredLocked(ctx, input)
+	err := fd.engine.GetItem(
+		&frontend.GetItem{
+			Request: frontend.Request{
+				Table:                  tableRef(input.TableName),
+				ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+				NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+				ExpressionSent:         core.AnySent(input.ProjectionExpression),
+			},
+			Projection:      input.ProjectionExpression,
+			Names:           input.ExpressionAttributeNames,
+			AttributesToGet: len(input.AttributesToGet) > 0,
+			ConsistentRead:  aws.ToBool(input.ConsistentRead),
+		},
+		func() map[string]*mtypes.Item { return mapDynamoToTypesMapItem(input.Key) },
+		func(res frontend.Result) {
+			out = &dynamodb.GetItemOutput{
+				Item:             copyItem(mapTypesToDynamoMapItem(res.Item)),
+				ConsumedCapacity: toSDKConsumed(res.Consumed),
+			}
+		},
+	)
 
 	return out, err
 }
 
-// getItemStoredLocked is getItemLocked that also returns the item a read is billed by: the stored
-// item, whatever the projection, or the key when nothing is stored.
-func (fd *Client) getItemStoredLocked(_ context.Context, input *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, map[string]*mtypes.Item, error) {
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after the read answered
-	// (#243).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+// noTable is the name of a request that has none, which this client reads as an empty one.
+var noTable string
 
-	if ferr := fd.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, nil, ferr
+// tableRef is the TableName of a request for the engine: an absent one is an empty name, which is
+// not the null one that only raw JSON sends to server (#417). It points at a package variable, not
+// at a copy of the name, so the request keeps no allocation of its own.
+func tableRef(name *string) *string {
+	if name == nil {
+		return &noTable
 	}
 
-	if err := checkTableName(aws.ToString(input.TableName)); err != nil {
-		return nil, nil, err
-	}
-
-	if err := validateEmptyMaps(input.ExpressionAttributeNames, nil, input.ProjectionExpression); err != nil {
-		return nil, nil, err
-	}
-
-	// DynamoDB reports the legacy parameters after the format of the table name and before the
-	// table is looked up (#156).
-	if err := core.ValidateLegacyParameters(mtypes.LegacyParameters{AttributesToGet: len(input.AttributesToGet) > 0}); err != nil {
-		return nil, nil, mapKnownError(err)
-	}
-
-	// Names with no projection to use them are reported before the table is looked up (#243).
-	if err := core.ValidateReadNamesNeedProjection(input.ProjectionExpression, input.ExpressionAttributeNames); err != nil {
-		return nil, nil, mapKnownError(err)
-	}
-
-	table, err := fd.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, nil, mapKnownError(err)
-	}
-
-	keyMap := mapDynamoToTypesMapItem(input.Key)
-
-	read, err := table.GetItem(keyMap, input.ProjectionExpression, input.ExpressionAttributeNames)
-	if err != nil {
-		return nil, nil, mapKnownError(err)
-	}
-
-	if modeErr != nil {
-		return nil, nil, mapKnownError(modeErr)
-	}
-
-	item := mapTypesToDynamoMapItem(read.Projected)
-
-	output := &dynamodb.GetItemOutput{
-		Item: copyItem(item),
-	}
-
-	sizeSource := read.Stored
-	if len(sizeSource) == 0 {
-		sizeSource = keyMap
-	}
-
-	if mode != capacity.ModeNone {
-		output.ConsumedCapacity = toSDKConsumed(capacity.ForRead(
-			mode,
-			aws.ToString(input.TableName), "", "",
-			capacity.Size(sizeSource), aws.ToBool(input.ConsistentRead),
-		))
-	}
-
-	return output, sizeSource, nil
+	return name
 }
 
 // Query mock response for dynamodb

@@ -82,26 +82,56 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   indexes, the `ClientRequestToken` ledger and its clock, and the language and
   native interpreters (D13). The table operations (`CreateTable`, `UpdateTable`,
   `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`,
-  `Reset`) run in it. It takes and returns `core` and `types` values; each front
-  end maps its request into them (`aws-v2/client` keeps the mappers of
-  `CreateTable` and `UpdateTable`, which take `*dynamodb.X`) and maps the
-  description back. It returns finished SDK errors by calling `sdkmap` at the
-  points where the front ends mapped them before, with an `Empty` that is an
-  option of the engine, and the front ends pass them through. A
+  `Reset`) and the single-item operations (`PutItem`, `GetItem`, `UpdateItem`,
+  `DeleteItem`) run in it, with the `Locked` variants of `PutItem` and
+  `DeleteItem` that `BatchWriteItem` calls while it holds the lock.
+  It takes and returns `core` and `types` values; each front end maps its
+  request into them (`aws-v2/client` keeps the mappers of `CreateTable` and
+  `UpdateTable`, which take `*dynamodb.X`) and maps the description, the item or
+  the consumed capacity back. It returns finished SDK errors by calling `sdkmap`
+  at the points where the front ends mapped them before, with an `Empty` that is
+  an option of the engine, and the front ends pass them through. A
   `ResourceInUseException` is built where it was built before, in `CreateTable`.
-  The operations that have not moved (items, Query and Scan, batches,
-  transactions) still run in the front ends, and reach the lock, the tables and
-  the failure state through a few exported accessors of the engine. Each says in
-  its doc comment that it is transitional (#456) and is removed in the last PR
-  of the series; they live under `internal/`, so no user can call them. The
+  A single-item operation takes its request in two parts: a `frontend.Request`
+  with what the checks before the table read (the table name, the text of
+  `ReturnConsumedCapacity`, whether a names or values map was sent as `{}`,
+  whether an expression was sent), and a function that maps the rest. The engine
+  calls the function once the table is found, so a request that fails an
+  earlier check is not mapped, as before. The function is a parameter, not a
+  field of the request, and the engine receives the mapped request by value: the
+  inputs of `server` stay on its stack (`go build -gcflags=-m` says so, and
+  `TestAllocationCounts` pins the counts). The answer goes the other way
+  through a second function, `done`, which the engine calls under the client
+  lock with a `frontend.Result` (the item, which can be the stored one, and the
+  `*capacity.Consumed`): the front end maps it there and keeps no reference to
+  it, so a concurrent writer never races with the mapping. Both functions are
+  front-end code that runs under the engine lock, so they must not call the
+  engine. The engine sets the `TableName` and the `ReturnConsumedCapacity` of
+  the mapped input from the `Request`, so `server`'s functions do not map them.
+  What depends on a map sent as `{}` travels in the `Request`, read from the
+  SDK's map before it is mapped, so the engine does not depend on the form a
+  mapper gives an empty map: `server` keeps `{}`, and `aws-v2/client` still turns
+  it into `nil` to execute, as its mapper pins say, with no visible difference
+  (its mappers also still map the two fields above, which the engine then
+  sets again; both are deferred to step 3, because the pinned mapper tests
+  would need assertion edits).
+  The operations that have not moved (Query and Scan, batches, transactions)
+  still run in the front ends, and reach the lock, the tables and the failure
+  state through a few exported accessors of the engine. Each says in its doc
+  comment that it is transitional (#456) and is removed in the last PR of the
+  series; they live under `internal/`, so no user can call them. The
   predicates of `EmulateUnprocessedItems` have the wire type of their front end,
   so the engine stores them as `any` and never calls them; the front end that
   armed one asserts its type when a batch reads it, until the batch operations
   move. A front end keeps at its boundary what it showed its callers and the
   other did not: the interface-typed native interpreter of `aws-v2/client`
   (`SetInterpreter` and its check for a typed nil), the item collection metrics,
-  `orEmpty`, and the name check that takes a `*string` in `server` and a
-  `string` in `aws-v2/client`. A test under `tools/importguard` keeps the engine
+  `orEmpty`, the non-nil, empty `PutItemOutput` that `aws-v2/client` returns
+  with an error the table found (the engine calls `done` only on success, so
+  `aws-v2/client` notes in its `load` function that the engine reached the
+  table, and the only error left after it is the table's), the empty item
+  map in its outputs, and the name check that takes a `*string` in `server` and
+  a `string` in `aws-v2/client`. A test under `tools/importguard` keeps the engine
   from importing the SDK client, and `tools/parity-surface` reads the engine as
   it reads `sdkmap`; the methods of the engine that only `aws-v2/client` calls
   (the interpreter knobs, which set no SDK field) are listed in the test that

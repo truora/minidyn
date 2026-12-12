@@ -376,290 +376,189 @@ func (c *Client) Reset() {
 
 // PutItem inserts or replaces an item.
 func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
-
 	input = sdkmap.WithTableARN(input, func(in *PutItemInput) **string { return &in.TableName })
 
-	return c.putItemLocked(ctx, input)
+	return c.putItem(input, false)
 }
 
 // putItemLocked is PutItem for callers that hold the client lock.
 func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItemOutput, error) {
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: core reports it right before the write (#243).
-	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-
-	if ferr := c.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
-	}
-
-	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
-		return nil, err
-	}
-
-	table, err := c.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, err
-	}
-
-	putItem := mapAttributeValueMapToTypes(input.Item)
-
-	var before map[string]*types.Item
-	if mode != capacity.ModeNone {
-		before = table.StoredItem(putItem)
-	}
-
-	item, err := table.Put(&types.PutItemInput{
-		TableName:                           input.TableName,
-		Legacy:                              types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""},
-		ConditionExpression:                 input.ConditionExpression,
-		ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
-		ExpressionAttributeNames:            input.ExpressionAttributeNames,
-		ExpressionAttributeValues:           mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
-		Item:                                putItem,
-		ReturnConsumedCapacity:              toStringPtr(string(input.ReturnConsumedCapacity)),
-		ReturnItemCollectionMetrics:         toStringPtr(string(input.ReturnItemCollectionMetrics)),
-		ReturnValues:                        toStringPtr(string(input.ReturnValues)),
-		ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
-	})
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	return &PutItemOutput{
-		Attributes: mapTypesMapToAttributeValue(item),
-		ConsumedCapacity: toWireConsumed(capacity.ForItemWrite(
-			mode, table, aws.ToString(input.TableName), putItem, before, putItem,
-		)),
-	}, nil
+	return c.putItem(input, true)
 }
 
-// DeleteItem removes an item and optionally returns old values.
-func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
-
-	input = sdkmap.WithTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
-
-	return c.deleteItemLocked(ctx, input)
-}
-
-// deleteItemLocked is DeleteItem for callers that hold the client lock.
-func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: core reports it right before the write (#243).
-	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-
-	if ferr := c.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
+// putItem runs a PutItem in the engine, which takes the client lock unless the caller holds it. The
+// engine calls load and done, which map the rest of the request and the answer; they are closures
+// that only the engine calls, which is what keeps the inputs on the stack. The engine sets the
+// TableName and the ReturnConsumedCapacity of the mapped input.
+func (c *Client) putItem(input *PutItemInput, locked bool) (*PutItemOutput, error) {
+	req := frontend.Request{
+		Table:                  input.TableName,
+		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:         core.AnySent(input.ConditionExpression),
 	}
 
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
+	load := func() types.PutItemInput {
+		return types.PutItemInput{
+			Legacy:                              types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""},
+			ConditionExpression:                 input.ConditionExpression,
+			ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
+			ExpressionAttributeNames:            input.ExpressionAttributeNames,
+			ExpressionAttributeValues:           mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
+			Item:                                mapAttributeValueMapToTypes(input.Item),
+			ReturnItemCollectionMetrics:         toStringPtr(string(input.ReturnItemCollectionMetrics)),
+			ReturnValues:                        toStringPtr(string(input.ReturnValues)),
+			ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
+		}
 	}
 
-	if err := validateEmptyMaps(input.ExpressionAttributeNames, input.ExpressionAttributeValues, input.ConditionExpression); err != nil {
-		return nil, err
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *PutItemOutput
+
+	done := func(res frontend.Result) {
+		out = &PutItemOutput{
+			Attributes:       mapTypesMapToAttributeValue(res.Item),
+			ConsumedCapacity: toWireConsumed(res.Consumed),
+		}
 	}
 
-	table, err := c.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, err
+	var err error
+	if locked {
+		err = c.engine.PutItemLocked(&req, load, done)
+	} else {
+		err = c.engine.PutItem(&req, load, done)
 	}
-
-	deleteKey := mapAttributeValueMapToTypes(input.Key)
-
-	// Delete only returns the old item for ALL_OLD, so measure it before deleting.
-	var stored map[string]*types.Item
-	if mode != capacity.ModeNone {
-		stored = table.StoredItem(deleteKey)
-	}
-
-	item, err := table.Delete(&types.DeleteItemInput{
-		TableName:                           input.TableName,
-		Legacy:                              types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""},
-		ConditionExpression:                 input.ConditionExpression,
-		ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
-		ExpressionAttributeNames:            toStringPtrMap(input.ExpressionAttributeNames),
-		ExpressionAttributeValues:           mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
-		Key:                                 deleteKey,
-		ReturnValues:                        toStringPtr(string(input.ReturnValues)),
-		ReturnConsumedCapacity:              toStringPtr(string(input.ReturnConsumedCapacity)),
-		ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
-	})
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	consumed := toWireConsumed(capacity.ForItemWrite(
-		mode, table, aws.ToString(input.TableName), deleteKey, stored, nil,
-	))
-
-	if item == nil {
-		return &DeleteItemOutput{ConsumedCapacity: consumed}, nil
-	}
-
-	return &DeleteItemOutput{Attributes: mapTypesMapToAttributeValue(item), ConsumedCapacity: consumed}, nil
-}
-
-// UpdateItem modifies attributes of an item using an update expression.
-func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*UpdateItemOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
-
-	input = sdkmap.WithTableARN(input, func(in *UpdateItemInput) **string { return &in.TableName })
-
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: core reports it right before the write (#243).
-	mode, _ := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-
-	if ferr := c.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
-	}
-
-	// DynamoDB looks the table up before the rest of the request, which Table.Update checks in
-	// its order (#243).
-	table, err := c.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, err
-	}
-
-	updateKeyMap := mapAttributeValueMapToTypes(input.Key)
-	updateValues := mapAttributeValueMapToTypes(input.ExpressionAttributeValues)
-
-	updateInput := &types.UpdateItemInput{
-		TableName: input.TableName,
-		Legacy: types.LegacyParameters{
-			Expected:            len(input.Expected) > 0,
-			ConditionalOperator: input.ConditionalOperator != "",
-			AttributeUpdates:    len(input.AttributeUpdates) > 0,
-		},
-		ConditionExpression:                 input.ConditionExpression,
-		ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
-		ExpressionAttributeNames:            input.ExpressionAttributeNames,
-		ExpressionAttributeValues:           updateValues,
-		Key:                                 updateKeyMap,
-		UpdateExpression:                    aws.ToString(input.UpdateExpression),
-		EmptyExpressions:                    types.EmptyOf(input.UpdateExpression, types.UpdateExpr),
-		ReturnConsumedCapacity:              toStringPtr(string(input.ReturnConsumedCapacity)),
-		ReturnValues:                        toStringPtr(string(input.ReturnValues)),
-		ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
-	}
-
-	var before map[string]*types.Item
-	if mode != capacity.ModeNone {
-		before = table.StoredItem(updateKeyMap)
-	}
-
-	item, err := table.Update(updateInput)
-	if err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	var after map[string]*types.Item
-	if mode != capacity.ModeNone {
-		after = table.StoredItem(updateKeyMap)
-	}
-
-	return &UpdateItemOutput{
-		Attributes: mapTypesMapToAttributeValue(item),
-		ConsumedCapacity: toWireConsumed(capacity.ForItemWrite(
-			mode, table, aws.ToString(input.TableName), updateKeyMap, before, after,
-		)),
-	}, nil
-}
-
-// GetItem returns a single item by key.
-func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
-
-	input = sdkmap.WithTableARN(input, func(in *GetItemInput) **string { return &in.TableName })
-
-	return c.getItemLocked(ctx, input)
-}
-
-// getItemLocked is GetItem for callers that hold the client lock.
-func (c *Client) getItemLocked(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
-	out, _, err := c.getItemStoredLocked(ctx, input)
 
 	return out, err
 }
 
-// getItemStoredLocked is getItemLocked that also returns the item a read is billed by: the stored
-// item, whatever the projection, or the key when nothing is stored.
-func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*GetItemOutput, map[string]*types.Item, error) {
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after the read answered
-	// (#243).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+// DeleteItem removes an item and optionally returns old values.
+func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
+	input = sdkmap.WithTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
 
-	if ferr := c.failureErrFor(aws.ToString(input.TableName), ""); ferr != nil {
-		return nil, nil, ferr
+	return c.deleteItem(input, false)
+}
+
+// deleteItemLocked is DeleteItem for callers that hold the client lock.
+func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
+	return c.deleteItem(input, true)
+}
+
+// deleteItem runs a DeleteItem in the engine, as putItem does a PutItem.
+func (c *Client) deleteItem(input *DeleteItemInput, locked bool) (*DeleteItemOutput, error) {
+	req := frontend.Request{
+		Table:                  input.TableName,
+		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:         core.AnySent(input.ConditionExpression),
 	}
 
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, nil, err
+	load := func() types.DeleteItemInput {
+		return types.DeleteItemInput{
+			Legacy:                              types.LegacyParameters{Expected: len(input.Expected) > 0, ConditionalOperator: input.ConditionalOperator != ""},
+			ConditionExpression:                 input.ConditionExpression,
+			ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
+			ExpressionAttributeNames:            toStringPtrMap(input.ExpressionAttributeNames),
+			ExpressionAttributeValues:           mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
+			Key:                                 mapAttributeValueMapToTypes(input.Key),
+			ReturnValues:                        toStringPtr(string(input.ReturnValues)),
+			ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
+		}
 	}
 
-	if err := validateEmptyMaps(input.ExpressionAttributeNames, nil, input.ProjectionExpression); err != nil {
-		return nil, nil, err
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *DeleteItemOutput
+
+	done := func(res frontend.Result) {
+		out = &DeleteItemOutput{
+			Attributes:       mapTypesMapToAttributeValue(res.Item),
+			ConsumedCapacity: toWireConsumed(res.Consumed),
+		}
 	}
 
-	// DynamoDB reports the legacy parameters after the format of the table name and before the
-	// table is looked up (#156).
-	if err := core.ValidateLegacyParameters(types.LegacyParameters{AttributesToGet: len(input.AttributesToGet) > 0}); err != nil {
-		return nil, nil, mapKnownError(err)
+	var err error
+	if locked {
+		err = c.engine.DeleteItemLocked(&req, load, done)
+	} else {
+		err = c.engine.DeleteItem(&req, load, done)
 	}
 
-	// Names with no projection to use them are reported before the table is looked up (#243).
-	if err := core.ValidateReadNamesNeedProjection(input.ProjectionExpression, input.ExpressionAttributeNames); err != nil {
-		return nil, nil, mapKnownError(err)
-	}
+	return out, err
+}
 
-	table, err := c.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, nil, err
-	}
+// UpdateItem modifies attributes of an item using an update expression.
+func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*UpdateItemOutput, error) {
+	input = sdkmap.WithTableARN(input, func(in *UpdateItemInput) **string { return &in.TableName })
 
-	keyMap := mapAttributeValueMapToTypes(input.Key)
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *UpdateItemOutput
 
-	read, err := table.GetItem(keyMap, input.ProjectionExpression, input.ExpressionAttributeNames)
-	if err != nil {
-		return nil, nil, mapKnownError(err)
-	}
+	err := c.engine.UpdateItem(
+		&frontend.Request{
+			Table:                  input.TableName,
+			ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+		},
+		func() types.UpdateItemInput {
+			return types.UpdateItemInput{
+				Legacy: types.LegacyParameters{
+					Expected:            len(input.Expected) > 0,
+					ConditionalOperator: input.ConditionalOperator != "",
+					AttributeUpdates:    len(input.AttributeUpdates) > 0,
+				},
+				ConditionExpression:                 input.ConditionExpression,
+				ConditionalOperator:                 toStringPtr(string(input.ConditionalOperator)),
+				ExpressionAttributeNames:            input.ExpressionAttributeNames,
+				ExpressionAttributeValues:           mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
+				Key:                                 mapAttributeValueMapToTypes(input.Key),
+				UpdateExpression:                    aws.ToString(input.UpdateExpression),
+				EmptyExpressions:                    types.EmptyOf(input.UpdateExpression, types.UpdateExpr),
+				ReturnValues:                        toStringPtr(string(input.ReturnValues)),
+				ReturnValuesOnConditionCheckFailure: toStringPtr(string(input.ReturnValuesOnConditionCheckFailure)),
+			}
+		},
+		func(res frontend.Result) {
+			out = &UpdateItemOutput{
+				Attributes:       mapTypesMapToAttributeValue(res.Item),
+				ConsumedCapacity: toWireConsumed(res.Consumed),
+			}
+		},
+	)
 
-	if modeErr != nil {
-		return nil, nil, mapKnownError(modeErr)
-	}
+	return out, err
+}
 
-	item := mapTypesMapToAttributeValue(read.Projected)
+// GetItem returns a single item by key.
+func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
+	input = sdkmap.WithTableARN(input, func(in *GetItemInput) **string { return &in.TableName })
 
-	out := &GetItemOutput{Item: item}
+	// the answer is mapped under the client lock: its item may be the stored one
+	var out *GetItemOutput
 
-	sizeSource := read.Stored
-	if len(sizeSource) == 0 {
-		sizeSource = keyMap
-	}
+	err := c.engine.GetItem(
+		&frontend.GetItem{
+			Request: frontend.Request{
+				Table:                  input.TableName,
+				ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+				NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+				ExpressionSent:         core.AnySent(input.ProjectionExpression),
+			},
+			Projection:      input.ProjectionExpression,
+			Names:           input.ExpressionAttributeNames,
+			AttributesToGet: len(input.AttributesToGet) > 0,
+			ConsistentRead:  aws.ToBool(input.ConsistentRead),
+		},
+		func() map[string]*types.Item { return mapAttributeValueMapToTypes(input.Key) },
+		func(res frontend.Result) {
+			out = &GetItemOutput{
+				Item:             mapTypesMapToAttributeValue(res.Item),
+				ConsumedCapacity: toWireConsumed(res.Consumed),
+			}
+		},
+	)
 
-	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForRead(
-			mode,
-			aws.ToString(input.TableName), "", "",
-			capacity.Size(sizeSource), aws.ToBool(input.ConsistentRead),
-		))
-	}
-
-	return out, sizeSource, nil
+	return out, err
 }
 
 // Query searches items by key condition and optional filter.

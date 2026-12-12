@@ -31,7 +31,7 @@ wasm:
 # Unit tests compiled by TinyGo, whose WebAssembly target has a 32-bit int. server and
 # aws-v2/client are left out: their tests need the SDK's HTTP transport, which TinyGo can't build.
 test-tinygo:
-	$(TINYGO) test -target wasm -stack-size $(TINYGO_STACK_SIZE) ./types ./calculate-size ./capacity ./interpreter/... ./core ./wasm
+	$(TINYGO) test -target wasm -stack-size $(TINYGO_STACK_SIZE) ./types ./calculate-size ./capacity ./interpreter/... ./core ./internal/sdkmap ./wasm
 
 SITE_OUT ?= site
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)

@@ -5,6 +5,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/sdkmap"
 )
 
 // tableOrNil is the capacity.TableLookup of the client's tables. The caller must hold fd.mu.
@@ -40,27 +41,10 @@ func toSDKConsumed(c *capacity.Consumed) *types.ConsumedCapacity {
 // applySDKBreakdown renders the INDEXES-level per-table/index breakdown. DynamoDB always reports
 // the Table sub-object (even when an index served the request) plus an entry per affected index.
 func applySDKBreakdown(cc *types.ConsumedCapacity, c *capacity.Consumed) {
-	table := sdkCapacityEntry(c.TableUnits)
+	table, gsi, lsi := sdkmap.Breakdown(c, sdkCapacityEntry)
 	cc.Table = &table
-
-	for _, idx := range c.Indexes {
-		entry := sdkCapacityEntry(idx.Units)
-
-		switch idx.Kind {
-		case "GSI":
-			if cc.GlobalSecondaryIndexes == nil {
-				cc.GlobalSecondaryIndexes = map[string]types.Capacity{}
-			}
-
-			cc.GlobalSecondaryIndexes[idx.Name] = entry
-		case "LSI":
-			if cc.LocalSecondaryIndexes == nil {
-				cc.LocalSecondaryIndexes = map[string]types.Capacity{}
-			}
-
-			cc.LocalSecondaryIndexes[idx.Name] = entry
-		}
-	}
+	cc.GlobalSecondaryIndexes = gsi
+	cc.LocalSecondaryIndexes = lsi
 }
 
 // sdkCapacityEntry builds a single Capacity sub-object carrying the given units. DynamoDB Local reports only
@@ -72,22 +56,7 @@ func sdkCapacityEntry(units float64) types.Capacity {
 // sdkConsumedList maps a per-table Consumed list (e.g. a WriteAccumulator's output) into the SDK
 // ConsumedCapacity slice. Returns nil when nothing is reported.
 func sdkConsumedList(cs []*capacity.Consumed) []types.ConsumedCapacity {
-	if len(cs) == 0 {
-		return nil
-	}
-
-	out := make([]types.ConsumedCapacity, 0, len(cs))
-	for _, c := range cs {
-		if cc := toSDKConsumed(c); cc != nil {
-			out = append(out, *cc)
-		}
-	}
-
-	if len(out) == 0 {
-		return nil
-	}
-
-	return out
+	return sdkmap.ConsumedList(cs, toSDKConsumed)
 }
 
 // sdkConsumedSlice assembles the per-table ConsumedCapacity slice of batch and transactional reads from the

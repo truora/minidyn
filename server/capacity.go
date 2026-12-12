@@ -4,6 +4,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/sdkmap"
 )
 
 // tableOrNil is the capacity.TableLookup of the client's tables. The caller must hold c.mu.
@@ -19,22 +20,7 @@ func (c *Client) tableOrNil(name string) *core.Table {
 // wireConsumedList maps a per-table Consumed list (e.g. a WriteAccumulator's output) into the
 // server's JSON ConsumedCapacity slice. Returns nil when nothing is reported.
 func wireConsumedList(cs []*capacity.Consumed) []ConsumedCapacity {
-	if len(cs) == 0 {
-		return nil
-	}
-
-	out := make([]ConsumedCapacity, 0, len(cs))
-	for _, c := range cs {
-		if cc := toWireConsumed(c); cc != nil {
-			out = append(out, *cc)
-		}
-	}
-
-	if len(out) == 0 {
-		return nil
-	}
-
-	return out
+	return sdkmap.ConsumedList(cs, toWireConsumed)
 }
 
 // toWireConsumed maps a capacity.Consumed into the server's JSON ConsumedCapacity shape.
@@ -59,27 +45,10 @@ func toWireConsumed(c *capacity.Consumed) *ConsumedCapacity {
 // applyWireBreakdown renders the INDEXES-level per-table/index breakdown. DynamoDB always reports
 // the Table sub-object (even when an index served the request) plus an entry per affected index.
 func applyWireBreakdown(cc *ConsumedCapacity, c *capacity.Consumed) {
-	table := wireCapacityEntry(c.TableUnits)
+	table, gsi, lsi := sdkmap.Breakdown(c, wireCapacityEntry)
 	cc.Table = &table
-
-	for _, idx := range c.Indexes {
-		entry := wireCapacityEntry(idx.Units)
-
-		switch idx.Kind {
-		case "GSI":
-			if cc.GlobalSecondaryIndexes == nil {
-				cc.GlobalSecondaryIndexes = map[string]Capacity{}
-			}
-
-			cc.GlobalSecondaryIndexes[idx.Name] = entry
-		case "LSI":
-			if cc.LocalSecondaryIndexes == nil {
-				cc.LocalSecondaryIndexes = map[string]Capacity{}
-			}
-
-			cc.LocalSecondaryIndexes[idx.Name] = entry
-		}
-	}
+	cc.GlobalSecondaryIndexes = gsi
+	cc.LocalSecondaryIndexes = lsi
 }
 
 // wireCapacityEntry builds a single Capacity sub-object carrying the given units. DynamoDB Local reports only

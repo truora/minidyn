@@ -7,6 +7,7 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -105,7 +106,7 @@ func TestMapTypesToDDBAttributeValue(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := mapTypesToDDBAttributeValue(tt.it)
+			got := sdkmap.ToSDKItem(tt.it)
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -116,7 +117,7 @@ func TestMapTypesMapToDDBAttributeValue(t *testing.T) {
 
 	t.Run("empty", func(t *testing.T) {
 		t.Parallel()
-		require.Nil(t, mapTypesMapToDDBAttributeValue(map[string]*types.Item{}))
+		require.Nil(t, sdkmap.ToSDKItemMap(map[string]*types.Item{}, sdkmap.EmptyAsNil))
 	})
 
 	t.Run("non_empty", func(t *testing.T) {
@@ -124,7 +125,7 @@ func TestMapTypesMapToDDBAttributeValue(t *testing.T) {
 		in := map[string]*types.Item{
 			"id": {S: aws.String("1")},
 		}
-		got := mapTypesMapToDDBAttributeValue(in)
+		got := sdkmap.ToSDKItemMap(in, sdkmap.EmptyAsNil)
 		require.Len(t, got, 1)
 		require.Equal(t, &ddbtypes.AttributeValueMemberS{Value: "1"}, got["id"])
 	})
@@ -135,14 +136,14 @@ func TestToStringPtrsAndFromStringPtrs(t *testing.T) {
 
 	t.Run("toStringPtrs_empty", func(t *testing.T) {
 		t.Parallel()
-		require.Nil(t, toStringPtrs(nil))
-		require.Nil(t, toStringPtrs([]string{}))
+		require.Nil(t, sdkmap.FromSDKStringSlice(nil))
+		require.Nil(t, sdkmap.FromSDKStringSlice([]string{}))
 	})
 
 	t.Run("toStringPtrs_keeps_empty_strings", func(t *testing.T) {
 		// an empty name an index projects is DynamoDB's to reject (#369), not a missing one
 		t.Parallel()
-		out := toStringPtrs([]string{"", "z"})
+		out := sdkmap.FromSDKStringSlice([]string{"", "z"})
 		require.Len(t, out, 2)
 		require.Equal(t, "", aws.ToString(out[0]))
 		require.NotNil(t, out[0])
@@ -151,13 +152,13 @@ func TestToStringPtrsAndFromStringPtrs(t *testing.T) {
 
 	t.Run("fromStringPtrs_empty", func(t *testing.T) {
 		t.Parallel()
-		require.Nil(t, fromStringPtrs(nil))
-		require.Nil(t, fromStringPtrs([]*string{}))
+		require.Nil(t, sdkmap.ToSDKStringSlice(nil))
+		require.Nil(t, sdkmap.ToSDKStringSlice([]*string{}))
 	})
 
 	t.Run("fromStringPtrs_with_nil_element", func(t *testing.T) {
 		t.Parallel()
-		out := fromStringPtrs([]*string{nil, aws.String("a")})
+		out := sdkmap.ToSDKStringSlice([]*string{nil, aws.String("a")})
 		require.Equal(t, []string{"", "a"}, out)
 	})
 }
@@ -174,14 +175,14 @@ func TestMapTypesToAttributeValue_nil(t *testing.T) {
 
 func TestMapProjectionAndProvisionedThroughput_nil(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, mapProjection(nil))
-	require.Nil(t, mapProvisionedThroughput(nil))
+	require.Nil(t, sdkmap.FromSDKProjection(nil))
+	require.Nil(t, sdkmap.FromSDKProvisionedThroughput(nil))
 }
 
 func TestMapGSIUpdateBranches(t *testing.T) {
 	t.Parallel()
 
-	out := mapGSIUpdate([]ddbtypes.GlobalSecondaryIndexUpdate{
+	out := sdkmap.FromSDKGlobalSecondaryIndexUpdates([]ddbtypes.GlobalSecondaryIndexUpdate{
 		{Create: nil, Delete: nil, Update: nil},
 	})
 	require.Len(t, out, 1)
@@ -192,19 +193,19 @@ func TestMapGSIUpdateBranches(t *testing.T) {
 
 func TestMapCreateDeleteUpdateGSI_nil(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, mapCreateGSI(nil))
-	require.Nil(t, mapDeleteGSI(nil))
-	require.Nil(t, mapUpdateGSI(nil))
+	require.Nil(t, sdkmap.FromSDKCreateGSI(nil))
+	require.Nil(t, sdkmap.FromSDKDeleteGSI(nil))
+	require.Nil(t, sdkmap.FromSDKUpdateGSI(nil))
 }
 
 func TestMapTableDescriptionToDDB_nil(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, mapTableDescriptionToDDB(nil))
+	require.Nil(t, sdkmap.ToSDKTableDescription(nil))
 }
 
 func TestMapProvisionedThroughput_nonNil(t *testing.T) {
 	t.Parallel()
-	out := mapProvisionedThroughput(&ddbtypes.ProvisionedThroughput{
+	out := sdkmap.FromSDKProvisionedThroughput(&ddbtypes.ProvisionedThroughput{
 		ReadCapacityUnits:  aws.Int64(10),
 		WriteCapacityUnits: aws.Int64(20),
 	})
@@ -216,13 +217,13 @@ func TestMapProvisionedThroughput_nonNil(t *testing.T) {
 func TestMapDeleteAndUpdateGSI_nonNil(t *testing.T) {
 	t.Parallel()
 
-	del := mapDeleteGSI(&ddbtypes.DeleteGlobalSecondaryIndexAction{
+	del := sdkmap.FromSDKDeleteGSI(&ddbtypes.DeleteGlobalSecondaryIndexAction{
 		IndexName: aws.String("missing-gsi"),
 	})
 	require.NotNil(t, del)
 	require.Equal(t, "missing-gsi", aws.ToString(del.IndexName))
 
-	upd := mapUpdateGSI(&ddbtypes.UpdateGlobalSecondaryIndexAction{
+	upd := sdkmap.FromSDKUpdateGSI(&ddbtypes.UpdateGlobalSecondaryIndexAction{
 		IndexName: aws.String("some-gsi"),
 		ProvisionedThroughput: &ddbtypes.ProvisionedThroughput{
 			ReadCapacityUnits:  aws.Int64(1),
@@ -310,8 +311,8 @@ func TestMapDDBAttributeValueToWire_allMembers(t *testing.T) {
 
 func TestMapTypesTableThroughputNil(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, mapTypesTableThroughput(nil))
-	require.Nil(t, mapTypesBillingModeSummary(nil))
-	require.Nil(t, mapTypesOnDemandThroughput(nil))
-	require.Nil(t, mapTypesAttributeDefinitions(nil))
+	require.Nil(t, sdkmap.ToSDKTableThroughput(nil))
+	require.Nil(t, sdkmap.ToSDKBillingModeSummary(nil))
+	require.Nil(t, sdkmap.ToSDKOnDemandThroughput(nil))
+	require.Nil(t, sdkmap.ToSDKAttributeDefinitions(nil))
 }

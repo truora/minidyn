@@ -237,7 +237,7 @@ func TestActivateDebug(t *testing.T) {
 
 	fake.ActivateDebug()
 
-	c.True(fake.langInterpreter.Debug)
+	c.True(fake.engine.LangInterpreter().Debug)
 }
 
 func TestCreateTable(t *testing.T) {

@@ -219,21 +219,7 @@ func ClearTable(client FakeClient, tableName string) error {
 		panic("ClearTable: invalid client type")
 	}
 
-	fakeClient.mu.Lock()
-	defer fakeClient.mu.Unlock()
-
-	table, err := fakeClient.getTable(tableName)
-	if err != nil {
-		return err
-	}
-
-	table.Clear()
-
-	for _, index := range table.Indexes {
-		index.Clear()
-	}
-
-	return nil
+	return fakeClient.engine.ClearTable(tableName)
 }
 
 func generateAddTableInput(tableName, hashKey, rangeKey string) *dynamodb.CreateTableInput {

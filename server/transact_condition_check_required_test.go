@@ -70,13 +70,13 @@ func TestServerTransactWriteNativeMatcherOverTheSizeLimit(t *testing.T) {
 	c := NewClient()
 	lockTestTable(t, c, "main")
 
-	c.mu.Lock()
-	c.useNativeInterpreter = true
-	c.tables["main"].UseNativeInterpreter = true
-	c.mu.Unlock()
+	c.engine.Lock()
+	c.engine.SetUseNativeInterpreter(true)
+	c.engine.LockedTables()["main"].UseNativeInterpreter = true
+	c.engine.Unlock()
 
 	text := strings.Repeat("x", interpreter.ExpressionSizeLimit+1)
-	c.nativeInterpreter.AddMatcher("main", interpreter.ExpressionTypeConditional, text, func(_, _ map[string]*types.Item) bool {
+	c.engine.Native().AddMatcher("main", interpreter.ExpressionTypeConditional, text, func(_, _ map[string]*types.Item) bool {
 		return true
 	})
 
@@ -95,13 +95,13 @@ func TestServerTransactWriteNativeUpdaterOverTheSizeLimit(t *testing.T) {
 	c := NewClient()
 	lockTestTable(t, c, "main")
 
-	c.mu.Lock()
-	c.useNativeInterpreter = true
-	c.tables["main"].UseNativeInterpreter = true
-	c.mu.Unlock()
+	c.engine.Lock()
+	c.engine.SetUseNativeInterpreter(true)
+	c.engine.LockedTables()["main"].UseNativeInterpreter = true
+	c.engine.Unlock()
 
 	text := "SET a = :v" + strings.Repeat(" ", interpreter.ExpressionSizeLimit)
-	c.nativeInterpreter.AddUpdater("main", text, func(_, _ map[string]*types.Item) {})
+	c.engine.Native().AddUpdater("main", text, func(_, _ map[string]*types.Item) {})
 
 	_, err := c.TransactWriteItems(ctx, &TransactWriteItemsInput{TransactItems: []TransactWriteItem{{Update: &Update{
 		TableName:                 aws.String("main"),

@@ -28,6 +28,7 @@ minidyn/
     types.go          # Concrete AttributeValue used by the HTTP layer
   aws-v2/client/      # In-memory client wrapping AWS SDK v2
   internal/sdkmap/    # SDK mapping code shared by both front ends (never imports service/dynamodb)
+  internal/frontend/  # The engine both front ends hold: tables, lock, test knobs, table operations (never imports service/dynamodb)
   types/              # Shared error and type definitions
   tools/
     generate_requests/ # Code-gen tool for server/requests.go

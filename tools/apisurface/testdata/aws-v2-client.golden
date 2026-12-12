@@ -1,0 +1,207 @@
+package client // import "github.com/truora/minidyn/aws-v2/client"
+
+Package client for aws-sdk-go-v2 This package provides the methods to create a
+fake Dynamodb client for aws-sdk-go-v2 library.
+
+VARIABLES
+
+var (
+	// ErrInvalidTableName when the provided table name is invalid
+	ErrInvalidTableName = errors.New("invalid table name")
+	// ErrResourceNotFoundException when the requested resource is not found
+	ErrResourceNotFoundException = errors.New("requested resource not found")
+)
+var (
+
+	// ErrForcedFailure when the error is forced
+	//
+	// Deprecated: use EmulateFailure instead
+	ErrForcedFailure = errors.New("forced failure response")
+)
+
+FUNCTIONS
+
+func ActiveForceFailure(client FakeClient)
+    ActiveForceFailure active force operation to fail
+
+func AddIndex(ctx context.Context, client FakeClient, tableName, indexName, partitionKey, rangeKey string) error
+    AddIndex add a new index to the table table
+
+func AddTable(ctx context.Context, client FakeClient, tableName, partitionKey, rangeKey string) error
+    AddTable add a new table
+
+func ClearTable(client FakeClient, tableName string) error
+    ClearTable removes all data from a specific table
+
+func ClearUnprocessedItems(client FakeClient)
+    ClearUnprocessedItems removes every batch partial-failure predicate set with
+    EmulateUnprocessedItems.
+
+func DeactiveForceFailure(client FakeClient)
+    DeactiveForceFailure deactive force operation to fail
+
+func EmulateFailure(client FakeClient, condition FailureCondition)
+    EmulateFailure forces the fake client to fail. Every item operation
+    (PutItem, GetItem, UpdateItem, DeleteItem, Query, Scan), the batches
+    (BatchWriteItem, BatchGetItem), the transactions (TransactWriteItems,
+    TransactGetItems) and ListTables hard-fail the call with the emulated
+    error (a batch errors as a whole; it does not return partial results).
+    It does not affect CreateTable, UpdateTable, DeleteTable or DescribeTable:
+    only a table-scoped failure (EmulateFailureForTable) fails those.
+    Use FailureConditionNone to clear. To leave individual batch sub-requests
+    unprocessed instead of failing the whole call, use EmulateUnprocessedItems.
+
+func EmulateFailureForTable(client FakeClient, tableName string, condition FailureCondition, indexName ...string)
+    EmulateFailureForTable scopes failure emulation to a single table,
+    or to a specific index of that table when indexName is provided. Operations
+    targeting other tables (or, for an index-scoped failure, other access paths
+    on the same table) keep working. A batch (BatchWriteItem/BatchGetItem)
+    that touches the scoped table hard-fails the whole call. Passing
+    FailureConditionNone clears the failure for that exact table/index scope.
+    CreateTable, UpdateTable, DeleteTable and DescribeTable fail only
+    with a table-scoped failure on the whole table, never with the global
+    EmulateFailure (so a global failure can be armed before the tables are
+    created); an index-scoped failure does not apply to them. ListTables names
+    no table, so only the global EmulateFailure applies to it. For the item
+    operations, the batches and the transactions the global EmulateFailure still
+    overrides everything.
+
+func EmulateUnprocessedItems(client FakeClient, tableName string, match func(n int, raw map[string]types.AttributeValue) bool)
+    EmulateUnprocessedItems makes BatchWriteItem and BatchGetItem
+    leave selected sub-requests of tableName unprocessed (returned in
+    UnprocessedItems/UnprocessedKeys) instead of executing them, while the
+    rest of the batch is applied normally. The match predicate receives the
+    zero-based index of the sub-request within that table's request slice and
+    its raw payload: a PutRequest's full item, or a DeleteRequest/get key map.
+    It is sticky until cleared with EmulateUnprocessedItems(client, tableName,
+    nil) or ClearUnprocessedItems. Single-item operations are unaffected.
+    A global or table-scoped EmulateFailure overrides this and hard-fails the
+    whole batch.
+
+    The predicate runs while the client lock is held, so it must not call the
+    client (any method on it, or on the Server); doing so deadlocks.
+
+func SetClientRequestTokenClock(client FakeClient, now func() time.Time)
+    SetClientRequestTokenClock sets the clock the 10 minute window of a
+    TransactWriteItems ClientRequestToken is measured with, so a test can move
+    time without sleeping. A nil clock restores the wall clock.
+
+func SetIndexActivationDelay(client FakeClient, delay time.Duration)
+    SetIndexActivationDelay configures how long newly created GSIs report
+    CREATING before ACTIVE.
+
+func SetItemCollectionMetrics(client FakeClient, itemCollectionMetrics map[string][]types.ItemCollectionMetrics)
+    SetItemCollectionMetrics set the value of the property itemCollectionMetrics
+
+
+TYPES
+
+type Client struct {
+	// Has unexported fields.
+}
+    Client define a mock struct to be used
+
+func NewClient() *Client
+    NewClient initializes dynamodb client with a mock
+
+func (fd *Client) ActivateDebug()
+    ActivateDebug it activates the debug mode
+
+func (fd *Client) ActivateNativeInterpreter()
+    ActivateNativeInterpreter it activates the debug mode
+
+func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error)
+    BatchGetItem mock response for dynamodb. An emulated failure (global
+    EmulateFailure or table-scoped EmulateFailureForTable touching any table in
+    the batch) hard-fails the whole call. UnprocessedKeys is produced only by
+    EmulateUnprocessedItems, whose predicate selects individual keys to leave
+    unprocessed while the rest are fetched.
+
+func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWriteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error)
+    BatchWriteItem mock response for dynamodb. An emulated failure (global
+    EmulateFailure or table-scoped EmulateFailureForTable touching any table in
+    the batch) hard-fails the whole call. UnprocessedItems is produced only by
+    EmulateUnprocessedItems, whose predicate selects individual sub-requests to
+    leave unprocessed while the rest are applied.
+
+func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.CreateTableOutput, error)
+    CreateTable creates a new table
+
+func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+    DeleteItem mock response for dynamodb
+
+func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteTableOutput, error)
+    DeleteTable deletes a table
+
+func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTableInput, ops ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error)
+    DescribeTable returns information about the table
+
+func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
+    GetItem mock response for dynamodb
+
+func (fd *Client) GetNativeInterpreter() *interpreter.Native
+    GetNativeInterpreter returns the native interpreter, which AddMatcher and
+    AddUpdater register expressions on. It returns nil after SetInterpreter was
+    given an Interpreter that is not a *interpreter.Native: register on the one
+    you set.
+
+func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error)
+    ListTables returns the table names in byte order, one page at a time
+
+func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
+    PutItem mock response for dynamodb
+
+func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
+    Query mock response for dynamodb
+
+func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error)
+    Scan mock scan operation
+
+func (fd *Client) SetInterpreter(i interpreter.Interpreter)
+    SetInterpreter assigns the interpreter that tables use once
+    ActivateNativeInterpreter is called. It accepts any Interpreter. A nil one
+    panics, whether a nil interface or a typed nil pointer (or map, func, slice,
+    channel) of any Interpreter: it would fail later inside Match or Update.
+
+func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.TransactGetItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactGetItemsOutput, error)
+    TransactGetItems mock response for dynamodb.
+
+func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
+    TransactWriteItems mock response for dynamodb
+
+func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
+    UpdateItem mock response for dynamodb
+
+func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateTableOutput, error)
+    UpdateTable update a table
+
+type FailureCondition string
+    FailureCondition describe the failure condtion to emulate
+
+const (
+	// FailureConditionNone emulates the system is working
+	FailureConditionNone FailureCondition = "none"
+	// FailureConditionInternalServerError emulates dynamodb having internal issues
+	FailureConditionInternalServerError FailureCondition = "internal_server"
+	// FailureConditionDeprecated returns the old error
+	FailureConditionDeprecated FailureCondition = "deprecated"
+)
+type FakeClient interface {
+	CreateTable(ctx context.Context, input *dynamodb.CreateTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.CreateTableOutput, error)
+	DeleteTable(ctx context.Context, input *dynamodb.DeleteTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteTableOutput, error)
+	UpdateTable(ctx context.Context, input *dynamodb.UpdateTableInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateTableOutput, error)
+	DescribeTable(ctx context.Context, input *dynamodb.DescribeTableInput, ops ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error)
+	ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error)
+	PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
+	DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+	UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
+	GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
+	Query(ctx context.Context, input *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
+	Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error)
+	BatchWriteItem(ctx context.Context, input *dynamodb.BatchWriteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error)
+	BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error)
+	TransactWriteItems(ctx context.Context, input *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
+	TransactGetItems(ctx context.Context, input *dynamodb.TransactGetItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactGetItemsOutput, error)
+}
+    FakeClient mocks the Dynamodb client
+

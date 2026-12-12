@@ -210,7 +210,7 @@ func TestTransactWriteItemsClientRequestTokenIsKeptOnlyOnSuccess(t *testing.T) {
 			require.True(t, pokemonExists(t, client, id))
 		}
 
-		require.Zero(t, client.tokens.Len())
+		require.Zero(t, client.engine.Tokens().Len())
 	})
 }
 

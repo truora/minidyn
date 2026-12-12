@@ -206,7 +206,7 @@ func TestServerTransactWriteItemsClientRequestTokenIsKeptOnlyOnSuccess(t *testin
 			require.True(t, pokemonExists(t, client, id))
 		}
 
-		require.Zero(t, client.tokens.Len())
+		require.Zero(t, client.engine.Tokens().Len())
 	})
 }
 
@@ -246,7 +246,7 @@ func TestServerResetForgetsClientRequestTokens(t *testing.T) {
 
 	client.Reset()
 
-	require.Zero(t, client.tokens.Len())
+	require.Zero(t, client.engine.Tokens().Len())
 }
 
 // A repeat bills read capacity (the API reference), DynamoDB Local does too: two reads of the item

@@ -2,123 +2,64 @@ package server
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/frontend"
 	"github.com/truora/minidyn/internal/sdkmap"
-	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
 
 // Client implements a DynamoDB-like engine backed by core.Table.
 type Client struct {
-	tables               map[string]*core.Table
-	mu                   sync.Mutex
-	langInterpreter      *interpreter.Language
-	nativeInterpreter    *interpreter.Native
-	useNativeInterpreter bool
-	forceFailureErr      error
-	tableFailureErrs     map[string]error
-	unprocessedMatchers  map[string]func(int, map[string]*AttributeValue) bool
-	indexActivationDelay time.Duration
-	// tokens remembers the ClientRequestToken of every successful TransactWriteItems (#345).
-	tokens core.TransactTokens
+	engine *frontend.Engine
 }
 
 // NewClient creates a new in-memory DynamoDB-compatible client used by the HTTP server.
 func NewClient() *Client {
-	return &Client{
-		tables:              map[string]*core.Table{},
-		mu:                  sync.Mutex{},
-		nativeInterpreter:   interpreter.NewNativeInterpreter(),
-		langInterpreter:     &interpreter.Language{},
-		tableFailureErrs:    map[string]error{},
-		unprocessedMatchers: map[string]func(int, map[string]*AttributeValue) bool{},
-	}
+	return &Client{engine: frontend.New(frontend.Options{Empty: sdkmap.EmptyAsNil})}
 }
 
 func (c *Client) setFailureCondition(err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.forceFailureErr = err
-}
-
-// failureKey builds the lookup key for a table-scoped failure. An empty index
-// means the failure applies to the whole table.
-func failureKey(table, index string) string {
-	return table + "\x00" + index
+	c.engine.SetFailure(err)
 }
 
 // setTableFailureCondition scopes a failure to a table, or to a specific index of
 // that table when index is not empty. A nil err clears that exact scope.
 func (c *Client) setTableFailureCondition(table, index string, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	key := failureKey(table, index)
-
-	if err == nil {
-		delete(c.tableFailureErrs, key)
-
-		return
-	}
-
-	c.tableFailureErrs[key] = err
+	c.engine.SetTableFailure(table, index, err)
 }
 
 // failureErrFor resolves the emulated error for an operation targeting the given
-// table and index. A global failure overrides everything; otherwise an
-// index-scoped failure (when index is set) wins over a table-wide one. Callers
-// must hold c.mu.
+// table and index. Callers must hold the client lock.
 func (c *Client) failureErrFor(table, index string) error {
-	if c.forceFailureErr != nil {
-		return c.forceFailureErr
-	}
-
-	if index != "" {
-		if err := c.tableFailureErrs[failureKey(table, index)]; err != nil {
-			return err
-		}
-	}
-
-	return c.tableFailureErrs[failureKey(table, "")]
-}
-
-// tableOnlyFailureErr returns the table-scoped failure armed for the whole
-// table, ignoring the global failure. CreateTable, UpdateTable, DeleteTable and
-// DescribeTable use it so that a global failure armed before the tables are
-// created does not break the setup (#300). Callers must hold c.mu.
-func (c *Client) tableOnlyFailureErr(table string) error {
-	return c.tableFailureErrs[failureKey(table, "")]
+	return c.engine.FailureErrFor(table, index)
 }
 
 // setUnprocessedMatcher installs a predicate that marks matching sub-requests of a
 // batch operation on tableName as unprocessed. A nil match clears the predicate for
 // that table.
 func (c *Client) setUnprocessedMatcher(tableName string, match func(int, map[string]*AttributeValue) bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
+	// A nil func stored in an `any` is not a nil `any`, so passing match on would arm a matcher that
+	// panics when a batch calls it. This branch hands the engine an untyped nil, which clears the
+	// predicate. The "clear the matcher of users" step of unprocessedSteps in
+	// differential_more_test.go sets a nil matcher, runs a batch and checks that nothing panics and
+	// nothing is left unprocessed.
 	if match == nil {
-		delete(c.unprocessedMatchers, tableName)
+		c.engine.SetUnprocessedMatcher(tableName, nil)
 
 		return
 	}
 
-	c.unprocessedMatchers[tableName] = match
+	c.engine.SetUnprocessedMatcher(tableName, match)
 }
 
 // clearUnprocessedMatchers removes every batch partial-failure predicate.
 func (c *Client) clearUnprocessedMatchers() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.unprocessedMatchers = map[string]func(int, map[string]*AttributeValue) bool{}
+	c.engine.ClearUnprocessedMatchers()
 }
 
 // batchEmulation is a snapshot of the failure emulation that applies to a
@@ -139,12 +80,12 @@ func (e batchEmulation) unprocessed(tableName string, n int, raw map[string]*Att
 
 // batchEmulationFor snapshots the emulation state relevant to a batch touching the
 // given tables. A global failure overrides everything; otherwise any table-scoped
-// failure hard-fails the whole batch. Callers must hold c.mu.
+// failure hard-fails the whole batch. Callers must hold the client lock.
 func (c *Client) batchEmulationLocked(tables ...string) batchEmulation {
 	snap := batchEmulation{}
 
-	if c.forceFailureErr != nil {
-		snap.failErr = c.forceFailureErr
+	if err := c.engine.GlobalFailure(); err != nil {
+		snap.failErr = err
 
 		return snap
 	}
@@ -158,7 +99,10 @@ func (c *Client) batchEmulationLocked(tables ...string) batchEmulation {
 	}
 
 	for _, table := range tables {
-		if match, ok := c.unprocessedMatchers[table]; ok {
+		stored, _ := c.engine.UnprocessedMatcher(table)
+
+		// only setUnprocessedMatcher stores one, and it stores this type
+		if match, ok := stored.(func(int, map[string]*AttributeValue) bool); ok {
 			if snap.matchers == nil {
 				snap.matchers = map[string]func(int, map[string]*AttributeValue) bool{}
 			}
@@ -173,21 +117,11 @@ func (c *Client) batchEmulationLocked(tables ...string) batchEmulation {
 // setClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
 // ClientRequestToken is measured with. A nil clock restores the wall clock.
 func (c *Client) setClientRequestTokenClock(now func() time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.tokens.SetClock(now)
+	c.engine.SetClientRequestTokenClock(now)
 }
 
 func (c *Client) setIndexActivationDelay(delay time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.indexActivationDelay = delay
-
-	for _, table := range c.tables {
-		table.IndexActivationDelay = delay
-	}
+	c.engine.SetIndexActivationDelay(delay)
 }
 
 // Table helpers
@@ -335,38 +269,13 @@ func checkTableName(name *string) error {
 	return mapKnownError(core.ValidateTableReferenceOf(name))
 }
 
-// getTable returns the named table. Callers must hold c.mu.
+// getTable returns the named table. Callers must hold the client lock.
 func (c *Client) getTable(tableName string) (*core.Table, error) {
-	table, ok := c.tables[tableName]
-	if !ok {
-		return nil, mapKnownError(core.TableNotFoundError(tableName))
-	}
-
-	return table, nil
+	return c.engine.GetTable(tableName)
 }
 
 // CreateTable creates a new table in the in-memory engine.
 func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*CreateTableOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	tableName := aws.ToString(input.TableName)
-
-	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
-	}
-
-	// the name is the first thing DynamoDB checks of the request, and an ARN is no name here
-	if err := core.ValidateTableName(tableName); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if _, ok := c.tables[tableName]; ok {
-		return nil, &ddbtypes.ResourceInUseException{Message: aws.String(core.TableInUseMessage(tableName))}
-	}
-
-	table := core.NewTable(tableName)
-
 	primary := &types.CreateTableInput{
 		KeySchema:                 sdkmap.FromSDKKeySchema(input.KeySchema),
 		ProvisionedThroughput:     sdkmap.FromSDKProvisionedThroughput(input.ProvisionedThroughput),
@@ -378,64 +287,29 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 	lsis := sdkmap.FromSDKLocalSecondaryIndexes(input.LocalSecondaryIndexes)
 	input.raw.apply(primary.KeySchema, gsis, lsis)
 
-	// DynamoDB reads the shape of the key schema before the attribute definitions
-	if err := table.ValidateCreateKeySchema(primary.KeySchema); err != nil {
-		return nil, mapKnownError(err)
+	desc, err := c.engine.CreateTable(&frontend.CreateTable{
+		Name:                 aws.ToString(input.TableName),
+		Primary:              primary,
+		AttributeDefinitions: sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions),
+		GSIs:                 gsis,
+		LSIs:                 lsis,
+		BillingMode:          toStringPtr(string(input.BillingMode)),
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	if err := table.SetCreateAttributeDefinitions(sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions)); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	table.BillingMode = toStringPtr(string(input.BillingMode))
-	table.NativeInterpreter = c.nativeInterpreter
-	table.UseNativeInterpreter = c.useNativeInterpreter
-	table.LangInterpreter = c.langInterpreter
-	table.IndexActivationDelay = c.indexActivationDelay
-
-	if err := table.CreatePrimaryIndex(primary); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := table.AddIndexes(gsis, lsis); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	if err := table.ValidateCreate(primary); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	c.tables[tableName] = table
-
-	return &CreateTableOutput{TableDescription: describeTableJSON(table.Description(tableName))}, nil
+	return &CreateTableOutput{TableDescription: describeTableJSON(desc)}, nil
 }
 
 // UpdateTable applies metadata changes, including GSI updates.
 func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*UpdateTableOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	input = sdkmap.WithTableARN(input, func(in *UpdateTableInput) **string { return &in.TableName })
-
-	tableName := aws.ToString(input.TableName)
-
-	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
-	}
-
-	table, ok := c.tables[tableName]
-	if !ok {
-		return nil, mapKnownError(core.TableNotFoundError(tableName))
-	}
 
 	updates := sdkmap.FromSDKGlobalSecondaryIndexUpdates(input.GlobalSecondaryIndexUpdates)
 	input.raw.apply(updates)
 
-	desc, err := table.UpdateTable(tableName, &types.UpdateTableInput{
+	desc, err := c.engine.UpdateTable(input.TableName, &types.UpdateTableInput{
 		AttributeDefinitions:        sdkmap.FromSDKAttributeDefinitions(input.AttributeDefinitions),
 		BillingMode:                 toStringPtr(string(input.BillingMode)),
 		DeletionProtectionEnabled:   input.DeletionProtectionEnabled,
@@ -444,82 +318,42 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 		ProvisionedThroughput:       sdkmap.FromSDKProvisionedThroughput(input.ProvisionedThroughput),
 		UnsupportedChanges:          types.HasUnsupportedUpdateTableChanges(input),
 	})
+	if desc == nil && err != nil {
+		return nil, err
+	}
 
-	return &UpdateTableOutput{TableDescription: describeTableJSON(desc)}, mapKnownError(err)
+	return &UpdateTableOutput{TableDescription: describeTableJSON(desc)}, err
 }
 
 // DeleteTable removes a table and its data.
 func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*DeleteTableOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	input = sdkmap.WithTableARN(input, func(in *DeleteTableInput) **string { return &in.TableName })
 
-	tableName := aws.ToString(input.TableName)
-
-	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
-	}
-
-	table, err := c.getTable(tableName)
+	desc, err := c.engine.DeleteTable(input.TableName)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := table.CheckDeletable(); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	desc := describeTableJSON(table.Description(tableName))
-
-	table.ForgetNativeRegistrations()
-	delete(c.tables, tableName)
-
-	return &DeleteTableOutput{TableDescription: desc}, nil
+	return &DeleteTableOutput{TableDescription: describeTableJSON(desc)}, nil
 }
 
 // DescribeTable returns table metadata.
 func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (*DescribeTableOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	input = sdkmap.WithTableARN(input, func(in *DescribeTableInput) **string { return &in.TableName })
 
-	tableName := aws.ToString(input.TableName)
-
-	if ferr := c.tableOnlyFailureErr(tableName); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
-	}
-
-	table, err := c.getTable(tableName)
+	desc, err := c.engine.DescribeTable(input.TableName)
 	if err != nil {
 		return nil, err
 	}
 
-	return &DescribeTableOutput{Table: describeTableJSON(table.Description(tableName))}, nil
+	return &DescribeTableOutput{Table: describeTableJSON(desc)}, nil
 }
 
 // ListTables returns the table names in byte order, one page at a time.
 func (c *Client) ListTables(ctx context.Context, input *ListTablesInput) (*ListTablesOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// ListTables names no table, so it fails under the global failure only (#300).
-	if ferr := c.forceFailureErr; ferr != nil {
-		return nil, ferr
-	}
-
-	names, last, err := core.ListTableNames(c.tables, input.ExclusiveStartTableName, input.Limit)
+	names, last, err := c.engine.ListTables(input.ExclusiveStartTableName, input.Limit)
 	if err != nil {
-		return nil, mapKnownError(err)
+		return nil, err
 	}
 
 	return &ListTablesOutput{TableNames: names, LastEvaluatedTableName: last}, nil
@@ -527,61 +361,30 @@ func (c *Client) ListTables(ctx context.Context, input *ListTablesInput) (*ListT
 
 // ClearTable removes all data from a specific table, including its indexes.
 func (c *Client) ClearTable(tableName string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	table, err := c.getTable(tableName)
-	if err != nil {
-		return err
-	}
-
-	table.Clear()
-
-	for _, index := range table.Indexes {
-		index.Clear()
-	}
-
-	return nil
+	return c.engine.ClearTable(tableName)
 }
 
 // ClearAllTables removes all data from every table and its indexes.
 func (c *Client) ClearAllTables() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for _, table := range c.tables {
-		table.Clear()
-
-		for _, index := range table.Indexes {
-			index.Clear()
-		}
-	}
+	c.engine.ClearAllTables()
 }
 
 // Reset removes all tables and their indexes from the in-memory client.
 func (c *Client) Reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for name, table := range c.tables {
-		table.ForgetNativeRegistrations()
-		delete(c.tables, name)
-	}
-
-	c.tokens.Reset()
+	c.engine.Reset()
 }
 
 // PutItem inserts or replaces an item.
 func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	input = sdkmap.WithTableARN(input, func(in *PutItemInput) **string { return &in.TableName })
 
 	return c.putItemLocked(ctx, input)
 }
 
-// putItemLocked is PutItem for callers that hold c.mu.
+// putItemLocked is PutItem for callers that hold the client lock.
 func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItemOutput, error) {
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: core reports it right before the write (#243).
@@ -638,15 +441,15 @@ func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItem
 
 // DeleteItem removes an item and optionally returns old values.
 func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	input = sdkmap.WithTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
 
 	return c.deleteItemLocked(ctx, input)
 }
 
-// deleteItemLocked is DeleteItem for callers that hold c.mu.
+// deleteItemLocked is DeleteItem for callers that hold the client lock.
 func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
 	// say, only when nothing else in the request fails: core reports it right before the write (#243).
@@ -706,8 +509,8 @@ func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*D
 
 // UpdateItem modifies attributes of an item using an update expression.
 func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*UpdateItemOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	input = sdkmap.WithTableARN(input, func(in *UpdateItemInput) **string { return &in.TableName })
 
@@ -777,15 +580,15 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 
 // GetItem returns a single item by key.
 func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	input = sdkmap.WithTableARN(input, func(in *GetItemInput) **string { return &in.TableName })
 
 	return c.getItemLocked(ctx, input)
 }
 
-// getItemLocked is GetItem for callers that hold c.mu.
+// getItemLocked is GetItem for callers that hold the client lock.
 func (c *Client) getItemLocked(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
 	out, _, err := c.getItemStoredLocked(ctx, input)
 
@@ -861,8 +664,8 @@ func (c *Client) getItemStoredLocked(_ context.Context, input *GetItemInput) (*G
 
 // Query searches items by key condition and optional filter.
 func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	input = sdkmap.WithTableARN(input, func(in *QueryInput) **string { return &in.TableName })
 
@@ -951,8 +754,8 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 
 // Scan iterates items (optionally filtered) and returns a page of results.
 func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	input = sdkmap.WithTableARN(input, func(in *ScanInput) **string { return &in.TableName })
 
@@ -1104,8 +907,8 @@ func batchWriteRequestKey(req WriteRequest) map[string]*AttributeValue {
 // predicate selects individual sub-requests to leave unprocessed while the rest are
 // applied.
 func (c *Client) BatchWriteItem(ctx context.Context, input *BatchWriteItemInput) (*BatchWriteItemOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	if err := validateBatchWriteItemInput(input); err != nil {
 		return nil, err
@@ -1154,7 +957,7 @@ func (c *Client) BatchWriteItem(ctx context.Context, input *BatchWriteItemInput)
 
 // validateBatchWriteRequests rejects the whole batch when any request is invalid, so no request
 // is applied before one fails (D8). The checks and their order live in core.ValidateBatchWrite.
-// Callers must hold c.mu.
+// Callers must hold the client lock.
 func (c *Client) validateBatchWriteRequests(requestItems map[string][]WriteRequest) error {
 	requests := make(map[string][]core.WriteRequest, len(requestItems))
 
@@ -1176,7 +979,7 @@ func (c *Client) validateBatchWriteRequests(requestItems map[string][]WriteReque
 	}
 
 	lookup := func(name string) (*core.Table, bool) {
-		table, ok := c.tables[name]
+		table, ok := c.engine.LockedTables()[name]
 
 		return table, ok
 	}
@@ -1191,7 +994,7 @@ func (c *Client) validateBatchWriteRequests(requestItems map[string][]WriteReque
 // applyBatchWriteRequest runs one put or delete sub-request and, when consumed capacity is
 // reported, bills it into acc. Sizes are measured before the request is applied: a delete bills
 // the item it removes and a put the larger of the item it replaces and the item it writes.
-// Callers must hold c.mu.
+// Callers must hold the client lock.
 func (c *Client) applyBatchWriteRequest(ctx context.Context, tableName string, req WriteRequest, mode capacity.Mode, acc *capacity.WriteAccumulator) error {
 	var target capacity.WriteTarget
 
@@ -1283,8 +1086,8 @@ func validateBatchGetKeys(requestItems map[string]KeysAndAttributes) (map[string
 // UnprocessedKeys is produced only by EmulateUnprocessedItems, whose predicate selects
 // individual keys to leave unprocessed while the rest are fetched.
 func (c *Client) BatchGetItem(ctx context.Context, input *BatchGetItemInput) (*BatchGetItemOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
 	// own. One table named twice is read entry by entry and answered once, by its name (#348).
@@ -1378,7 +1181,7 @@ func withUnprocessedKeys(unprocessed map[string]KeysAndAttributes, tableName str
 }
 
 // batchGetItemForTable answers one entry of a BatchGetItem from the items core read for it: the
-// items, the keys the emulation left unprocessed, and the capacity used. Callers must hold c.mu.
+// items, the keys the emulation left unprocessed, and the capacity used. Callers must hold the client lock.
 func (c *Client) batchGetItemForTable(tableName string, reqs KeysAndAttributes, read []core.ReadItem, first int, emulation batchEmulation, mode capacity.Mode) ([]map[string]*AttributeValue, []map[string]*AttributeValue, float64) {
 	responses := make([]map[string]*AttributeValue, 0, len(reqs.Keys))
 	unprocessedKeys := make([]map[string]*AttributeValue, 0, len(reqs.Keys))
@@ -1430,7 +1233,7 @@ func batchGetEntries(refs []string, requestItems map[string]KeysAndAttributes) [
 // batchGetReads reads every key of every entry of a BatchGetItem (core.ReadBatchGet), which checks
 // the tables and all the keys of the batch, then each projection. Keys the unprocessed emulation
 // skips are checked too. keys are the mapped keys of each entry, by reference; they go into the
-// entries, which batchGetEntries made in the order of refs. Callers must hold c.mu.
+// entries, which batchGetEntries made in the order of refs. Callers must hold the client lock.
 func (c *Client) batchGetReads(refs []string, entries []core.BatchGetEntry, keys map[string][]map[string]*types.Item) error {
 	for i, ref := range refs {
 		entries[i].Keys = keys[ref]
@@ -1500,8 +1303,8 @@ func transactWriteTableNames(items []TransactWriteItem) []string {
 // TransactWriteItems executes a set of Put, Update, Delete, and ConditionCheck operations atomically.
 // If any operation fails the entire transaction is rolled back with an undo log of the items it wrote (core.Undo).
 func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteItemsInput) (*TransactWriteItemsOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	// The ClientRequestToken is bound to the references as written, as in DynamoDB Local: the
 	// name and the ARN of one table are other parameters (#345). Everything else goes by the name.
@@ -1601,7 +1404,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 		return nil, execErr
 	}
 
-	c.tokens.Remember(input.ClientRequestToken, fingerprint)
+	c.engine.Tokens().Remember(input.ClientRequestToken, fingerprint)
 
 	return &TransactWriteItemsOutput{
 		ConsumedCapacity: wireConsumedList(c.transactWriteConsumed(mode, targets)),
@@ -1650,7 +1453,7 @@ func (c *Client) checkClientRequestToken(written, input *TransactWriteItemsInput
 
 	fingerprint := core.FingerprintTransactWriteItems(transactWriteOps(written.TransactItems))
 
-	replay, err := c.tokens.Check(input.ClientRequestToken, fingerprint)
+	replay, err := c.engine.Tokens().Check(input.ClientRequestToken, fingerprint)
 	if err != nil {
 		return fingerprint, nil, mapKnownError(err)
 	}
@@ -1761,19 +1564,19 @@ func (c *Client) transactWriteValues(items []TransactWriteItem) []core.WriteValu
 		switch {
 		case item.Put != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Put.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Put.Item)
-			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.tables[core.TableNameOf(aws.ToString(item.Put.TableName))], nil, item.Put.ConditionExpression)
+			op.Names, op.Sized = item.Put.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.engine.LockedTables()[core.TableNameOf(aws.ToString(item.Put.TableName))], nil, item.Put.ConditionExpression)
 			op.Put = true
 		case item.Update != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Update.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Update.Key)
-			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.tables[core.TableNameOf(aws.ToString(item.Update.TableName))], item.Update.UpdateExpression, item.Update.ConditionExpression)
+			op.Names, op.Sized = item.Update.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.engine.LockedTables()[core.TableNameOf(aws.ToString(item.Update.TableName))], item.Update.UpdateExpression, item.Update.ConditionExpression)
 			op.Expressions = []string{aws.ToString(item.Update.UpdateExpression), aws.ToString(item.Update.ConditionExpression)}
 			op.Update, op.UpdateExpression = true, aws.ToString(item.Update.UpdateExpression)
 		case item.Delete != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.Delete.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.Delete.Key)
-			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.tables[core.TableNameOf(aws.ToString(item.Delete.TableName))], nil, item.Delete.ConditionExpression)
+			op.Names, op.Sized = item.Delete.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.engine.LockedTables()[core.TableNameOf(aws.ToString(item.Delete.TableName))], nil, item.Delete.ConditionExpression)
 		case item.ConditionCheck != nil:
 			op.Expression, op.Item = mapAttributeValueMapToTypes(item.ConditionCheck.ExpressionAttributeValues), mapAttributeValueMapToTypes(item.ConditionCheck.Key)
-			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.tables[core.TableNameOf(aws.ToString(item.ConditionCheck.TableName))], nil, item.ConditionCheck.ConditionExpression)
+			op.Names, op.Sized = item.ConditionCheck.ExpressionAttributeNames, core.LabeledWriteExpressionsFor(c.engine.LockedTables()[core.TableNameOf(aws.ToString(item.ConditionCheck.TableName))], nil, item.ConditionCheck.ConditionExpression)
 		}
 
 		ops = append(ops, op)
@@ -1890,7 +1693,7 @@ func checkTransactGetExpressions(get *Get) (*core.CheckedProjection, error) {
 // type, which cancels the transaction (#367), a duplicate), which answers after them (D13). The
 // walk stops at the first error of either kind, so an item that comes after an itemErr is never
 // examined. It also returns the checked projection of each item, for the reads. The caller must
-// hold c.mu.
+// hold the client lock.
 func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (projections []*core.CheckedProjection, entryErr, itemErr error) {
 	seenKeys := make(map[string]struct{}, len(input.TransactItems))
 	projections = make([]*core.CheckedProjection, 0, len(input.TransactItems))
@@ -1940,8 +1743,8 @@ func validateTransactGetItems(c *Client, input *TransactGetItemsInput) (projecti
 
 // TransactGetItems atomically retrieves multiple items from one or more tables.
 func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsInput) (*TransactGetItemsOutput, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.engine.Lock()
+	defer c.engine.Unlock()
 
 	// a nil input is an empty request, as in the client of the SDK
 	if input == nil {
@@ -1984,7 +1787,7 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 		get := item.Get
 		keyMap := mapAttributeValueMapToTypes(get.Key)
 
-		read, err := c.tables[aws.ToString(get.TableName)].ReadChecked(keyMap, projections[i])
+		read, err := c.engine.LockedTables()[aws.ToString(get.TableName)].ReadChecked(keyMap, projections[i])
 		if err != nil {
 			return nil, mapKnownError(err)
 		}
@@ -2013,7 +1816,7 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 }
 
 // runTransactItem and the runTransact* helpers below apply one transaction item. Callers must
-// hold c.mu.
+// hold the client lock.
 func runTransactItem(i int, item TransactWriteItem, table *core.Table) (core.CancellationReason, bool, error) {
 	switch {
 	case item.Put != nil:
@@ -2029,7 +1832,7 @@ func runTransactItem(i int, item TransactWriteItem, table *core.Table) (core.Can
 }
 
 // transactRun is the TransactWrite of one TransactWriteItems call, whose items are valid in shape.
-// Its tables are looked up in the item's turn (core.ApplyTransactWrite). The caller holds c.mu.
+// Its tables are looked up in the item's turn (core.ApplyTransactWrite). The caller holds the client lock.
 type transactRun struct {
 	c     *Client
 	items []TransactWriteItem

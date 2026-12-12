@@ -94,14 +94,17 @@ func (u fieldUses) has(pkgPath, typeName, field string) bool {
 // surfacePackages are the packages, by directory under the repository root, whose code builds
 // the surface minidyn answers with. The first is the server package: its dispatch switch, its
 // request structs and its response mirrors are what the analysis reads. The others hold code
-// that server calls to map an SDK shape (internal/sdkmap), so a field they set or read counts as
-// set or read. Add a package here when more of the front end moves into one (internal/frontend).
+// that server calls to map an SDK shape (internal/sdkmap) and the engine that runs an operation
+// for it (internal/frontend), so a field they set or read counts as set or read. Add a package
+// here when more of the front end moves into one.
 //
 // The invariant: a surface package holds only code that server uses. A field that code in one of
 // them sets or reads is counted as set or read by server, so a package that aws-v2/client alone
 // calls would hide a gap in server's surface. tools/importguard checks that aws-v2/client calls
-// nothing of internal/sdkmap that server does not.
-var surfacePackages = []string{"server", "internal/sdkmap"}
+// nothing of internal/sdkmap or internal/frontend that server does not, but the few methods of
+// the engine that set no SDK field and that only aws-v2/client has a use for (the interpreter
+// knobs), which that test lists.
+var surfacePackages = []string{"server", "internal/sdkmap", "internal/frontend"}
 
 // serverPackage is the type-checked server package (test files excluded), with the field uses
 // of the other surface packages.

@@ -171,8 +171,8 @@ func probeLockReleased(c *Client) (match func(int, map[string]*AttributeValue) b
 	match = func(int, map[string]*AttributeValue) bool {
 		calls.Add(1)
 
-		if c.mu.TryLock() {
-			c.mu.Unlock()
+		if c.engine.TryLock() {
+			c.engine.Unlock()
 			released.Add(1)
 		}
 

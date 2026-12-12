@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,7 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const sdkmapPath = "github.com/truora/minidyn/internal/sdkmap"
+const (
+	sdkmapPath   = "github.com/truora/minidyn/internal/sdkmap"
+	frontendPath = "github.com/truora/minidyn/internal/frontend"
+)
 
 // parseDir parses the production files of the package in dir: test files do not count.
 func parseDir(t *testing.T, dir string) []*ast.File {
@@ -44,13 +48,14 @@ func parseDir(t *testing.T, dir string) []*ast.File {
 	return files
 }
 
-// exportedFuncs are the exported top-level functions of the sdkmap package.
+// exportedFuncs are the exported top-level functions of the package, and its exported methods: the
+// names a front end can call.
 func exportedFuncs(files []*ast.File) map[string]bool {
 	out := map[string]bool{}
 
 	for _, f := range files {
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.IsExported() {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.IsExported() {
 				out[fd.Name.Name] = true
 			}
 		}
@@ -59,8 +64,8 @@ func exportedFuncs(files []*ast.File) map[string]bool {
 	return out
 }
 
-// internalCalls maps each top-level function of sdkmap to the top-level functions of sdkmap its
-// body mentions (a call, or a function passed as a value).
+// internalCalls maps each top-level function and method of the package to the ones of the package
+// its body mentions (a call, or a function passed as a value), by name.
 func internalCalls(files []*ast.File) map[string]map[string]bool {
 	var decls []*ast.FuncDecl
 
@@ -68,7 +73,7 @@ func internalCalls(files []*ast.File) map[string]map[string]bool {
 
 	for _, f := range files {
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil {
+			if fd, ok := d.(*ast.FuncDecl); ok {
 				decls = append(decls, fd)
 				declared[fd.Name.Name] = true
 			}
@@ -131,11 +136,11 @@ func receiverName(fd *ast.FuncDecl) string {
 	return fd.Recv.List[0].Names[0].Name
 }
 
-// importName is the name the file imports internal/sdkmap under, or "" if it does not.
-func importName(f *ast.File) string {
+// importName is the name the file imports the package at path under, or "" if it does not.
+func importName(f *ast.File, path string) string {
 	for _, imp := range f.Imports {
 		p, err := strconv.Unquote(imp.Path.Value)
-		if err != nil || p != sdkmapPath {
+		if err != nil || p != path {
 			continue
 		}
 
@@ -143,30 +148,26 @@ func importName(f *ast.File) string {
 			return imp.Name.Name
 		}
 
-		return "sdkmap"
+		return pathpkg.Base(path)
 	}
 
 	return ""
 }
 
-// sdkmapCalls are the sdkmap functions that the files call as sdkmap.Name, by the name the files
-// import the package under.
-func sdkmapCalls(files []*ast.File, funcs map[string]bool) map[string]bool {
+// pkgCalls are the functions of funcs that the files call as pkg.Name, by the name the files import
+// the package at path under, and, when field is not empty, as x.field.Name: a method of the value
+// that a field of that name holds, which is how a front end calls its engine.
+func pkgCalls(files []*ast.File, funcs map[string]bool, path, field string) map[string]bool {
 	out := map[string]bool{}
 
 	for _, f := range files {
-		local := importName(f)
-		if local == "" {
+		local := importName(f, path)
+		if local == "" && field == "" {
 			continue
 		}
 
 		ast.Inspect(f, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == local && funcs[sel.Sel.Name] {
+			if sel, ok := n.(*ast.SelectorExpr); ok && funcs[sel.Sel.Name] && reaches(sel.X, local, field) {
 				out[sel.Sel.Name] = true
 			}
 
@@ -175,6 +176,19 @@ func sdkmapCalls(files []*ast.File, funcs map[string]bool) map[string]bool {
 	}
 
 	return out
+}
+
+// reaches reports whether x is the package imported as local, or a selector of the field that holds
+// the engine; an empty name matches nothing.
+func reaches(x ast.Expr, local, field string) bool {
+	switch x := x.(type) {
+	case *ast.Ident:
+		return local != "" && x.Name == local
+	case *ast.SelectorExpr:
+		return field != "" && x.Sel.Name == field
+	}
+
+	return false
 }
 
 // reachable is the set of functions the roots call, directly or through the functions of calls.
@@ -204,16 +218,17 @@ func reachable(roots map[string]bool, calls map[string]map[string]bool) map[stri
 	return seen
 }
 
-// unsharedCalls lists the exported sdkmap functions that the production code of the second front
-// end calls and that the production code of the first does not, directly or through other sdkmap
-// functions.
-func unsharedCalls(sdkmapFiles, serverFiles, clientFiles []*ast.File) []string {
-	funcs := exportedFuncs(sdkmapFiles)
-	serverReach := reachable(sdkmapCalls(serverFiles, funcs), internalCalls(sdkmapFiles))
+// unsharedCalls lists the exported functions (and methods) of the package at path, whose files are
+// pkgFiles, that the production code of the second front end calls and that the production code of
+// the first does not, directly or through other functions of the package. field is the name of the
+// field that holds the engine, "" for a package without one.
+func unsharedCalls(pkgFiles, serverFiles, clientFiles []*ast.File, path, field string) []string {
+	funcs := exportedFuncs(pkgFiles)
+	serverReach := reachable(pkgCalls(serverFiles, funcs, path, field), internalCalls(pkgFiles))
 
 	var out []string
 
-	for fn := range sdkmapCalls(clientFiles, funcs) {
+	for fn := range pkgCalls(clientFiles, funcs, path, field) {
 		if !serverReach[fn] {
 			out = append(out, fn)
 		}
@@ -232,6 +247,7 @@ func TestAWSV2CallsNothingInSDKMapThatServerDoesNot(t *testing.T) {
 		parseDir(t, repoRoot+"/internal/sdkmap"),
 		parseDir(t, repoRoot+"/server"),
 		parseDir(t, repoRoot+"/aws-v2/client"),
+		sdkmapPath, "",
 	)
 
 	require.Empty(t, got, "aws-v2/client calls these internal/sdkmap functions, which server never calls")
@@ -242,7 +258,7 @@ func TestAWSV2CallsNothingInSDKMapThatServerDoesNot(t *testing.T) {
 // second front end does.
 func orphans(sdkmapFiles, serverFiles []*ast.File) []string {
 	funcs := exportedFuncs(sdkmapFiles)
-	serverReach := reachable(sdkmapCalls(serverFiles, funcs), internalCalls(sdkmapFiles))
+	serverReach := reachable(pkgCalls(serverFiles, funcs, sdkmapPath, ""), internalCalls(sdkmapFiles))
 
 	var out []string
 
@@ -288,6 +304,44 @@ func f() { sdkmap.Shared() }
 	})
 
 	require.Equal(t, []string{"Unused"}, orphans(parseDir(t, sdkmap), parseDir(t, server)))
+}
+
+// awsOnlyEngineMethods are the methods of the engine that only aws-v2/client calls, each with the
+// reason it is allowed: none of them sets or reads a field of an SDK type, which is what the
+// invariant protects (they are the interpreter knobs, which server does not offer). A method that
+// is not listed and that only aws-v2/client calls fails the test, and so does a listed one that
+// server calls too, so the list cannot go stale.
+var awsOnlyEngineMethods = map[string]string{
+	"ActivateDebug":             "interpreter knob: sets a flag of the language interpreter",
+	"ActivateNativeInterpreter": "interpreter knob: sets a flag of the tables",
+	"SetNativeInterpreter":      "interpreter knob: assigns the interpreter of the tables",
+	"Native":                    "interpreter knob: returns the native interpreter",
+}
+
+// The engine of internal/frontend is a surface package of tools/parity-surface too, so the same
+// holds for it: what aws-v2/client calls of the engine, server calls as well, but for the knobs
+// above.
+func TestAWSV2CallsNothingInTheEngineThatServerDoesNot(t *testing.T) {
+	got := unsharedCalls(
+		parseDir(t, repoRoot+"/internal/frontend"),
+		parseDir(t, repoRoot+"/server"),
+		parseDir(t, repoRoot+"/aws-v2/client"),
+		frontendPath, "engine",
+	)
+
+	var unlisted []string
+
+	for _, fn := range got {
+		if _, ok := awsOnlyEngineMethods[fn]; !ok {
+			unlisted = append(unlisted, fn)
+		}
+	}
+
+	require.Empty(t, unlisted, "aws-v2/client calls these internal/frontend functions, which server never calls")
+
+	for fn := range awsOnlyEngineMethods {
+		require.Contains(t, got, fn, "server calls %s now, or nobody does: remove it from the list", fn)
+	}
 }
 
 func writeFiles(t *testing.T, files map[string]string) string {
@@ -347,7 +401,7 @@ func h() { sdkmap.OnlyServerTest() }
 `,
 	})
 
-	got := unsharedCalls(parseDir(t, sdkmap), parseDir(t, server), parseDir(t, client))
+	got := unsharedCalls(parseDir(t, sdkmap), parseDir(t, server), parseDir(t, client), sdkmapPath, "")
 
 	require.Equal(t, []string{"OnlyClient"}, got,
 		"Deep is reached through Shared, a test file of server does not count, another package named sdkmap is not ours")
@@ -391,4 +445,48 @@ func (e *eng) viaReceiver() { e.Method() }
 	require.Empty(t, got["keyed"], "a struct key and a field of another value are not calls")
 	require.Equal(t, map[string]bool{"Plain": true}, got["called"])
 	require.Equal(t, map[string]bool{"Method": true}, got["viaReceiver"])
+}
+
+// The same control for an engine: the methods a front end calls through the field that holds it
+// are found, and so is a method that another method of the engine calls.
+func TestUnsharedCallsFindsTheEngineMethodsOnlyTheClientCalls(t *testing.T) {
+	engine := writeFiles(t, map[string]string{
+		"e.go": `package frontend
+
+type Engine struct{}
+
+func New() *Engine { return &Engine{} }
+func (e *Engine) Shared() { e.helper() }
+func (e *Engine) helper() { e.Deep() }
+func (e *Engine) Deep()   {}
+func (e *Engine) OnlyClient() {}
+func (e *Engine) Both() {}
+`,
+	})
+
+	server := writeFiles(t, map[string]string{
+		"s.go": `package server
+
+import "github.com/truora/minidyn/internal/frontend"
+
+type Client struct{ engine *frontend.Engine }
+
+func f() *Client { return &Client{engine: frontend.New()} }
+func (c *Client) g() { c.engine.Shared(); c.engine.Both() }
+`,
+	})
+
+	client := writeFiles(t, map[string]string{
+		"c.go": `package client
+
+type Client struct{ engine interface{ Deep(); Both(); OnlyClient() } }
+
+func (c *Client) g() { c.engine.Deep(); c.engine.Both(); c.engine.OnlyClient() }
+`,
+	})
+
+	got := unsharedCalls(parseDir(t, engine), parseDir(t, server), parseDir(t, client), frontendPath, "engine")
+
+	require.Equal(t, []string{"OnlyClient"}, got,
+		"Deep is reached through Shared, and the client reaches the engine through its engine field")
 }

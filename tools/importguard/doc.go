@@ -10,6 +10,13 @@
 // internal/sdkmap that server does not call, directly or through other functions of the package,
 // and every exported function of internal/sdkmap is reachable from server. Its call graph counts
 // what a function body calls, not what it names: a struct key or a field of another value is no
-// call. The same holds for the engine of internal/frontend: aws-v2/client calls no method of it
-// that server does not, but for the interpreter knobs listed in the test.
+// call, and a package-level function and a method of the same name are told apart. The same holds
+// for the engine of internal/frontend: aws-v2/client calls no method of it that server does not,
+// but for the interpreter knobs listed in the test, and every exported function and method of it is
+// reachable from server, but for those knobs and the transitional accessors that only tests use,
+// each listed with a reason and checked for staleness. The guards see a call of the engine only as
+// x.engine.Name, so both front ends must hold the engine only in a field named engine, store the
+// result of frontend.New only there, never copy that field to a variable, an argument or a return
+// value (in any file of the package), and never dot-import internal/frontend; a check enforces each
+// of these.
 package importguard

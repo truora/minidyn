@@ -78,8 +78,8 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   `*frontend.Engine` (it does not embed it), and the engine owns what each
   client used to own a copy of: the tables, the client lock (D7), failure
   emulation (global, per table, per index), the storage of the
-  `EmulateUnprocessedItems` predicates, the clock and the activation delay of
-  indexes, the `ClientRequestToken` ledger and its clock, and the language and
+  `EmulateUnprocessedItems` predicates, the index activation delay, the
+  `ClientRequestToken` ledger and its clock, and the language and
   native interpreters (D13). The table operations (`CreateTable`, `UpdateTable`,
   `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`,
   `Reset`) and the single-item operations (`PutItem`, `GetItem`, `UpdateItem`,

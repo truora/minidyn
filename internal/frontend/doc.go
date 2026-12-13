@@ -14,9 +14,9 @@
 // engine only decides the order in which a front end's state is consulted (D13 of
 // docs/architecture.md) and holds the client lock (D7).
 //
-// The package imports from the SDK's dynamodb module only service/dynamodb/types (through
-// internal/sdkmap), never the client package service/dynamodb, so that server and the wasm build do
-// not depend on the SDK client. A test under tools/importguard keeps it that way.
+// The package imports from the SDK's dynamodb module only service/dynamodb/types, directly and
+// through internal/sdkmap, never the client package service/dynamodb, so that server and the wasm
+// build do not depend on the SDK client. A test under tools/importguard keeps it that way.
 //
 // A few exported methods are transitional (see the accessors file): the operations that have not
 // moved yet, and the old white-box tests, still need the lock, the tables and the failure state.

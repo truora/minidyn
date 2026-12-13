@@ -35,7 +35,8 @@ func requireError(t *testing.T, err error, code, message string) {
 	require.Contains(t, apiErr.ErrorMessage(), message)
 }
 
-// putItem stores an item with the string key id.
+// putItem stores an item with the string key id and the string attribute user, which the index
+// by_user of createWithIndex has as its key: an item without it is not in that sparse index.
 func putItem(t *testing.T, e *Engine, table, id string) {
 	t.Helper()
 
@@ -45,8 +46,26 @@ func putItem(t *testing.T, e *Engine, table, id string) {
 	tbl, err := e.GetTable(table)
 	require.NoError(t, err)
 
-	_, err = tbl.Put(&types.PutItemInput{Item: map[string]*types.Item{"id": {S: new(id)}}})
+	_, err = tbl.Put(&types.PutItemInput{Item: map[string]*types.Item{"id": {S: new(id)}, "user": {S: new("u1")}}})
 	require.NoError(t, err)
+}
+
+// indexCount is how many entries the index of the table holds, as a scan of the index reads them. It
+// counts the entries, not the items the scan returns: an entry left behind by a clear that skipped
+// the index points at an item that is gone, so the scan returns nothing for it and still reads it.
+func indexCount(t *testing.T, e *Engine, table, index string) int {
+	t.Helper()
+
+	e.Lock()
+	defer e.Unlock()
+
+	tbl, err := e.GetTable(table)
+	require.NoError(t, err)
+
+	res, err := tbl.SearchData(core.QueryInput{Index: index, Scan: true, ScanIndexForward: true})
+	require.NoError(t, err)
+
+	return int(res.ScannedCount)
 }
 
 // itemCount is how many items the table holds.
@@ -313,8 +332,11 @@ func TestClearTableKeepsTheTableAndRemovesItsItems(t *testing.T) {
 		putItem(t, e, req.Name, "1")
 	}
 
+	require.Equal(t, 1, indexCount(t, e, "orders", "by_user"), "the index holds the item before the clear")
+
 	require.NoError(t, e.ClearTable("orders"))
 	require.Zero(t, itemCount(t, e, "orders"))
+	require.Zero(t, indexCount(t, e, "orders", "by_user"), "the index is cleared with the table")
 	require.Equal(t, 1, itemCount(t, e, "users"), "another table keeps its items")
 
 	_, err := e.DescribeTable(new("orders"))
@@ -333,8 +355,11 @@ func TestClearAllTablesRemovesTheItemsOfEveryTable(t *testing.T) {
 		putItem(t, e, req.Name, "1")
 	}
 
+	require.Equal(t, 1, indexCount(t, e, "orders", "by_user"), "the index holds the item before the clear")
+
 	e.ClearAllTables()
 
+	require.Zero(t, indexCount(t, e, "orders", "by_user"), "the index is cleared with the table")
 	require.Zero(t, itemCount(t, e, "orders"))
 	require.Zero(t, itemCount(t, e, "users"))
 

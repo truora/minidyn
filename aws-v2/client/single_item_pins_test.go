@@ -67,6 +67,26 @@ func TestPutItemAnswersATableErrorWithAnEmptyOutput(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, out, "an emulated failure comes before the table")
 
+	// an expression map sent as {} next to an expression is rejected before the table, with no output
+	out, err = client.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(tableName), Item: pokemonKey("1"),
+		ConditionExpression:      aws.String("attribute_not_exists(id)"),
+		ExpressionAttributeNames: map[string]string{},
+	})
+	require.ErrorContains(t, err, "ExpressionAttributeNames must not be empty")
+	require.Nil(t, out, "an empty-map error comes before the table")
+
+	// an invalid ReturnConsumedCapacity is reported by the table, after the request was mapped: the
+	// output is the empty one of an error of the table
+	out, err = client.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(tableName), Item: pokemonKey("2"),
+		ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacity("BOGUS"),
+	})
+	require.ErrorContains(t, err, "returnConsumedCapacity")
+	require.NotNil(t, out, "an invalid ReturnConsumedCapacity is found after the request is loaded")
+	require.Empty(t, out.Attributes)
+	require.Nil(t, out.ConsumedCapacity)
+
 	// the other operations answer every error with a nil output
 	delOut, err := client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(tableName), Key: map[string]dynamodbtypes.AttributeValue{"name": &dynamodbtypes.AttributeValueMemberS{Value: "x"}}})
 	require.Error(t, err)
@@ -101,7 +121,8 @@ func TestSingleItemOperationsReadAMissingTableNameAsEmpty(t *testing.T) {
 }
 
 // An item that is not there is an empty, non-nil map in the output of GetItem, and a nil one for a
-// write that returns nothing: aws-v2 does not turn an empty map into nil, as server does.
+// write that returns nothing. The cause is copyItem, which this client maps every item through: it
+// copies a nil map into an empty one.
 func TestItemOutputsKeepAnEmptyMap(t *testing.T) {
 	ctx := context.Background()
 	client := NewClient()

@@ -78,14 +78,15 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   `*frontend.Engine` (it does not embed it), and the engine owns what each
   client used to own a copy of: the tables, the client lock (D7), failure
   emulation (global, per table, per index), the storage of the
-  `EmulateUnprocessedItems` predicates, the index activation delay, the
-  `ClientRequestToken` ledger and its clock, and the language and
-  native interpreters (D13). The table operations (`CreateTable`, `UpdateTable`,
-  `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`,
-  `Reset`), the single-item operations (`PutItem`, `GetItem`, `UpdateItem`,
-  `DeleteItem`) and the transactions (`TransactWriteItems`, `TransactGetItems`)
-  run in it, with the `Locked` variants of `PutItem` and `DeleteItem` that
-  `BatchWriteItem` calls while it holds the lock.
+  `EmulateUnprocessedItems` predicates, the index activation delay,
+  the `ClientRequestToken` ledger and its clock, and the language and
+  native interpreters (D13). The table operations (`CreateTable`,
+  `UpdateTable`, `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`,
+  `ClearAllTables`, `Reset`), the single-item operations (`PutItem`, `GetItem`,
+  `UpdateItem`, `DeleteItem`), the transactions (`TransactWriteItems`,
+  `TransactGetItems`) and the batches (`BatchWriteItem`, `BatchGetItem`) run in
+  it. No operation of the engine leaves the lock to its caller: a batch applies
+  its requests itself.
   It takes and returns `core` and `types` values; each front end maps its
   request into them (`aws-v2/client` keeps the mappers of `CreateTable` and
   `UpdateTable`, which take `*dynamodb.X`) and maps the description, the item or
@@ -116,8 +117,8 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   (its mappers also still map the two fields above, which the engine then
   sets again; both are deferred to step 3, because the pinned mapper tests
   would need assertion edits).
-  An operation over several items (a transaction, and the batches when they
-  move) is mapped once. The front end has one function that maps the whole
+  An operation over several items (a transaction or a batch) is mapped once.
+  The front end has one function that maps the whole
   request into `core` values, in request order: a `[]core.TransactWriteOp`
   for `TransactWriteItems` (each operation carries the `Index` of its item, so
   an item with no operation or with two is kept for the engine to reject), and
@@ -145,19 +146,57 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   only in the mapping of each field (`server` and `aws-v2/client` keep the
   empty maps they sent, `mapValuesKeepEmpty` in `aws-v2/client`) and in the
   mapping of the answer, which `TransactGetItems` does in a `done` function
-  that runs under the lock. This is the shape the batches and the rest use in
-  the next PRs. The operations that have not moved (Query and Scan, batches)
-  still run in the front ends, and reach the lock, the tables and the failure
-  state through a few exported accessors of the engine. Each says in its doc
-  comment that it is transitional (#456) and is removed in the last PR of the
-  series; they live under `internal/`, so no user can call them. The
-  predicates of `EmulateUnprocessedItems` have the wire type of their front end,
-  so the engine stores them as `any` and never calls them; the front end that
-  armed one asserts its type when a batch reads it, until the batch operations
-  move. A front end keeps at its boundary what it showed its callers and the
+  that runs under the lock. The batches have the same shape.
+  `BatchWriteItem` takes a `frontend.BatchWrite`, which the generic
+  `frontend.NewBatchWrite` builds from the request (the tables by name, the
+  count, the first malformed request, the error of an empty list, the text of
+  `ReturnConsumedCapacity`), and one `load` that maps every request after the
+  emulated failure, because the whole batch is validated before any is applied.
+  `BatchGetItem` takes a `load` that returns the cheap fields of each entry
+  (`core.BatchGetEntry`), a `keys` hook that maps all the keys where the old
+  code did, after the emulated failure (`frontend.MapBatchGetKeys`), and a
+  `done` that maps the answer under the lock. The engine walks a write by the
+  names of the tables, after the merge, and a get by its entries, sorted by the
+  reference as written. A map has no order, and sorted is
+  minidyn's existing choice: DynamoDB Local goes through the tables in the
+  order of the wire, which a Go map cannot carry. Only the apply walk of
+  `BatchWriteItem`, and with it the order in which the unprocessed predicate is
+  called across tables, went through the map before; the emulated failure,
+  `BatchGetItem`, the checks of `core` and the capacity were sorted already, so
+  no answer changes. A `BatchGetItem` with an invalid `ReturnConsumedCapacity`
+  now fails before the unprocessed predicate is asked, as a `BatchWriteItem`
+  did. The engine answers the unprocessed requests and
+  keys as indexes
+  (`BatchWriteTable.Unprocessed`, `BatchGetEntry.Unprocessed`), and each front
+  end builds `UnprocessedItems` and `UnprocessedKeys` from its own request. A
+  table named twice, by its name and its ARN, is merged by `NewBatchWrite`
+  before the batch write reaches the engine (so the batch write names its
+  tables), and stays two entries of a batch read; the reference of an entry of
+  a batch read is resolved to the table in the engine after the checks of the
+  name and the ARN. The batches bill in the engine too
+  (`capacity.WriteTarget`, `capacity.WriteAccumulator`,
+  `capacity.ConsumedByTable`). The predicates of `EmulateUnprocessedItems` have
+  the wire type of their front end, so the engine stores them as `any` and never
+  calls them: a batch gets a `func(table string, i int) bool` from its front
+  end, an inline closure that reads the predicate back with
+  `Engine.UnprocessedMatcher` and asserts its type, and the engine calls it
+  under the lock only when a predicate is armed, so a batch with none armed
+  makes no call. `core.BatchGetEntry` gained three exported fields for this
+  (`AttributesToGet`, `ConsistentRead` and `Unprocessed`); `core` is public API
+  and `tools/apisurface` does not cover it, so the addition is recorded here.
+  The operations that have not moved (Query and Scan) still run in the front
+  ends, and reach the lock, the tables and the failure state through a few
+  exported accessors of the engine. Each says in its doc comment that it is
+  transitional (#456) and is removed in the last PR of the series; they live
+  under `internal/`, so no user can call them. A front end keeps at its
+  boundary what it showed its callers and the
   other did not: the interface-typed native interpreter of `aws-v2/client`
-  (`SetInterpreter` and its check for a typed nil), the item collection metrics,
-  `orEmpty`, the non-nil, empty `PutItemOutput` that `aws-v2/client` returns
+  (`SetInterpreter` and its check for a typed nil), the item collection metrics
+  (an `atomic.Pointer` of `aws-v2/client`, which the engine does not know),
+  `orEmpty`, the non-nil, empty `BatchWriteItemOutput` that `aws-v2/client`
+  returns with an error of the requests (an emulated failure and an invalid
+  `ReturnConsumedCapacity` give none; `frontend.BatchWrite.Rejected` tells the
+  two apart), the non-nil, empty `PutItemOutput` that `aws-v2/client` returns
   with an error the table found (the engine calls `done` only on success, so
   `aws-v2/client` notes in its `load` function that the engine reached the
   table, and the only error left after it is the table's), the empty item
@@ -235,8 +274,9 @@ have not moved do not change; it is removed when the engine takes the calls.
 `TestAllocationCounts`. D2's Gap (#243, #275) is not closed by this change: the
 engine is what removes the duplicated orchestration, one family of operations
 per PR. D7 and D13 are amended where the state, the lock and the test knobs
-move into it (the table operations first); D12 is amended when the consumed
-capacity moves.
+move into it (the table operations first); D12 is amended as the consumed
+capacity moves (the single-item operations, the transactions and the batches
+bill in the engine).
 
 **Negative, of the engine.** Until the last operation moves, a front end's
 unmoved operations and the old white-box tests go through transitional

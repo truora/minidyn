@@ -182,6 +182,81 @@ var allocOps = []allocOp{
 
 		return func() { ok[*dynamodb.BatchWriteItemOutput](t)(c.BatchWriteItem(context.Background(), in)) }
 	}},
+	// Every other put of the batch is left unprocessed by the emulation.
+	{"BatchWriteItemUnprocessed", func(t *testing.T, c *client.Client, n int) func() {
+		reqs := make([]types.WriteRequest, n)
+		for i := range reqs {
+			reqs[i] = types.WriteRequest{PutRequest: &types.PutRequest{Item: allocItem(i)}}
+		}
+
+		in := &dynamodb.BatchWriteItemInput{RequestItems: map[string][]types.WriteRequest{allocTable: reqs}}
+
+		client.EmulateUnprocessedItems(c, allocTable, func(n int, _ map[string]types.AttributeValue) bool { return n%2 == 0 })
+
+		return func() { ok[*dynamodb.BatchWriteItemOutput](t)(c.BatchWriteItem(context.Background(), in)) }
+	}},
+	// The requests after the first that fails are never applied, but the whole batch is mapped to
+	// be validated: the count must not grow with them.
+	{"BatchWriteItemFirstEntryFails", func(t *testing.T, c *client.Client, _ int) func() {
+		reqs := make([]types.WriteRequest, 10)
+		for i := range reqs {
+			reqs[i] = types.WriteRequest{PutRequest: &types.PutRequest{Item: allocItem(i)}}
+		}
+
+		reqs[0] = types.WriteRequest{PutRequest: &types.PutRequest{Item: map[string]types.AttributeValue{"n": num(0)}}}
+
+		in := &dynamodb.BatchWriteItemInput{RequestItems: map[string][]types.WriteRequest{allocTable: reqs}}
+
+		return func() { fails[*dynamodb.BatchWriteItemOutput](t)(c.BatchWriteItem(context.Background(), in)) }
+	}},
+	{"BatchWriteItemDuplicate", func(t *testing.T, c *client.Client, _ int) func() {
+		reqs := make([]types.WriteRequest, 10)
+		for i := range reqs {
+			reqs[i] = types.WriteRequest{PutRequest: &types.PutRequest{Item: allocItem(i)}}
+		}
+
+		reqs[9] = types.WriteRequest{DeleteRequest: &types.DeleteRequest{Key: allocKey(3)}}
+
+		in := &dynamodb.BatchWriteItemInput{RequestItems: map[string][]types.WriteRequest{allocTable: reqs}}
+
+		return func() { fails[*dynamodb.BatchWriteItemOutput](t)(c.BatchWriteItem(context.Background(), in)) }
+	}},
+	{"BatchGetItem", func(t *testing.T, c *client.Client, n int) func() {
+		keys := make([]map[string]types.AttributeValue, n)
+		for i := range keys {
+			keys[i] = allocKey(i)
+		}
+
+		in := &dynamodb.BatchGetItemInput{RequestItems: map[string]types.KeysAndAttributes{allocTable: {Keys: keys}}}
+
+		return func() { ok[*dynamodb.BatchGetItemOutput](t)(c.BatchGetItem(context.Background(), in)) }
+	}},
+	// Every other key of the batch is left unprocessed by the emulation.
+	{"BatchGetItemUnprocessed", func(t *testing.T, c *client.Client, n int) func() {
+		keys := make([]map[string]types.AttributeValue, n)
+		for i := range keys {
+			keys[i] = allocKey(i)
+		}
+
+		in := &dynamodb.BatchGetItemInput{RequestItems: map[string]types.KeysAndAttributes{allocTable: {Keys: keys}}}
+
+		client.EmulateUnprocessedItems(c, allocTable, func(n int, _ map[string]types.AttributeValue) bool { return n%2 == 0 })
+
+		return func() { ok[*dynamodb.BatchGetItemOutput](t)(c.BatchGetItem(context.Background(), in)) }
+	}},
+	// The tables are looked up in order, and the first is missing: the keys of the others are not
+	// read, but the keys of the whole batch are checked before any table is looked up.
+	{"BatchGetItemFirstEntryFails", func(t *testing.T, c *client.Client, _ int) func() {
+		requests := make(map[string]types.KeysAndAttributes, 10)
+
+		for i := range 10 {
+			requests["missing-"+strconv.Itoa(i)] = types.KeysAndAttributes{Keys: []map[string]types.AttributeValue{allocKey(i)}}
+		}
+
+		in := &dynamodb.BatchGetItemInput{RequestItems: requests}
+
+		return func() { fails[*dynamodb.BatchGetItemOutput](t)(c.BatchGetItem(context.Background(), in)) }
+	}},
 	{"TransactWriteItems", func(t *testing.T, c *client.Client, n int) func() {
 		items := make([]types.TransactWriteItem, n)
 		for i := range items {
@@ -262,7 +337,10 @@ func (op allocOp) measure(t *testing.T, size, n int) float64 {
 }
 
 // batched are the operations whose request carries a list of items.
-var batched = map[string]bool{"BatchWriteItem": true, "TransactWriteItems": true}
+var batched = map[string]bool{
+	"BatchWriteItem": true, "BatchWriteItemUnprocessed": true, "BatchGetItem": true, "BatchGetItemUnprocessed": true,
+	"TransactWriteItems": true,
+}
 
 // TestAllocationsDoNotGrow asserts, for every operation, that the client's cost depends on the
 // request and not on the table: a table twenty times larger allocates the same (the tolerance is

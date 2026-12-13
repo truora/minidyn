@@ -3,19 +3,8 @@ package server
 import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/truora/minidyn/capacity"
-	"github.com/truora/minidyn/core"
 	"github.com/truora/minidyn/internal/sdkmap"
 )
-
-// tableOrNil is the capacity.TableLookup of the client's tables. The caller must hold the client lock.
-func (c *Client) tableOrNil(name string) *core.Table {
-	table, err := c.getTable(name)
-	if err != nil {
-		return nil
-	}
-
-	return table
-}
 
 // wireConsumedList maps a per-table Consumed list (e.g. a WriteAccumulator's output) into the
 // server's JSON ConsumedCapacity slice. Returns nil when nothing is reported.
@@ -55,10 +44,4 @@ func applyWireBreakdown(cc *ConsumedCapacity, c *capacity.Consumed) {
 // CapacityUnits there, and the ConsumedCapacity reference marks the read and write fields optional.
 func wireCapacityEntry(units float64) Capacity {
 	return Capacity{CapacityUnits: aws.Float64(units)}
-}
-
-// wireConsumedSlice assembles the per-table ConsumedCapacity slice of batch and transactional reads from the
-// units aggregated per table, sorted by table name.
-func wireConsumedSlice(mode capacity.Mode, unitsByTable map[string]float64) []ConsumedCapacity {
-	return wireConsumedList(capacity.ConsumedByTable(mode, unitsByTable))
 }

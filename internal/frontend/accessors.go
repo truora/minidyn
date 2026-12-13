@@ -6,10 +6,10 @@ import (
 )
 
 // The methods of this file are transitional. The operations that have not moved into the engine yet
-// (Query, Scan and the batches) still run in the front ends, and need the lock, the tables and the
-// failure state; so do the old white-box tests of both front ends, which read those fields of the
-// Client before the engine held them. The package is internal, so no user can reach them. Each is
-// removed with the operation that needed it.
+// (Query and Scan) still run in the front ends, and need the lock, the tables and the failure state;
+// so do the old white-box tests of both front ends, which read those fields of the Client before the
+// engine held them. The package is internal, so no user can reach them. Each is removed with the
+// operation that needed it.
 
 // Lock takes the client lock.
 //
@@ -34,7 +34,8 @@ func (e *Engine) GetTable(name string) (*core.Table, error) { return e.getTable(
 
 // LockedTables returns the map of tables, by name, and not a copy of it. Callers must hold the lock.
 //
-// Transitional (#456): removed in PR 7.
+// Transitional (#456): removed in PR 7. Tests only use it since the batches moved into the engine (the
+// old tests of the front ends and the engine's own).
 func (e *Engine) LockedTables() map[string]*core.Table { return e.tables }
 
 // Tokens returns the ledger of ClientRequestTokens. Callers must hold the lock.
@@ -43,28 +44,12 @@ func (e *Engine) LockedTables() map[string]*core.Table { return e.tables }
 // (the deletion of the old mirrored tests) removes it.
 func (e *Engine) Tokens() *core.TransactTokens { return &e.tokens }
 
-// GlobalFailure returns the failure armed for every operation, nil when there is none. Callers must
-// hold the lock.
-//
-// Transitional (#456): removed in PR 7.
-func (e *Engine) GlobalFailure() error { return e.forceFailureErr }
-
 // FailureErrFor resolves the emulated error for an operation targeting the given table and index. A
 // global failure overrides everything; otherwise an index-scoped failure (when index is set) wins
 // over a table-wide one. Callers must hold the lock.
 //
 // Transitional (#456): removed in PR 7.
 func (e *Engine) FailureErrFor(table, index string) error { return e.failureErrFor(table, index) }
-
-// UnprocessedMatcher returns the predicate armed for the table, as SetUnprocessedMatcher got it.
-// Callers must hold the lock.
-//
-// Transitional (#456): removed in PR 7, when the batch operations move.
-func (e *Engine) UnprocessedMatcher(table string) (match any, ok bool) {
-	match, ok = e.unprocessedMatchers[table]
-
-	return match, ok
-}
 
 // LangInterpreter returns the interpreter of the expression language that every table shares. It
 // does not take the client lock, and ActivateDebug writes the Debug flag of the interpreter under

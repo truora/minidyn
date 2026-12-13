@@ -1,7 +1,13 @@
 # Allocations per operation, by toolchain. Regenerate the lines of yours with
 # go test ./aws-v2/client -run TestAllocationCounts -update
 # For another architecture: GOARCH=amd64 go test ./aws-v2/client -run TestAllocationCounts -update
-amd64-go1.27 BatchWriteItem 1377
+amd64-go1.27 BatchGetItem 756
+amd64-go1.27 BatchGetItemFirstEntryFails 250
+amd64-go1.27 BatchGetItemUnprocessed 653
+amd64-go1.27 BatchWriteItem 1050
+amd64-go1.27 BatchWriteItemDuplicate 304
+amd64-go1.27 BatchWriteItemFirstEntryFails 279
+amd64-go1.27 BatchWriteItemUnprocessed 860
 amd64-go1.27 DeleteItem 52
 amd64-go1.27 DeleteItemConditionFailed 34
 amd64-go1.27 GetItem 22
@@ -19,7 +25,13 @@ amd64-go1.27 TransactWriteItemsDuplicate 72
 amd64-go1.27 TransactWriteItemsReplay 85
 amd64-go1.27 UpdateItem 118
 amd64-go1.27 UpdateItemConditionFailed 55
-arm64-go1.27 BatchWriteItem 1377
+arm64-go1.27 BatchGetItem 756
+arm64-go1.27 BatchGetItemFirstEntryFails 250
+arm64-go1.27 BatchGetItemUnprocessed 653
+arm64-go1.27 BatchWriteItem 1050
+arm64-go1.27 BatchWriteItemDuplicate 304
+arm64-go1.27 BatchWriteItemFirstEntryFails 279
+arm64-go1.27 BatchWriteItemUnprocessed 860
 arm64-go1.27 DeleteItem 52
 arm64-go1.27 DeleteItemConditionFailed 34
 arm64-go1.27 GetItem 22

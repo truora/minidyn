@@ -17,9 +17,10 @@ type Options struct {
 }
 
 // Engine is the state of one in-memory DynamoDB and the operations that run over it, for a front end
-// to map its requests into. Every exported method takes the client lock itself, except the methods
-// whose names end in Locked and some transitional accessors of accessors.go. Each doc comment of
-// those says whether the caller must hold the lock; Lock and TryLock take it.
+// to map its requests into. Every exported method takes the client lock itself, except
+// UnprocessedMatcher, which a front end calls from the function a batch runs under the lock, and
+// some transitional accessors of accessors.go. Each doc comment of those says whether the caller
+// must hold the lock; Lock and TryLock take it.
 type Engine struct {
 	empty sdkmap.Empty
 
@@ -34,7 +35,9 @@ type Engine struct {
 	forceFailureErr  error
 	tableFailureErrs map[string]error
 	// unprocessedMatchers holds, per table, the predicate a front end armed with its own wire type.
-	// The engine never calls one: it only stores them until the batch operations move (#456).
+	// The engine never calls one: a batch calls the func(table, i) its front end passes, which reads
+	// the predicate back with UnprocessedMatcher, under the lock. The engine only tells a batch whether
+	// any is armed.
 	unprocessedMatchers  map[string]any
 	indexActivationDelay time.Duration
 
@@ -145,6 +148,15 @@ func (e *Engine) ClearUnprocessedMatchers() {
 	defer e.mu.Unlock()
 
 	clear(e.unprocessedMatchers)
+}
+
+// UnprocessedMatcher returns the predicate armed for the table, as SetUnprocessedMatcher got it. It
+// is for the func(table, i) a front end passes to a batch, which the engine calls under the lock, so
+// callers must hold the lock.
+func (e *Engine) UnprocessedMatcher(table string) (match any, ok bool) {
+	match, ok = e.unprocessedMatchers[table]
+
+	return match, ok
 }
 
 // SetClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems

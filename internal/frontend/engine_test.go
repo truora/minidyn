@@ -32,7 +32,7 @@ func TestNewEngineIsEmpty(t *testing.T) {
 
 	require.Empty(t, e.LockedTables())
 	require.Zero(t, e.Tokens().Len())
-	require.NoError(t, e.GlobalFailure())
+	require.NoError(t, e.FailureErrFor("orders", ""))
 	require.NotNil(t, e.LangInterpreter())
 	require.NotNil(t, e.Native(), "the engine starts with a native interpreter")
 }
@@ -139,7 +139,7 @@ func TestGlobalFailureFailsListTablesButNotTheTableOperations(t *testing.T) {
 	e := New(Options{})
 	e.SetFailure(errEmulated)
 
-	require.Equal(t, errEmulated, e.GlobalFailure())
+	require.Equal(t, errEmulated, e.FailureErrFor("orders", ""))
 
 	_, _, err := e.ListTables(nil, nil)
 	require.Equal(t, errEmulated, err, "ListTables names no table, so only the global failure applies to it")

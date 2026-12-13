@@ -7,8 +7,12 @@
 // Only a convention kept it true until the test of this package.
 //
 // A second test, in sharing_test.go, keeps the sharing real: aws-v2/client calls nothing in
-// internal/sdkmap that server does not call, directly or through other functions of the package,
-// and every exported function of internal/sdkmap is reachable from server. Its call graph counts
+// internal/sdkmap that server does not call, directly, through the engine functions of
+// internal/frontend that server reaches, or through other functions of the package, and every
+// exported function of internal/sdkmap is reachable from server the same way: an engine function
+// that server never reaches does not make what it calls count as reached. Methods are told apart
+// by their receiver type, and the methods of an unexported type count as reached once a reached
+// function builds a value of it (core calls them through an interface). Its call graph counts
 // what a function body calls, not what it names: a struct key or a field of another value is no
 // call, and a package-level function and a method of the same name are told apart. The same holds
 // for the engine of internal/frontend: aws-v2/client calls no method of it that server does not,

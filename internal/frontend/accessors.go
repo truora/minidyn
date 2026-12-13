@@ -6,10 +6,10 @@ import (
 )
 
 // The methods of this file are transitional. The operations that have not moved into the engine yet
-// (the item operations, Query, Scan, the batches and the transactions) still run in the front ends,
-// and need the lock, the tables and the failure state; so do the old white-box tests of both front
-// ends, which read those fields of the Client before the engine held them. The package is internal,
-// so no user can reach them. Each is removed with the operation that needed it.
+// (Query, Scan and the batches) still run in the front ends, and need the lock, the tables and the
+// failure state; so do the old white-box tests of both front ends, which read those fields of the
+// Client before the engine held them. The package is internal, so no user can reach them. Each is
+// removed with the operation that needed it.
 
 // Lock takes the client lock.
 //
@@ -39,7 +39,8 @@ func (e *Engine) LockedTables() map[string]*core.Table { return e.tables }
 
 // Tokens returns the ledger of ClientRequestTokens. Callers must hold the lock.
 //
-// Transitional (#456): removed in PR 7, when TransactWriteItems moves.
+// Transitional (#456): used by tests only, since TransactWriteItems moved into the engine; step 3
+// (the deletion of the old mirrored tests) removes it.
 func (e *Engine) Tokens() *core.TransactTokens { return &e.tokens }
 
 // GlobalFailure returns the failure armed for every operation, nil when there is none. Callers must

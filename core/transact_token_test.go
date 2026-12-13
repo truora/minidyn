@@ -371,3 +371,31 @@ func TestFingerprintTransactWriteDelimitsFields(t *testing.T) {
 		FingerprintTransactWrite([]TransactWriteOp{{Table: "ab", ConditionExpression: str("c")}}),
 		FingerprintTransactWrite([]TransactWriteOp{{Table: "a", ConditionExpression: str("bc")}}))
 }
+
+// The Index of an operation says which item of the request set it, which the grouping of the items
+// records already: it is not hashed.
+func TestFingerprintTransactWriteIgnoresTheIndex(t *testing.T) {
+	op := func(index int) TransactWriteOp {
+		return TransactWriteOp{Index: index, Kind: TransactItemPut, Table: "t", Item: map[string]*types.Item{"id": sItem("1")}}
+	}
+
+	require.Equal(t,
+		FingerprintTransactWriteItems([][]TransactWriteOp{{op(0)}}),
+		FingerprintTransactWriteItems([][]TransactWriteOp{{op(3)}}))
+}
+
+// An empty values map and a nil one hash the same: the front ends may map one for the other.
+func TestFingerprintTransactWriteTreatsEmptyAndNilMapsAlike(t *testing.T) {
+	op := func(item, values map[string]*types.Item) TransactWriteOp {
+		return TransactWriteOp{Kind: TransactItemPut, Table: "t", Item: item, Values: values}
+	}
+	one := "1"
+	key := map[string]*types.Item{"id": {S: &one}}
+
+	require.Equal(t,
+		FingerprintTransactWriteItems([][]TransactWriteOp{{op(key, nil)}}),
+		FingerprintTransactWriteItems([][]TransactWriteOp{{op(key, map[string]*types.Item{})}}))
+	require.Equal(t,
+		FingerprintTransactWriteItems([][]TransactWriteOp{{op(nil, nil)}}),
+		FingerprintTransactWriteItems([][]TransactWriteOp{{op(map[string]*types.Item{}, nil)}}))
+}

@@ -23,11 +23,20 @@ const msgIdempotentParameterMismatch = ""
 // is bound to.
 type Fingerprint [sha256.Size]byte
 
-// TransactWriteOp is one TransactWriteItems member as far as its idempotency fingerprint goes:
-// every field the request carries for it, apart from the call-level ReturnConsumedCapacity and
-// ReturnItemCollectionMetrics, which DynamoDB Local does not compare.
+// TransactWriteOp is one operation of a TransactWriteItems member: every field the request carries
+// for it, apart from the call-level ReturnConsumedCapacity and ReturnItemCollectionMetrics, which
+// DynamoDB Local does not compare. A front end maps its request once into a list of them, one per
+// operation a member sets, and the engine runs the request over that list.
+//
+// The idempotency fingerprint hashes every field but Index, which only says where the operation
+// goes in the request.
 type TransactWriteOp struct {
+	// Index is the position of the member of TransactItems that sets the operation. A member that
+	// sets no operation has none in the list, and one that sets several has one each. Every Index is
+	// less than the number of members, and the list is grouped by ascending Index.
+	Index int
 	Kind  TransactItemKind
+	// Table is the table as the request wrote it, a name or an ARN.
 	Table string
 	// Item is the item of a Put and the key of the other operations.
 	Item                                map[string]*types.Item

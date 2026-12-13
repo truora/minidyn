@@ -191,6 +191,67 @@ var allocOps = []allocOp{
 
 		return func() { mustDo[*TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
 	}},
+	{"TransactWriteItemsCancelled", func(t *testing.T, c *Client, _ int) func() {
+		in := &TransactWriteItemsInput{TransactItems: []TransactWriteItem{
+			{Put: &Put{TableName: aws.String(allocTable), Item: allocItem(3), ConditionExpression: aws.String("attribute_not_exists(pk)")}},
+			{Put: &Put{TableName: aws.String(allocTable), Item: allocItem(4)}},
+		}}
+
+		return func() { mustFail[*TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
+	}},
+	{"TransactWriteItemsDuplicate", func(t *testing.T, c *Client, _ int) func() {
+		in := &TransactWriteItemsInput{TransactItems: []TransactWriteItem{
+			{Put: &Put{TableName: aws.String(allocTable), Item: allocItem(3)}},
+			{Delete: &Delete{TableName: aws.String(allocTable), Key: allocKey(3)}},
+		}}
+
+		return func() { mustFail[*TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
+	}},
+	{"TransactWriteItemsReplay", func(t *testing.T, c *Client, _ int) func() {
+		in := &TransactWriteItemsInput{
+			ClientRequestToken: aws.String("alloc-token"),
+			TransactItems: []TransactWriteItem{
+				{Put: &Put{TableName: aws.String(allocTable), Item: allocItem(3)}},
+				{Put: &Put{TableName: aws.String(allocTable), Item: allocItem(4)}},
+			},
+		}
+
+		// the first call applies and remembers the token: every measured call replays it
+		mustDo[*TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in))
+
+		return func() { mustDo[*TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
+	}},
+	{"TransactGetItems", func(t *testing.T, c *Client, _ int) func() {
+		in := &TransactGetItemsInput{TransactItems: []TransactGetItem{
+			{Get: &Get{TableName: aws.String(allocTable), Key: allocKey(3)}},
+			{Get: &Get{TableName: aws.String(allocTable), Key: allocKey(4)}},
+		}}
+
+		return func() { mustDo[*TransactGetItemsOutput](t)(c.TransactGetItems(context.Background(), in)) }
+	}},
+	{"TransactGetItemsDuplicate", func(t *testing.T, c *Client, _ int) func() {
+		in := &TransactGetItemsInput{TransactItems: []TransactGetItem{
+			{Get: &Get{TableName: aws.String(allocTable), Key: allocKey(3)}},
+			{Get: &Get{TableName: aws.String(allocTable), Key: allocKey(3)}},
+		}}
+
+		return func() { mustFail[*TransactGetItemsOutput](t)(c.TransactGetItems(context.Background(), in)) }
+	}},
+	// The keys of the entries after the first that fails are never mapped: the count must not grow with them.
+	{"TransactGetItemsFirstEntryFails", func(t *testing.T, c *Client, _ int) func() {
+		in := &TransactGetItemsInput{TransactItems: make([]TransactGetItem, 10)}
+
+		for i := range in.TransactItems {
+			table := allocTable
+			if i == 0 {
+				table = "missing"
+			}
+
+			in.TransactItems[i] = TransactGetItem{Get: &Get{TableName: aws.String(table), Key: allocKey(i)}}
+		}
+
+		return func() { mustFail[*TransactGetItemsOutput](t)(c.TransactGetItems(context.Background(), in)) }
+	}},
 }
 
 // measure counts the allocations of op on a table of size items and a request of n items.

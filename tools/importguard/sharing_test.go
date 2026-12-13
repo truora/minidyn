@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -78,20 +79,55 @@ func declaredFuncs(files []*ast.File) map[string]bool {
 	return out
 }
 
-// exportedFuncs are the keys of the exported top-level functions of the package, and of its exported
-// methods: the names a front end can call.
+// exportedFuncs are the keys of the exported top-level functions of the package, and of the exported
+// methods of its exported types: the names a front end can call.
 func exportedFuncs(files []*ast.File) map[string]bool {
 	out := map[string]bool{}
 
 	for _, f := range files {
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.IsExported() {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.IsExported() && receiverExported(fd) {
 				out[funcKey(fd)] = true
 			}
 		}
 	}
 
 	return out
+}
+
+// receiverType is the identifier of the type that fd is a method of, "" for a function. The receiver of
+// a method of a generic type is written T[P] or T[P, Q].
+func receiverType(fd *ast.FuncDecl) *ast.Ident {
+	if fd.Recv == nil || len(fd.Recv.List) == 0 {
+		return nil
+	}
+
+	typ := fd.Recv.List[0].Type
+	if star, ok := typ.(*ast.StarExpr); ok {
+		typ = star.X
+	}
+
+	switch generic := typ.(type) {
+	case *ast.IndexExpr:
+		typ = generic.X
+	case *ast.IndexListExpr:
+		typ = generic.X
+	}
+
+	id, _ := typ.(*ast.Ident)
+
+	return id
+}
+
+// receiverExported reports whether fd is a function, or a method of an exported type.
+func receiverExported(fd *ast.FuncDecl) bool {
+	if fd.Recv == nil || len(fd.Recv.List) == 0 {
+		return true
+	}
+
+	id := receiverType(fd)
+
+	return id != nil && id.IsExported()
 }
 
 // internalCalls maps the key of each top-level function and method of the package to the keys of
@@ -189,21 +225,30 @@ func pkgCalls(files []*ast.File, funcs map[string]bool, path, field string) map[
 	out := map[string]bool{}
 
 	for _, f := range files {
-		local := importName(f, path)
-		if local == "" && field == "" {
-			continue
+		maps.Copy(out, callsIn(f, f, funcs, path, field))
+	}
+
+	return out
+}
+
+// callsIn is pkgCalls for the part of the file f that is node: only what node calls.
+func callsIn(f *ast.File, node ast.Node, funcs map[string]bool, path, field string) map[string]bool {
+	out := map[string]bool{}
+
+	local := importName(f, path)
+	if local == "" && field == "" {
+		return out
+	}
+
+	ast.Inspect(node, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if key := calledKey(sel, funcs, local, field); key != "" {
+				out[key] = true
+			}
 		}
 
-		ast.Inspect(f, func(n ast.Node) bool {
-			if sel, ok := n.(*ast.SelectorExpr); ok {
-				if key := calledKey(sel, funcs, local, field); key != "" {
-					out[key] = true
-				}
-			}
-
-			return true
-		})
-	}
+		return true
+	})
 
 	return out
 }
@@ -612,14 +657,160 @@ func h(e *frontend.Engine) {}
 // counts as set or read by server. That is only true while server calls everything aws-v2/client
 // calls there, so a function only aws-v2/client uses belongs in aws-v2/client.
 func TestAWSV2CallsNothingInSDKMapThatServerDoesNot(t *testing.T) {
-	got := unsharedCalls(
-		parseDir(t, repoRoot+"/internal/sdkmap"),
-		parseDir(t, repoRoot+"/server"),
-		parseDir(t, repoRoot+"/aws-v2/client"),
-		sdkmapPath, "",
-	)
+	sdkmapFiles := parseDir(t, repoRoot+"/internal/sdkmap")
+	reach := serverReachOfSDKMap(sdkmapFiles, parseDir(t, repoRoot+"/server"), parseDir(t, repoRoot+"/internal/frontend"))
+
+	var got []string
+
+	for fn := range pkgCalls(parseDir(t, repoRoot+"/aws-v2/client"), exportedFuncs(sdkmapFiles), sdkmapPath, "") {
+		if !reach[fn] {
+			got = append(got, displayName(fn))
+		}
+	}
+
+	slices.Sort(got)
 
 	require.Empty(t, got, "aws-v2/client calls these internal/sdkmap functions, which server never calls")
+}
+
+// serverReachOfSDKMap are the exported functions of internal/sdkmap that server reaches: the ones its
+// production files call, those that the functions of internal/frontend reached from server call (the
+// engine methods server calls, and what they call in turn), and what each of those calls inside
+// sdkmap. An engine function that server never reaches does not count: its sdkmap calls are as dead
+// as the function.
+func serverReachOfSDKMap(sdkmapFiles, serverFiles, frontendFiles []*ast.File) map[string]bool {
+	sdkmapFuncs := exportedFuncs(sdkmapFiles)
+	roots := pkgCalls(serverFiles, sdkmapFuncs, sdkmapPath, "")
+	reached := engineReach(serverFiles, frontendFiles)
+
+	for _, f := range frontendFiles {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && reached[typedKey(fd)] {
+				maps.Copy(roots, callsIn(f, fd, sdkmapFuncs, sdkmapPath, ""))
+			}
+		}
+	}
+
+	return reachable(roots, internalCalls(sdkmapFiles))
+}
+
+// typedKey names a function by its name and a method by its receiver type and name (Engine.Run), so
+// that two methods of one name on different types are two functions.
+func typedKey(fd *ast.FuncDecl) string {
+	if id := receiverType(fd); id != nil {
+		return id.Name + "." + fd.Name.Name
+	}
+
+	return fd.Name.Name
+}
+
+// engineReach are the typed keys of the functions and methods of internal/frontend that server
+// reaches: the methods of Engine it calls as x.engine.Name, the functions of the package it calls as
+// frontend.Name, and what they call. A method calls a
+// method of its own receiver (r.name), so of its own type. A method of an unexported type is not
+// called by name (core's walk calls the methods of transactRun through an interface), so the methods
+// of such a type count as reached once a reached function builds a value of it (&transactRun{...}).
+// It follows names, not types: a call through a field (r.e.name) or a value built other than by a
+// composite literal is not followed, which can only make the guards fail, never pass.
+func engineReach(serverFiles, frontendFiles []*ast.File) map[string]bool {
+	decls, edges, methodsOf := typedGraph(frontendFiles)
+
+	var queue []string
+
+	for name := range pkgCalls(serverFiles, exportedFuncs(frontendFiles), frontendPath, "engine") {
+		// a method server calls is one of Engine (x.engine.Name), a function one of the package (frontend.Name)
+		if method, ok := strings.CutPrefix(name, "."); ok {
+			name = "Engine." + method
+		}
+
+		queue = append(queue, name)
+	}
+
+	reached := map[string]bool{}
+
+	for len(queue) > 0 {
+		key := queue[0]
+		queue = queue[1:]
+
+		fd, ok := decls[key]
+		if !ok || reached[key] {
+			continue
+		}
+
+		reached[key] = true
+
+		queue = append(queue, edges[key]...)
+
+		for _, typ := range builtTypes(fd) {
+			queue = append(queue, methodsOf[typ]...)
+		}
+	}
+
+	return reached
+}
+
+// typedGraph indexes the functions and methods of the files by typed key, with the typed keys each
+// one mentions and the typed keys of the methods of each type.
+func typedGraph(files []*ast.File) (decls map[string]*ast.FuncDecl, edges, methodsOf map[string][]string) {
+	decls, edges, methodsOf = map[string]*ast.FuncDecl{}, map[string][]string{}, map[string][]string{}
+	declared := declaredFuncs(files)
+
+	for _, f := range files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok {
+				decls[typedKey(fd)] = fd
+
+				if id := receiverType(fd); id != nil {
+					methodsOf[id.Name] = append(methodsOf[id.Name], typedKey(fd))
+				}
+			}
+		}
+	}
+
+	for key, fd := range decls {
+		edges[key] = typedMentions(fd, declared)
+	}
+
+	return decls, edges, methodsOf
+}
+
+// typedMentions are the typed keys of the functions and methods fd mentions. mentions counts a method
+// only as r.name of fd's own receiver, so the method is one of fd's own type.
+func typedMentions(fd *ast.FuncDecl, declared map[string]bool) []string {
+	var out []string
+
+	for m := range mentions(fd, declared) {
+		name, ok := strings.CutPrefix(m, ".")
+		if !ok {
+			out = append(out, m)
+		} else if id := receiverType(fd); id != nil {
+			out = append(out, id.Name+"."+name)
+		}
+	}
+
+	return out
+}
+
+// builtTypes are the names of the types fd builds a value of with a composite literal (T{...} or
+// &T{...}).
+func builtTypes(fd *ast.FuncDecl) []string {
+	var out []string
+
+	if fd.Body == nil {
+		return out
+	}
+
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok {
+			if id, ok := lit.Type.(*ast.Ident); ok {
+				out = append(out, id.Name)
+			}
+		}
+
+		return true
+	})
+
+	return out
 }
 
 // orphans lists the exported functions (and methods) of the package at path, whose files are
@@ -643,16 +834,130 @@ func orphans(pkgFiles, serverFiles []*ast.File, path, field string) []string {
 	return out
 }
 
+// An exported method of an unexported type, such as one that satisfies an interface of core, is
+// not a name a front end can call, so it is not one of the package's exports. A generic type is
+// told by its name, whatever its type parameters: a method of Cache[K, V] is a method of an
+// exported type and one of run[T] is not.
+func TestExportedFuncsLeavesOutMethodsOfUnexportedTypes(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"a.go": `package frontend
+
+type Engine struct{}
+type run struct{}
+type Cache[K comparable, V any] struct{}
+type pool[T any] struct{}
+
+func New() *Engine                    { return nil }
+func (e *Engine) Reset()              {}
+func (r *run) Apply()                 {}
+func (r run) Target()                 {}
+func (c *Cache[K, V]) Get()           {}
+func (c Cache[K, V]) Len()            {}
+func (p *pool[T]) Take()              {}
+func (p pool[T]) Size()               {}
+func (e *Engine) unexported()         {}
+`,
+	})
+
+	require.Equal(t, map[string]bool{"New": true, ".Reset": true, ".Get": true, ".Len": true}, exportedFuncs(parseDir(t, dir)))
+}
+
 // The other half of the guard above: every exported function of internal/sdkmap is reached from
-// server, so none is dead code and none is only for aws-v2/client.
+// server, directly or through the engine of internal/frontend that server runs, so none is dead
+// code and none is only for aws-v2/client.
 func TestEverySDKMapFunctionIsReachableFromServer(t *testing.T) {
-	got := orphans(parseDir(t, repoRoot+"/internal/sdkmap"), parseDir(t, repoRoot+"/server"), sdkmapPath, "")
+	sdkmapFiles := parseDir(t, repoRoot+"/internal/sdkmap")
+	reach := serverReachOfSDKMap(sdkmapFiles, parseDir(t, repoRoot+"/server"), parseDir(t, repoRoot+"/internal/frontend"))
+
+	var got []string
+
+	for fn := range exportedFuncs(sdkmapFiles) {
+		if !reach[fn] {
+			got = append(got, displayName(fn))
+		}
+	}
+
+	slices.Sort(got)
 
 	require.Empty(t, got, "these internal/sdkmap functions are exported and server never reaches them")
 }
 
-// The positive control of the check above: a function nobody calls is reported, one reached through
-// another sdkmap function is not.
+// The positive control of serverReachOfSDKMap: what server calls, what an engine method that server
+// calls calls (and what that calls inside sdkmap), and nothing an engine method server never calls
+// reaches: a function only a dead engine method uses is dead too, and so is one only a method of
+// another type uses, though that method has the name of a reached one.
+func TestServerReachOfSDKMapFollowsOnlyTheEngineServerReaches(t *testing.T) {
+	sdkmap := writeFiles(t, map[string]string{
+		"a.go": `package sdkmap
+
+func Direct()      {}
+func ViaEngine()   { Deep() }
+func Deep()        {}
+func ViaDeadOne()  { DeepOfDead() }
+func DeepOfDead()  {}
+func ViaHelper()   {}
+func ViaRunner()   {}
+func ViaDeadRunner() {}
+func ViaCollision() {}
+func ViaCollisionWalk() {}
+func ViaCoincidence() {}
+func ViaPkgFunc() {}
+`,
+	})
+
+	frontend := writeFiles(t, map[string]string{
+		"e.go": `package frontend
+
+import "github.com/truora/minidyn/internal/sdkmap"
+
+type Engine struct{}
+
+func (e *Engine) Run()    { e.helper(); sdkmap.ViaEngine(); _ = &runner{}; pending := 1; _ = pending }
+func (e *Engine) helper() { sdkmap.ViaHelper() }
+
+func New() { sdkmap.ViaPkgFunc() }
+func (e *Engine) Dead()   { sdkmap.ViaDeadOne(); _ = &deadRunner{} }
+
+type runner struct{}
+type deadRunner struct{}
+
+func (r *runner) Apply()     { sdkmap.ViaRunner() }
+func (r *deadRunner) Walk()  { sdkmap.ViaDeadRunner() }
+
+// dead has a method named as Engine.Run, and pending is the name of a variable of Run: neither makes
+// its methods reached.
+type dead struct{}
+type pending struct{}
+
+func (d *dead) Run()     { sdkmap.ViaCollision() }
+func (d *dead) Walk()    { sdkmap.ViaCollisionWalk() }
+func (p *pending) Go()   { sdkmap.ViaCoincidence() }
+`,
+	})
+
+	server := writeFiles(t, map[string]string{
+		"s.go": `package server
+
+import (
+	"github.com/truora/minidyn/internal/frontend"
+	"github.com/truora/minidyn/internal/sdkmap"
+)
+
+func f()             { sdkmap.Direct() }
+func (c *Client) g() { c.engine.Run(); frontend.New() }
+`,
+	})
+
+	got := serverReachOfSDKMap(parseDir(t, sdkmap), parseDir(t, server), parseDir(t, frontend))
+
+	require.Equal(t, map[string]bool{"Direct": true, "ViaEngine": true, "Deep": true, "ViaHelper": true, "ViaRunner": true, "ViaPkgFunc": true}, got,
+		"Dead is never called by server, so what it and its runner call (ViaDeadOne, DeepOfDead, ViaDeadRunner) are not reached; "+
+			"the methods of the runner that Run builds are, as the engine calls them through an interface; a method of "+
+			"another type named as Run (ViaCollision, ViaCollisionWalk) and a type named as a variable (ViaCoincidence) are not")
+}
+
+// The positive control of orphans, which the engine guards use: a function nobody calls is reported,
+// one reached through another function of the package is not.
 func TestOrphansFindsAnExportedFunctionServerDoesNotReach(t *testing.T) {
 	sdkmap := writeFiles(t, map[string]string{
 		"a.go": `package sdkmap
@@ -722,6 +1027,7 @@ var testOnlyEngineMethods = map[string]string{
 	"TryLock":                 "transitional accessor: only the lock tests of the front ends call it",
 	"LangInterpreter":         "transitional accessor: only the old white-box tests read it",
 	"SetUseNativeInterpreter": "transitional accessor: only the old white-box tests call it",
+	"Tokens":                  "transitional accessor: only the token tests read it since the transactions moved",
 }
 
 // unexpectedOrphans compares the orphans with the allowlists: unlisted are the orphans that no list
@@ -817,8 +1123,8 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// The positive control of the check above: it reports a function only the client calls, follows
-// calls inside sdkmap, and ignores test files and a different package under the same name.
+// The positive control of unsharedCalls, which the engine guards use: it reports a function only the
+// client calls, follows calls inside the package, and ignores test files and a different package under the same name.
 func TestUnsharedCallsFindsWhatOnlyTheClientCalls(t *testing.T) {
 	sdkmap := writeFiles(t, map[string]string{
 		"a.go": `package sdkmap

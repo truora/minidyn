@@ -2626,46 +2626,6 @@ func TestEmulateUnprocessedItemsStickyAndClear(t *testing.T) {
 	c.Empty(out.UnprocessedItems[tableName])
 }
 
-func TestValidateTransactGetItems(t *testing.T) {
-	c := require.New(t)
-	fd := NewClient()
-	id := map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: "1"}}
-
-	// nil input is a no-op.
-	c.NoError(validateTransactGetItemsShape(nil))
-
-	// empty TransactItems.
-	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{}))
-
-	// too many items.
-	const overLimit = 101
-
-	c.Error(validateTransactGetItemsShape(&dynamodb.TransactGetItemsInput{
-		TransactItems: make([]dynamodbtypes.TransactGetItem, overLimit),
-	}))
-
-	// missing Get: an entry error, which answers before the mode (#319).
-	_, entryErr, itemErr := validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
-		TransactItems: []dynamodbtypes.TransactGetItem{{Get: nil}},
-	})
-	c.Error(entryErr)
-	c.NoError(itemErr)
-
-	// non-existent table, and an empty table name, which is one: item errors, which answer after
-	// the mode and the failure.
-	_, entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
-		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String("ghost"), Key: id}}},
-	})
-	c.NoError(entryErr)
-	c.Error(itemErr)
-
-	_, entryErr, itemErr = validateTransactGetItems(fd, &dynamodb.TransactGetItemsInput{
-		TransactItems: []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: aws.String(""), Key: id}}},
-	})
-	c.NoError(entryErr)
-	c.Error(itemErr)
-}
-
 func TestEmulateFailureForTableTransactWriteAtomic(t *testing.T) {
 	c := require.New(t)
 	client := NewClient()

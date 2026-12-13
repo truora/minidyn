@@ -55,6 +55,12 @@ func MapConditionCheckError(err error, empty Empty) error {
 	return &smithy.GenericAPIError{Code: "ValidationException", Message: err.Error()}
 }
 
+// TransactionCanceledMessage is a TransactionCanceledException with a message and no cancellation
+// reasons, which is how DynamoDB Local answers a TransactGetItems whose key has the wrong type.
+func TransactionCanceledMessage(message string) error {
+	return &ddbtypes.TransactionCanceledException{Message: aws.String(message)}
+}
+
 // TransactionCanceled is the TransactionCanceledException for the items that failed. empty is
 // what the item of a reason becomes when it is empty. cancel must not be nil.
 func TransactionCanceled(cancel *core.TransactCancellation, empty Empty) error {

@@ -1104,7 +1104,7 @@ func TestQueryAndScanTakeTheClientLock(t *testing.T) {
 		t.Run(name+" waits", func(t *testing.T) {
 			e := ordersEngine(t, sdkmap.EmptyAsNil)
 
-			e.Lock()
+			e.mu.Lock()
 
 			done := make(chan struct{})
 
@@ -1115,12 +1115,12 @@ func TestQueryAndScanTakeTheClientLock(t *testing.T) {
 
 			select {
 			case <-done:
-				e.Unlock()
+				e.mu.Unlock()
 				t.Fatal("the operation returned while the client lock was held")
 			case <-time.After(50 * time.Millisecond):
 			}
 
-			e.Unlock()
+			e.mu.Unlock()
 
 			select {
 			case <-done:
@@ -1128,8 +1128,8 @@ func TestQueryAndScanTakeTheClientLock(t *testing.T) {
 				t.Fatal("the operation did not return after the client lock was released")
 			}
 
-			require.True(t, e.TryLock(), "the operation released the lock")
-			e.Unlock()
+			require.True(t, e.mu.TryLock(), "the operation released the lock")
+			e.mu.Unlock()
 		})
 	}
 }
@@ -1141,9 +1141,9 @@ func TestSearchLoadAndDoneRunUnderTheClientLock(t *testing.T) {
 
 	seen := map[string]bool{}
 	held := func(where string) {
-		locked := !e.TryLock()
+		locked := !e.mu.TryLock()
 		if !locked {
-			e.Unlock()
+			e.mu.Unlock()
 		}
 
 		seen[where] = locked

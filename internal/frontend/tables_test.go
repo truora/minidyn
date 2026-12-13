@@ -40,10 +40,10 @@ func requireError(t *testing.T, err error, code, message string) {
 func putItem(t *testing.T, e *Engine, table, id string) {
 	t.Helper()
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	tbl, err := e.GetTable(table)
+	tbl, err := e.getTable(table)
 	require.NoError(t, err)
 
 	_, err = tbl.Put(&types.PutItemInput{Item: map[string]*types.Item{"id": {S: new(id)}, "user": {S: new("u1")}}})
@@ -56,10 +56,10 @@ func putItem(t *testing.T, e *Engine, table, id string) {
 func indexCount(t *testing.T, e *Engine, table, index string) int {
 	t.Helper()
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	tbl, err := e.GetTable(table)
+	tbl, err := e.getTable(table)
 	require.NoError(t, err)
 
 	res, err := tbl.SearchData(core.QueryInput{Index: index, Scan: true, ScanIndexForward: true})
@@ -72,10 +72,10 @@ func indexCount(t *testing.T, e *Engine, table, index string) int {
 func itemCount(t *testing.T, e *Engine, table string) int {
 	t.Helper()
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	tbl, err := e.GetTable(table)
+	tbl, err := e.getTable(table)
 	require.NoError(t, err)
 
 	return len(tbl.Data)
@@ -374,9 +374,9 @@ func TestResetRemovesTheTablesAndTheTokens(t *testing.T) {
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
 
-	e.Lock()
-	e.Tokens().Remember(new("token"), core.Fingerprint{})
-	e.Unlock()
+	e.mu.Lock()
+	e.tokens.Remember(new("token"), core.Fingerprint{})
+	e.mu.Unlock()
 
 	e.Reset()
 
@@ -384,10 +384,10 @@ func TestResetRemovesTheTablesAndTheTokens(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, names)
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	require.Zero(t, e.Tokens().Len())
+	require.Zero(t, e.tokens.Len())
 }
 
 func TestResetForgetsTheNativeRegistrationsAndClearTableKeepsThem(t *testing.T) {
@@ -431,9 +431,9 @@ func TestTableOperationsCheckInOrder(t *testing.T) {
 		e := New(Options{})
 
 		// no request can create a table with an invalid name; the lock holder plants one
-		e.Lock()
-		e.LockedTables()["a"] = core.NewTable("a")
-		e.Unlock()
+		e.mu.Lock()
+		e.tables["a"] = core.NewTable("a")
+		e.mu.Unlock()
 
 		_, err := e.CreateTable(createRequest("a"))
 		requireError(t, err, "ValidationException", "Invalid table/index name")

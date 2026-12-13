@@ -16,16 +16,14 @@ import (
 
 // #250: the interpreter settings are shared with every table, so a setting changed after
 // CreateTable reaches existing tables, and registering native expressions does not race.
-// The server has no public interpreter knobs, so these tests drive the Client's fields.
+// The server has no public interpreter knobs, so these tests drive the Client's engine.
 
 func TestSettingsChangedAfterCreateTableReachTable(t *testing.T) {
 	c := NewClient()
 
 	lockTestTable(t, c, "main")
 
-	c.engine.Lock()
-	c.engine.LangInterpreter().Debug = true
-	c.engine.Unlock()
+	c.engine.ActivateDebug()
 
 	require.True(t, c.engine.LockedTables()["main"].LangInterpreter.Debug)
 }
@@ -36,10 +34,7 @@ func TestNativeRegistrationAfterCreateTableTakesEffect(t *testing.T) {
 
 	lockTestTable(t, c, "main")
 
-	c.engine.Lock()
-	c.engine.SetUseNativeInterpreter(true)
-	c.engine.LockedTables()["main"].UseNativeInterpreter = true
-	c.engine.Unlock()
+	c.engine.ActivateNativeInterpreter()
 
 	c.engine.Native().AddMatcher("main", interpreter.ExpressionTypeConditional, "always_false", func(_, _ map[string]*types.Item) bool {
 		return false
@@ -59,9 +54,7 @@ func TestNativeRegistrationRacesOperations(t *testing.T) {
 
 	lockTestTable(t, c, "main")
 
-	c.engine.Lock()
 	c.engine.LockedTables()["main"].UseNativeInterpreter = true
-	c.engine.Unlock()
 
 	native := c.engine.Native()
 	native.AddMatcher("main", interpreter.ExpressionTypeConditional, "ok", func(_, _ map[string]*types.Item) bool { return true })
@@ -150,9 +143,7 @@ func TestDeleteTableDropsNativeRegistrations(t *testing.T) {
 	require.True(t, hasNative(c, "kept"))
 
 	lockTestTable(t, c, "gone")
-	c.engine.Lock()
 	c.engine.LockedTables()["gone"].UseNativeInterpreter = true
-	c.engine.Unlock()
 
 	_, err = c.PutItem(ctx, &PutItemInput{
 		TableName:           aws.String("gone"),
@@ -260,10 +251,8 @@ func TestCustomInterpreterKeepsSyntaxChecks(t *testing.T) {
 
 	lockTestTable(t, c, "main")
 
-	c.engine.Lock()
 	c.engine.LockedTables()["main"].NativeInterpreter = fake
 	c.engine.LockedTables()["main"].UseNativeInterpreter = true
-	c.engine.Unlock()
 
 	_, err := c.PutItem(ctx, &PutItemInput{
 		TableName:           aws.String("main"),

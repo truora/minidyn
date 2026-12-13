@@ -30,23 +30,34 @@ func TestNewEngineIsEmpty(t *testing.T) {
 	require.Empty(t, names)
 	require.Nil(t, last)
 
-	require.Empty(t, e.LockedTables())
-	require.Zero(t, e.Tokens().Len())
+	require.Empty(t, e.tables)
+	require.Zero(t, e.tokens.Len())
 	require.NoError(t, e.failureErrFor("orders", ""))
-	require.NotNil(t, e.LangInterpreter())
+	require.NotNil(t, e.langInterpreter)
 	require.NotNil(t, e.Native(), "the engine starts with a native interpreter")
 }
 
-func TestTryLockReportsAHeldLock(t *testing.T) {
+// The accessors that remain for the old tests of the front ends hand out the lock, the map of tables
+// and the ledger of the engine itself, not copies. This is the only test of the engine that calls them.
+func TestTransitionalAccessorsExposeTheStateOfTheEngine(t *testing.T) {
 	e := New(Options{})
+	tables := e.LockedTables()
+
+	_, err := e.CreateTable(createRequest("orders"))
+	require.NoError(t, err)
+	require.Same(t, e.tables["orders"], tables["orders"], "the map handed out before is the one the engine adds to")
 
 	require.True(t, e.TryLock(), "a free lock is taken")
-	require.False(t, e.TryLock(), "a held lock is not")
+	require.False(t, e.mu.TryLock(), "the accessor took the lock of the engine")
+	require.False(t, e.TryLock(), "a held lock is not taken")
 
 	e.Unlock()
 
-	require.True(t, e.TryLock(), "Unlock frees it")
-	e.Unlock()
+	require.True(t, e.mu.TryLock(), "Unlock released the lock of the engine")
+	e.mu.Unlock()
+
+	require.Same(t, e.tables["orders"], e.LockedTables()["orders"])
+	require.Same(t, &e.tokens, e.Tokens())
 }
 
 // TestEveryOperationTakesTheClientLock holds the lock, starts each public operation in a goroutine
@@ -97,7 +108,7 @@ func TestEveryOperationTakesTheClientLock(t *testing.T) {
 
 				arm(e)
 
-				e.Lock()
+				e.mu.Lock()
 
 				started := make(chan struct{})
 				done := make(chan struct{})
@@ -115,12 +126,12 @@ func TestEveryOperationTakesTheClientLock(t *testing.T) {
 
 				select {
 				case <-done:
-					e.Unlock()
+					e.mu.Unlock()
 					t.Fatal("the operation returned while the client lock was held")
 				case <-time.After(50 * time.Millisecond):
 				}
 
-				e.Unlock()
+				e.mu.Unlock()
 
 				select {
 				case <-done:
@@ -128,8 +139,8 @@ func TestEveryOperationTakesTheClientLock(t *testing.T) {
 					t.Fatal("the operation did not return after the client lock was released")
 				}
 
-				require.True(t, e.TryLock(), "the operation released the lock")
-				e.Unlock()
+				require.True(t, e.mu.TryLock(), "the operation released the lock")
+				e.mu.Unlock()
 			})
 		}
 	}
@@ -261,20 +272,20 @@ func TestClientRequestTokenClockMovesTheLedger(t *testing.T) {
 	token := new("token")
 	fingerprint := core.Fingerprint{}
 
-	e.Lock()
-	e.Tokens().Remember(token, fingerprint)
+	e.mu.Lock()
+	e.tokens.Remember(token, fingerprint)
 
-	replay, err := e.Tokens().Check(token, fingerprint)
-	e.Unlock()
+	replay, err := e.tokens.Check(token, fingerprint)
+	e.mu.Unlock()
 
 	require.NoError(t, err)
 	require.True(t, replay, "the token is inside its window")
 
 	clock.now = clock.now.Add(11 * time.Minute)
 
-	e.Lock()
-	replay, err = e.Tokens().Check(token, fingerprint)
-	e.Unlock()
+	e.mu.Lock()
+	replay, err = e.tokens.Check(token, fingerprint)
+	e.mu.Unlock()
 
 	require.NoError(t, err)
 	require.False(t, replay, "the window is measured with the clock of the engine")
@@ -293,11 +304,11 @@ func TestIndexActivationDelayReachesTheTablesThatExistAndThoseCreatedLater(t *te
 	_, err = e.CreateTable(createRequest("after"))
 	require.NoError(t, err)
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	require.Equal(t, 3*time.Second, e.LockedTables()["before"].IndexActivationDelay)
-	require.Equal(t, 3*time.Second, e.LockedTables()["after"].IndexActivationDelay)
+	require.Equal(t, 3*time.Second, e.tables["before"].IndexActivationDelay)
+	require.Equal(t, 3*time.Second, e.tables["after"].IndexActivationDelay)
 }
 
 func TestInterpreterKnobs(t *testing.T) {
@@ -306,25 +317,25 @@ func TestInterpreterKnobs(t *testing.T) {
 	_, err := e.CreateTable(createRequest("before"))
 	require.NoError(t, err)
 
-	require.False(t, e.LangInterpreter().Debug)
+	require.False(t, e.langInterpreter.Debug)
 	e.ActivateDebug()
-	require.True(t, e.LangInterpreter().Debug)
+	require.True(t, e.langInterpreter.Debug)
 
-	e.Lock()
-	require.False(t, e.LockedTables()["before"].UseNativeInterpreter)
-	e.Unlock()
+	e.mu.Lock()
+	require.False(t, e.tables["before"].UseNativeInterpreter)
+	e.mu.Unlock()
 
 	e.ActivateNativeInterpreter()
 
 	_, err = e.CreateTable(createRequest("after"))
 	require.NoError(t, err)
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	require.True(t, e.LockedTables()["before"].UseNativeInterpreter, "a table that exists is switched")
-	require.True(t, e.LockedTables()["after"].UseNativeInterpreter, "so is one created later")
-	require.True(t, e.LockedTables()["after"].LangInterpreter.Debug, "the tables share the interpreter of the engine")
+	require.True(t, e.tables["before"].UseNativeInterpreter, "a table that exists is switched")
+	require.True(t, e.tables["after"].UseNativeInterpreter, "so is one created later")
+	require.True(t, e.tables["after"].LangInterpreter.Debug, "the tables share the interpreter of the engine")
 }
 
 func TestSetNativeInterpreterReplacesTheOneOfEveryTable(t *testing.T) {
@@ -341,33 +352,33 @@ func TestSetNativeInterpreterReplacesTheOneOfEveryTable(t *testing.T) {
 
 	require.Same(t, own, e.Native())
 
-	e.Lock()
-	require.Same(t, own, e.LockedTables()["before"].NativeInterpreter)
-	require.Same(t, own, e.LockedTables()["after"].NativeInterpreter)
-	e.Unlock()
+	e.mu.Lock()
+	require.Same(t, own, e.tables["before"].NativeInterpreter)
+	require.Same(t, own, e.tables["after"].NativeInterpreter)
+	e.mu.Unlock()
 
 	e.SetNativeInterpreter(plainInterpreter{})
 	require.Nil(t, e.Native(), "an Interpreter that is not a *interpreter.Native has nothing to register on")
 }
 
-func TestSetUseNativeInterpreterIsForTheTablesCreatedFromNow(t *testing.T) {
+func TestCreateTableTakesTheNativeFlagOfTheEngine(t *testing.T) {
 	e := New(Options{})
 
 	_, err := e.CreateTable(createRequest("before"))
 	require.NoError(t, err)
 
-	e.Lock()
-	e.SetUseNativeInterpreter(true)
-	e.Unlock()
+	e.mu.Lock()
+	e.useNativeInterpreter = true
+	e.mu.Unlock()
 
 	_, err = e.CreateTable(createRequest("after"))
 	require.NoError(t, err)
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	require.False(t, e.LockedTables()["before"].UseNativeInterpreter)
-	require.True(t, e.LockedTables()["after"].UseNativeInterpreter)
+	require.False(t, e.tables["before"].UseNativeInterpreter)
+	require.True(t, e.tables["after"].UseNativeInterpreter)
 }
 
 func TestGetTable(t *testing.T) {
@@ -376,13 +387,13 @@ func TestGetTable(t *testing.T) {
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	table, err := e.GetTable("orders")
+	table, err := e.getTable("orders")
 	require.NoError(t, err)
 	require.Equal(t, "orders", table.Name)
 
-	_, err = e.GetTable("ghost")
+	_, err = e.getTable("ghost")
 	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
 }

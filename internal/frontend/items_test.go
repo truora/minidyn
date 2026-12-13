@@ -1012,10 +1012,10 @@ func TestSingleItemOperationsBillTheCapacityAsked(t *testing.T) {
 func countOf(t *testing.T, e *Engine, table, id string) int {
 	t.Helper()
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	tbl, err := e.GetTable(table)
+	tbl, err := e.getTable(table)
 	require.NoError(t, err)
 
 	n := 0
@@ -1044,7 +1044,7 @@ func TestSingleItemOperationsTakeTheClientLock(t *testing.T) {
 		t.Run(name+" waits", func(t *testing.T) {
 			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
 
-			e.Lock()
+			e.mu.Lock()
 
 			done := make(chan struct{})
 
@@ -1055,12 +1055,12 @@ func TestSingleItemOperationsTakeTheClientLock(t *testing.T) {
 
 			select {
 			case <-done:
-				e.Unlock()
+				e.mu.Unlock()
 				t.Fatal("the operation returned while the client lock was held")
 			case <-time.After(50 * time.Millisecond):
 			}
 
-			e.Unlock()
+			e.mu.Unlock()
 
 			select {
 			case <-done:
@@ -1068,8 +1068,8 @@ func TestSingleItemOperationsTakeTheClientLock(t *testing.T) {
 				t.Fatal("the operation did not return after the client lock was released")
 			}
 
-			require.True(t, e.TryLock(), "the operation released the lock")
-			e.Unlock()
+			require.True(t, e.mu.TryLock(), "the operation released the lock")
+			e.mu.Unlock()
 		})
 	}
 }
@@ -1083,9 +1083,9 @@ func TestLoadAndDoneRunUnderTheClientLock(t *testing.T) {
 
 	// held says the lock is taken, as the engine took it, without keeping it
 	held := func(where string) {
-		locked := !e.TryLock()
+		locked := !e.mu.TryLock()
 		if !locked {
-			e.Unlock()
+			e.mu.Unlock()
 		}
 
 		seen[where] = locked

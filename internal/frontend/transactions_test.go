@@ -583,7 +583,7 @@ func TestTransactWriteTokenIsKeptOnlyOnSuccess(t *testing.T) {
 			require.True(t, stored(t, e, "pokemons", id))
 		}
 
-		require.Zero(t, e.Tokens().Len())
+		require.Zero(t, e.tokens.Len())
 	})
 }
 
@@ -611,7 +611,7 @@ func TestTransactWriteTokenExpires(t *testing.T) {
 	requireIdempotentMismatch(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "3")}, withToken("tok")).err)
 
 	e.Reset()
-	require.Zero(t, e.Tokens().Len())
+	require.Zero(t, e.tokens.Len())
 }
 
 // A repeat bills read capacity (the API reference), DynamoDB Local does too: two reads of the item the
@@ -1193,7 +1193,7 @@ func TestTransactWriteNativeExpressionsOverTheSizeLimit(t *testing.T) {
 func TestTransactWriteTakesTheClientLockAndLoadsUnderIt(t *testing.T) {
 	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
 
-	e.Lock()
+	e.mu.Lock()
 
 	done := make(chan struct{})
 
@@ -1205,12 +1205,12 @@ func TestTransactWriteTakesTheClientLockAndLoadsUnderIt(t *testing.T) {
 
 	select {
 	case <-done:
-		e.Unlock()
+		e.mu.Unlock()
 		t.Fatal("the transaction returned while the client lock was held")
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	e.Unlock()
+	e.mu.Unlock()
 
 	select {
 	case <-done:
@@ -1218,15 +1218,15 @@ func TestTransactWriteTakesTheClientLockAndLoadsUnderIt(t *testing.T) {
 		t.Fatal("the transaction did not return after the client lock was released")
 	}
 
-	require.True(t, e.TryLock(), "the transaction released the lock")
-	e.Unlock()
+	require.True(t, e.mu.TryLock(), "the transaction released the lock")
+	e.mu.Unlock()
 
 	held := false
 
 	_, err := e.TransactWriteItems(&TransactWrite{Items: 1}, func() []core.TransactWriteOp {
-		held = !e.TryLock()
+		held = !e.mu.TryLock()
 		if !held {
-			e.Unlock()
+			e.mu.Unlock()
 		}
 
 		return []core.TransactWriteOp{tput(0, "pokemons", "2")}
@@ -1599,9 +1599,9 @@ func TestTransactGetReadsAndBills(t *testing.T) {
 
 	t.Run("load, key and done run under the lock, load and done once", func(t *testing.T) {
 		held := func() bool {
-			locked := !e.TryLock()
+			locked := !e.mu.TryLock()
 			if !locked {
-				e.Unlock()
+				e.mu.Unlock()
 			}
 
 			return locked
@@ -1628,7 +1628,7 @@ func TestTransactGetReadsAndBills(t *testing.T) {
 	t.Run("the engine takes the client lock", func(t *testing.T) {
 		e := seeded(t)
 
-		e.Lock()
+		e.mu.Lock()
 
 		done := make(chan struct{})
 
@@ -1640,12 +1640,12 @@ func TestTransactGetReadsAndBills(t *testing.T) {
 
 		select {
 		case <-done:
-			e.Unlock()
+			e.mu.Unlock()
 			t.Fatal("the transaction returned while the client lock was held")
 		case <-time.After(50 * time.Millisecond):
 		}
 
-		e.Unlock()
+		e.mu.Unlock()
 
 		select {
 		case <-done:

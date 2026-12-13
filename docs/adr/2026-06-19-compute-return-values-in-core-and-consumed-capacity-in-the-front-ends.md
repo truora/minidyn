@@ -79,6 +79,14 @@ use: Gap (#243).
 **Neutral.** A `ReturnValues` rule in a front end, or capacity logic in `core`,
 is a review finding.
 
+**Update 2026-12-13 (#482):** the consumed capacity moved into
+`internal/frontend`, one family of operations per PR of #456 and every operation
+as of #482. The front ends map only the wire shape of it
+(`server/capacity.go`, `aws-v2/client/capacity.go`); `core` still computes
+`ReturnValues` and never bills. See
+[`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
+D12 in `docs/architecture.md` states it.
+
 ## References
 
 - `core/table.go`, `capacity/`, `server/capacity.go`, `aws-v2/client/capacity.go`

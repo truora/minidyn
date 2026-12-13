@@ -33,12 +33,6 @@ func (c *Client) setTableFailureCondition(table, index string, err error) {
 	c.engine.SetTableFailure(table, index, err)
 }
 
-// failureErrFor resolves the emulated error for an operation targeting the given
-// table and index. Callers must hold the client lock.
-func (c *Client) failureErrFor(table, index string) error {
-	return c.engine.FailureErrFor(table, index)
-}
-
 // setUnprocessedMatcher installs a predicate that marks matching sub-requests of a
 // batch operation on tableName as unprocessed. A nil match clears the predicate for
 // that table.
@@ -70,21 +64,6 @@ func (c *Client) setClientRequestTokenClock(now func() time.Time) {
 
 func (c *Client) setIndexActivationDelay(delay time.Duration) {
 	c.engine.SetIndexActivationDelay(delay)
-}
-
-// Table helpers
-
-// checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the
-// first check of the request after an emulated failure (D13), ahead of its expressions and the
-// lookup of the table. A table ARN is checked as DynamoDB Local does (#348), and a null name, which
-// only raw JSON sends, is not the same as an empty one (#417).
-func checkTableName(name *string) error {
-	return mapKnownError(core.ValidateTableReferenceOf(name))
-}
-
-// getTable returns the named table. Callers must hold the client lock.
-func (c *Client) getTable(tableName string) (*core.Table, error) {
-	return c.engine.GetTable(tableName)
 }
 
 // CreateTable creates a new table in the in-memory engine.
@@ -356,179 +335,132 @@ func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutp
 
 // Query searches items by key condition and optional filter.
 func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
-
 	input = sdkmap.WithTableARN(input, func(in *QueryInput) **string { return &in.TableName })
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after the search
-	// answered (#243).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-
-	if ferr := c.failureErrFor(aws.ToString(input.TableName), aws.ToString(input.IndexName)); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
-	}
-
-	table, err := c.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, err
-	}
-
-	// After the Limit and the index, which Local looks at first (#242).
-	if presentErr := mapKnownError(table.ValidateSearchPresent(core.SearchPresent{
-		Limit: int64(aws.ToInt32(input.Limit)), LimitSet: input.Limit != nil, Index: aws.ToString(input.IndexName),
-		NamesEmpty: core.EmptyMap(input.ExpressionAttributeNames), ValuesEmpty: core.EmptyMap(input.ExpressionAttributeValues),
-		Sent: core.AnySent(input.KeyConditionExpression, input.FilterExpression, input.ProjectionExpression),
-	})); presentErr != nil {
-		return nil, presentErr
-	}
-
-	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
-	if input.ScanIndexForward == nil {
-		input.ScanIndexForward = aws.Bool(true)
-	}
-
-	res, err := table.SearchData(core.QueryInput{
-		Index:                     aws.ToString(input.IndexName),
-		ExpressionAttributeValues: mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
-		Aliases:                   input.ExpressionAttributeNames,
-		ExclusiveStartKey:         mapAttributeValueMapToTypes(input.ExclusiveStartKey),
-		KeyConditionExpression:    aws.ToString(input.KeyConditionExpression),
-		FilterExpression:          aws.ToString(input.FilterExpression),
-		ProjectionExpression:      aws.ToString(input.ProjectionExpression),
-		EmptyExpressions:          core.EmptySearchExpressions(input.KeyConditionExpression, input.FilterExpression, input.ProjectionExpression),
-		Select:                    string(input.Select),
-		ConsistentRead:            aws.ToBool(input.ConsistentRead),
-		Limit:                     int64(aws.ToInt32(input.Limit)),
-		LimitSet:                  input.Limit != nil,
-		ScanIndexForward:          aws.ToBool(input.ScanIndexForward),
-		TrackRead:                 mode != capacity.ModeNone,
-		Legacy: types.LegacyParameters{
-			ConditionalOperator: input.ConditionalOperator != "",
-			KeyConditions:       len(input.KeyConditions) > 0,
-			QueryFilter:         len(input.QueryFilter) > 0,
-			AttributesToGet:     len(input.AttributesToGet) > 0,
+	req := frontend.Search{
+		Request: frontend.Request{
+			Table:                  input.TableName,
+			ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+			NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+			ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
+			ExpressionSent:         core.AnySent(input.KeyConditionExpression, input.FilterExpression, input.ProjectionExpression),
 		},
-	})
-	if err != nil {
-		return nil, mapKnownError(err)
+		Index:          aws.ToString(input.IndexName),
+		Limit:          int64(aws.ToInt32(input.Limit)),
+		LimitSet:       input.Limit != nil,
+		ConsistentRead: aws.ToBool(input.ConsistentRead),
 	}
 
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
+	load := func() core.QueryInput {
+		// the caller's input gets the default, as it always did (#460)
+		if input.ScanIndexForward == nil {
+			input.ScanIndexForward = aws.Bool(true)
+		}
+
+		return core.QueryInput{
+			Index:                     req.Index,
+			ExpressionAttributeValues: mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
+			Aliases:                   input.ExpressionAttributeNames,
+			ExclusiveStartKey:         mapAttributeValueMapToTypes(input.ExclusiveStartKey),
+			KeyConditionExpression:    aws.ToString(input.KeyConditionExpression),
+			FilterExpression:          aws.ToString(input.FilterExpression),
+			ProjectionExpression:      aws.ToString(input.ProjectionExpression),
+			EmptyExpressions:          core.EmptySearchExpressions(input.KeyConditionExpression, input.FilterExpression, input.ProjectionExpression),
+			Select:                    string(input.Select),
+			ConsistentRead:            req.ConsistentRead,
+			Limit:                     req.Limit,
+			LimitSet:                  req.LimitSet,
+			ScanIndexForward:          aws.ToBool(input.ScanIndexForward),
+			Legacy: types.LegacyParameters{
+				ConditionalOperator: input.ConditionalOperator != "",
+				KeyConditions:       len(input.KeyConditions) > 0,
+				QueryFilter:         len(input.QueryFilter) > 0,
+				AttributesToGet:     len(input.AttributesToGet) > 0,
+			},
+		}
 	}
 
-	out := &QueryOutput{
-		Count:            int32(len(res.Items)),
-		ScannedCount:     int32(res.ScannedCount),
-		LastEvaluatedKey: mapTypesMapToAttributeValue(res.LastEvaluatedKey),
+	// the page is mapped under the client lock: its items may be the stored ones
+	var out *QueryOutput
+
+	done := func(res frontend.SearchResult) {
+		out = &QueryOutput{
+			Count:            int32(len(res.Items)),
+			ScannedCount:     int32(res.ScannedCount),
+			LastEvaluatedKey: mapTypesMapToAttributeValue(res.LastEvaluatedKey),
+			ConsumedCapacity: toWireConsumed(res.Consumed),
+		}
+
+		if input.Select != ddbtypes.SelectCount {
+			out.Items = mapTypesSliceToAttributeValue(res.Items)
+		}
 	}
 
-	if input.Select != ddbtypes.SelectCount {
-		out.Items = mapTypesSliceToAttributeValue(res.Items)
-	}
+	err := c.engine.Query(&req, load, done)
 
-	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
-			mode,
-			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			res, aws.ToBool(input.ConsistentRead),
-		))
-	}
-
-	return out, nil
+	return out, err
 }
 
 // Scan iterates items (optionally filtered) and returns a page of results.
 func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
-
 	input = sdkmap.WithTableARN(input, func(in *ScanInput) **string { return &in.TableName })
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after the search
-	// answered (#243).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-
-	if ferr := c.failureErrFor(aws.ToString(input.TableName), aws.ToString(input.IndexName)); ferr != nil {
-		return nil, ferr
-	}
-
-	if err := checkTableName(input.TableName); err != nil {
-		return nil, err
-	}
-
-	table, err := c.getTable(aws.ToString(input.TableName))
-	if err != nil {
-		return nil, err
-	}
-
-	// After the index, which Local looks at first (#242).
-	if presentErr := mapKnownError(table.ValidateSearchPresent(core.SearchPresent{
-		Scan: true, Index: aws.ToString(input.IndexName),
-		NamesEmpty: core.EmptyMap(input.ExpressionAttributeNames), ValuesEmpty: core.EmptyMap(input.ExpressionAttributeValues),
-		Sent: core.AnySent(input.FilterExpression, input.ProjectionExpression),
-	})); presentErr != nil {
-		return nil, presentErr
-	}
-
-	// Core checks the whole request, in DynamoDB's order, before it reads an item (#242).
-	res, err := table.SearchData(core.QueryInput{
-		Index:                     aws.ToString(input.IndexName),
-		ExpressionAttributeValues: mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
-		Aliases:                   input.ExpressionAttributeNames,
-		ExclusiveStartKey:         mapAttributeValueMapToTypes(input.ExclusiveStartKey),
-		FilterExpression:          aws.ToString(input.FilterExpression),
-		ProjectionExpression:      aws.ToString(input.ProjectionExpression),
-		EmptyExpressions:          core.EmptySearchExpressions(nil, input.FilterExpression, input.ProjectionExpression),
-		Select:                    string(input.Select),
-		ConsistentRead:            aws.ToBool(input.ConsistentRead),
-		Limit:                     int64(aws.ToInt32(input.Limit)),
-		LimitSet:                  input.Limit != nil,
-		Scan:                      true,
-		Segment:                   input.Segment,
-		TotalSegments:             input.TotalSegments,
-		ScanIndexForward:          true,
-		TrackRead:                 mode != capacity.ModeNone,
-		Legacy: types.LegacyParameters{
-			ConditionalOperator: input.ConditionalOperator != "",
-			ScanFilter:          len(input.ScanFilter) > 0,
-			AttributesToGet:     len(input.AttributesToGet) > 0,
+	req := frontend.Search{
+		Request: frontend.Request{
+			Table:                  input.TableName,
+			ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+			NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
+			ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
+			ExpressionSent:         core.AnySent(input.FilterExpression, input.ProjectionExpression),
 		},
-	})
-	if err != nil {
-		return nil, mapKnownError(err)
+		Index:          aws.ToString(input.IndexName),
+		ConsistentRead: aws.ToBool(input.ConsistentRead),
 	}
 
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
+	load := func() core.QueryInput {
+		return core.QueryInput{
+			Index:                     req.Index,
+			ExpressionAttributeValues: mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
+			Aliases:                   input.ExpressionAttributeNames,
+			ExclusiveStartKey:         mapAttributeValueMapToTypes(input.ExclusiveStartKey),
+			FilterExpression:          aws.ToString(input.FilterExpression),
+			ProjectionExpression:      aws.ToString(input.ProjectionExpression),
+			EmptyExpressions:          core.EmptySearchExpressions(nil, input.FilterExpression, input.ProjectionExpression),
+			Select:                    string(input.Select),
+			ConsistentRead:            req.ConsistentRead,
+			Limit:                     int64(aws.ToInt32(input.Limit)),
+			LimitSet:                  input.Limit != nil,
+			Scan:                      true,
+			Segment:                   input.Segment,
+			TotalSegments:             input.TotalSegments,
+			ScanIndexForward:          true,
+			Legacy: types.LegacyParameters{
+				ConditionalOperator: input.ConditionalOperator != "",
+				ScanFilter:          len(input.ScanFilter) > 0,
+				AttributesToGet:     len(input.AttributesToGet) > 0,
+			},
+		}
 	}
 
-	out := &ScanOutput{
-		Count:            int32(len(res.Items)),
-		ScannedCount:     int32(res.ScannedCount),
-		LastEvaluatedKey: mapTypesMapToAttributeValue(res.LastEvaluatedKey),
+	// the page is mapped under the client lock: its items may be the stored ones
+	var out *ScanOutput
+
+	done := func(res frontend.SearchResult) {
+		out = &ScanOutput{
+			Count:            int32(len(res.Items)),
+			ScannedCount:     int32(res.ScannedCount),
+			LastEvaluatedKey: mapTypesMapToAttributeValue(res.LastEvaluatedKey),
+			ConsumedCapacity: toWireConsumed(res.Consumed),
+		}
+
+		if input.Select != ddbtypes.SelectCount {
+			out.Items = mapTypesSliceToAttributeValue(res.Items)
+		}
 	}
 
-	if input.Select != ddbtypes.SelectCount {
-		out.Items = mapTypesSliceToAttributeValue(res.Items)
-	}
+	err := c.engine.Scan(&req, load, done)
 
-	if mode != capacity.ModeNone {
-		out.ConsumedCapacity = toWireConsumed(capacity.ForSearch(
-			mode,
-			aws.ToString(input.TableName), aws.ToString(input.IndexName), table.IndexKind(aws.ToString(input.IndexName)),
-			res, aws.ToBool(input.ConsistentRead),
-		))
-	}
-
-	return out, nil
+	return out, err
 }
 
 // malformedWriteRequest is the shape check of a write request: DynamoDB rejects a WriteRequest that
@@ -799,12 +731,6 @@ func mapTypesSliceToAttributeValue(items []map[string]*types.Item) []map[string]
 	}
 
 	return out
-}
-
-// mapKnownError is sdkmap.MapKnownError, with the empty item an error carries as nil, as server
-// answers.
-func mapKnownError(err error) error {
-	return sdkmap.MapKnownError(err, sdkmap.EmptyAsNil)
 }
 
 func toStringPtrMap(in map[string]string) map[string]*string {

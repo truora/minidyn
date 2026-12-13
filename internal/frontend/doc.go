@@ -18,7 +18,7 @@
 // through internal/sdkmap, never the client package service/dynamodb, so that server and the wasm
 // build do not depend on the SDK client. A test under tools/importguard keeps it that way.
 //
-// A few exported methods are transitional (see the accessors file): the operations that have not
-// moved yet, and the old white-box tests, still need the lock, the tables and the failure state.
-// They are removed when the last operation moves (#456).
+// A few exported methods are transitional (see the accessors file): the old white-box tests of the
+// front ends still read the lock, the tables, the token ledger and the interpreters from a Client.
+// No operation calls them. They are removed with those tests (#456).
 package frontend

@@ -37,7 +37,7 @@ aws-v2/client  (in-memory client)          server  (httptest-friendly server)
       │  SDK types → types.*                       │  generated requests.go → types.*
       └────────────────────┬───────────────────────┘
                   internal/frontend.Engine  (the tables, the client lock (D7), the test
-                           │                 knobs (D13), the table, single-item, transaction and batch operations)
+                           │                 knobs (D13), every operation)
                        core.Table   (storage, keys, indexes, validation, writes)
                            │
                      interpreter    (Language: Match, Update, Project;
@@ -47,15 +47,15 @@ aws-v2/client  (in-memory client)          server  (httptest-friendly server)
 
 internal/sdkmap  (types.* ↔ the SDK's element types, SDK errors, table references and the
                   consumed-capacity loop, shared by both front ends and the engine)
-capacity  (SDK-free consumed-capacity math, shared by both front ends)
+capacity  (SDK-free consumed-capacity math, used by the engine and internal/sdkmap; the front ends map its Consumed)
 types     (internal item form types.Item, errors, types.WithDetail)
 ```
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks, and what a request sent as `{}`, which the engine cannot see after the mapping (`frontend.Request`). No placeholder check is left in a front end: the engine runs the empty-map check (`core.ValidateEmptyAttributeMaps`) of PutItem, DeleteItem and GetItem before the table lookup, with GetItem's `core.ValidateReadNamesNeedProjection`, and the one of each TransactGetItems item after that item's table lookup; PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>The exported test knobs (D13), each a call of the engine (`EmulateUnprocessedItems` too, which hands the engine its predicate as an `any`), except `SetItemCollectionMetrics` of `aws-v2/client`, which stores an `atomic.Pointer` in the adapter</li><li>`ReturnConsumedCapacity` of Query and Scan (D12); the single-item operations, the transactions and the batches bill it in the engine and the front end maps the result</li><li>Mapping `types.Error` to SDK errors for the operations that have not moved (`mapKnownError`, a call of `sdkmap.MapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`, in `internal/sdkmap` when it is mapping code, or in `internal/frontend` when it is state or an operation over the tables. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks, and what a request sent as `{}`, which the engine cannot see after the mapping (`frontend.Request`). No placeholder check is left in a front end: the engine runs the empty-map check (`core.ValidateEmptyAttributeMaps`) of PutItem, DeleteItem and GetItem before the table lookup, with GetItem's `core.ValidateReadNamesNeedProjection`, and the one of each TransactGetItems item after that item's table lookup; PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`; a Query and a Scan pass the engine the same flags (`frontend.Search`) and it runs the failure, table name, table, Limit, index and empty-map checks (`core.Table.ValidateSearchPresent`) before the front end maps the values and the start key of the request</li><li>The exported test knobs (D13), each a call of the engine (`EmulateUnprocessedItems` too, which hands the engine its predicate as an `any`), except `SetItemCollectionMetrics` of `aws-v2/client`, which stores an `atomic.Pointer` in the adapter</li><li>`ReturnConsumedCapacity`: every operation bills it in the engine (D12) and the front end maps the result</li><li>`ScannedCount` of an aws-v2 `Query` or `Scan` that does not fit an int32, answered with an SDK error (`scannedCountOverflow`); the engine does not know the limit</li></ul> | Hold behavior that the other front end also needs. Put that in `core`, in `internal/sdkmap` when it is mapping code, or in `internal/frontend` when it is state or an operation over the tables. |
 | `internal/sdkmap` | Mapping code both front ends share: `types.*` to the SDK's element types and back (table descriptions, items, indexes), `MapKnownError`, `MapConditionCheckError`, the `TransactionCanceledException` builder, the table-reference helpers, the consumed-capacity loop | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (only `service/dynamodb/types`). See D2. |
-| `internal/frontend` | The `Engine` each front end's `Client` holds: the tables, the client lock (D7), failure emulation, the unprocessed-items predicates, the `ClientRequestToken` clock and the index activation delay, the `ClientRequestToken` ledger, the interpreters (D13), the table operations (`CreateTable`, `UpdateTable`, `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`, `Reset`), the single-item operations (`PutItem`, `GetItem`, `UpdateItem`, `DeleteItem`), the transactions (`TransactWriteItems`, `TransactGetItems`: the request-level checks, the token ledger, the walk of the items, the capacity and the cancellation reasons) and the batches (`BatchWriteItem`, `BatchGetItem`: the shape and count checks, the validation of the whole batch before any write, the sorted walk of the tables, the unprocessed requests and keys as indexes, the capacity) over `core` and `types` values, returning finished SDK errors through `internal/sdkmap`. The operations that have not moved (Query and Scan) still run in the front ends, through a few transitional accessors | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (it imports `service/dynamodb/types` directly, and `internal/sdkmap` does too). Hold a request or a response in a front end's shape. See D2. |
+| `internal/frontend` | The `Engine` each front end's `Client` holds: the tables, the client lock (D7), failure emulation, the unprocessed-items predicates, the `ClientRequestToken` clock and the index activation delay, the `ClientRequestToken` ledger, the interpreters (D13), the table operations (`CreateTable`, `UpdateTable`, `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`, `Reset`), the single-item operations (`PutItem`, `GetItem`, `UpdateItem`, `DeleteItem`), the searches (`Query`, `Scan`: the checks before the table is read, the page, the capacity), the transactions (`TransactWriteItems`, `TransactGetItems`: the request-level checks, the token ledger, the walk of the items, the capacity and the cancellation reasons) and the batches (`BatchWriteItem`, `BatchGetItem`: the shape and count checks, the validation of the whole batch before any write, the sorted walk of the tables, the unprocessed requests and keys as indexes, the capacity) over `core` and `types` values, returning finished SDK errors through `internal/sdkmap`. Every operation has moved; a few transitional accessors remain for the old white-box tests of the front ends | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (it imports `service/dynamodb/types` directly, and `internal/sdkmap` does too). Hold a request or a response in a front end's shape. See D2. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -128,8 +128,8 @@ ADRs for the layers:
     (`MapKnownError`, `MapConditionCheckError`, the
     `TransactionCanceledException` builder), the table-reference helpers and the
     consumed-capacity loop. The engine that runs an operation, `internal/frontend`,
-    holds the state of a `Client` and, so far, the table, single-item,
-    transaction and batch operations; Query and Scan move into it in the next PRs of #456. The
+    holds the state of a `Client` and every operation: the table,
+    single-item, transaction, batch and search operations (#456). The
     engine takes a request in two parts, so that a request that fails an early
     check is not mapped (D13's order) and the request stays on the front end's
     stack: a `frontend.Request` with what the checks before the table read, and a
@@ -827,10 +827,10 @@ ADRs for the layers:
     request would fail: after the table, the condition and the evaluation of
     an update. `Put`, `Update` and `Delete` run
     `core.ValidateReturnConsumedCapacity` right before they write, and the
-    engine (`GetItem`, `BatchGetItem`, `TransactGetItems`) or the front ends
-    (`Query`, `Scan`) report it after the read has answered (D12). A
-    `BatchWriteItem` reports it right before its writes, and a
-    `TransactWriteItems` once its writes and
+    engine reports it after the read has answered (`GetItem`, `Query`,
+    `Scan`, `BatchGetItem`, `TransactGetItems`) (D12). A `BatchWriteItem`
+    reports it right before its writes, and a `TransactWriteItems` once its
+    writes and
     conditions have passed, before it commits (#448).
   - UpdateItem, PutItem and DeleteItem: the names or values sent with no
     expression come before the legacy parameters, and a legacy parameter next
@@ -909,13 +909,14 @@ ADRs for the layers:
     `Table.GetItem`, and the keys of a `TransactGetItems` go through
     `Table.CheckedKeyOf`, so they use the same key check.
   - `ResourceNotFoundException` comes from `core` for a missing index and for
-    a missing table (`core.TableNotFoundError`); the front ends map it with
-    `mapKnownError`.
+    a missing table (`core.TableNotFoundError`); the engine maps it with
+    `sdkmap.MapKnownError`.
   - `ErrUnsupportedFeature` is what `Native` returns when nothing is
     registered, which drives the `Match` fallback. `Language` returns it for an
     attribute type it cannot evaluate.
-  - Each front end's `mapKnownError` (`server/client.go`,
-    `aws-v2/client/mapper.go`) turns a `types.Error` into the SDK error.
+  - The engine turns a `types.Error` into the SDK error with
+    `sdkmap.MapKnownError`, with the `Empty` option of its front end; the front
+    ends have no mapping of errors of their own left.
   - Build a failed condition with `core.ConditionalCheckFailed`. With
     `ReturnValuesOnConditionCheckFailure=ALL_OLD` it attaches a copy of the
     existing item, and nothing when the item is missing. `Put`, `Update`,
@@ -1018,9 +1019,9 @@ ADRs for the layers:
   - Each front end's `Client` holds one `internal/frontend.Engine`, and the
     engine has one `sync.Mutex`, the client lock. A public operation takes it
     once at the top and calls `core` directly. It does not call other locked
-    public methods. An operation that lives in the engine takes the lock
-    itself; one that still lives in a front end takes it through the
-    transitional `Engine.Lock` and `Engine.Unlock`.
+    public methods. Every operation lives in the engine and takes the lock
+    itself; only the old white-box tests of the front ends take it from
+    outside, through the transitional `Engine.Lock` and `Engine.Unlock`.
   - `core.Table` and the interpreter do no locking. The exceptions are
     `interpreter/language_cache.go`, whose four expression caches
     (placeholders, conditions, updates, projections) each have their own
@@ -1047,8 +1048,7 @@ ADRs for the layers:
     `GetItem`, `UpdateItem`, `DeleteItem`), the transactions
     (`TransactWriteItems`, `TransactGetItems`) and the knobs are methods of the
     engine, which takes the lock itself, as do the batches (`BatchWriteItem`,
-    `BatchGetItem`); `Query` and `Scan` are still in the front ends (they move
-    in the next PRs of #456).
+    `BatchGetItem`) and the searches (`Query`, `Scan`).
   - The functions that a front end hands to an operation of the
     engine (`load`, `key` and `keys`, which map the request, `done`, which
     maps the answer, and a batch's `unprocessed`) are front-end code that the
@@ -1086,17 +1086,19 @@ ADRs for the layers:
     #345) is a field of each client's engine, used under the lock; `Reset`
     clears it.
   - The engine exports a few transitional accessors (`Lock`, `Unlock`,
-    `TryLock`, `GetTable`, `LockedTables`, `Tokens`, `FailureErrFor`,
-    `LangInterpreter`, `SetUseNativeInterpreter`) for the operations that have
-    not moved (Query and Scan) and for the white-box tests of the front ends.
-    The transactions and the batches needed none of them (the batches took
-    away `GlobalFailure`; `UnprocessedMatcher` stays, no longer transitional,
-    for the closures a front end hands a batch), so `Tokens` and
-    `LockedTables` are now used by tests only (the old tests of the front ends
-    and the engine's own); they go when the last tests that read them are
-    rewritten. A caller of an accessor
-    that reads state, `GetTable` among them, holds the lock. They are removed
-    when the last operation moves.
+    `TryLock`, `GetTable`, `LockedTables`, `Tokens`, `LangInterpreter`,
+    `SetUseNativeInterpreter`) for the white-box tests of the front ends. Every
+    operation has moved into the engine and none of them calls an accessor:
+    the transactions and the batches needed none (the batches took away
+    `GlobalFailure`; `UnprocessedMatcher` stays, no longer transitional, for
+    the closures a front end hands a batch), and Query and Scan, the last to
+    move, took away `FailureErrFor`, the one that only they used. The
+    front ends keep no unexported copy of `failureErrFor`, `getTable` or
+    `checkTableName` either. The old tests that read the lock, the tables, the
+    ledger (`Tokens`) or the interpreters from a `Client` still call the
+    accessors; PR 7 and step 3, which deletes those tests, remove them. A
+    caller of an accessor that reads state, `GetTable` among them, holds the
+    lock outside single-goroutine tests.
   - An exception to "the engine owns the state": aws-v2's
     `itemCollectionMetrics` is adapter state, not engine state. It stays in the
     aws-v2 `Client`, as an `atomic.Pointer` that `SetItemCollectionMetrics`
@@ -1308,30 +1310,33 @@ ADRs for the layers:
       calls `core`, but an invalid one, which Local ignores, is rejected only
       when nothing else fails (#243): `Put`, `Update` and `Delete` report it
       themselves (`core.ValidateReturnConsumedCapacity`) after the condition
-      and the evaluation of the update, right before they write, and the engine
-      (`GetItem`, `BatchGetItem`, `TransactGetItems`) or the front end
-      (`Query`, `Scan`) reports it after a read has answered without error. A
+      and the evaluation of the update, right before they write, and the
+      engine reports it after a read (`GetItem`, `Query`, `Scan`,
+      `BatchGetItem`, `TransactGetItems`) has answered without error. A
       `BatchWriteItem` reports it after the whole batch validated, right
       before the writes, and a
       `TransactWriteItems` after its writes and conditions passed, before
       they are committed (the undo log rewinds them; a `ClientRequestToken`
       replay is rejected by it too, as its answer reports capacity) (#448).
-      The two transactions and the two batches bill in the engine (PRs 6 and 5
-      of #456): the front end passes the text of the mode and maps the
+      The two transactions and the two batches bill in the engine (#479
+      and #480): the front end passes the text of the mode and maps the
       `[]*capacity.Consumed` back. A BatchWriteItem sizes each request before
       it applies it (`capacity.WriteTarget` and `capacity.WriteAccumulator`),
       and a BatchGetItem bills the stored item of each key it did not leave
       unprocessed (`capacity.ConsumedByTable`);
     - the front ends map the wire shape of it (`server/capacity.go`,
-      `aws-v2/client/capacity.go`), and bill a
-      `Query` or `Scan` from the items `SearchData` read
+      `aws-v2/client/capacity.go`). A `Query` or `Scan` bills in the engine
+      too (#482), from the items `SearchData` read
       (`SearchResult.ReadItems` and `FetchedItems`, asked for with
-      `QueryInput.TrackRead`) through `capacity.ForSearch`;
+      `QueryInput.TrackRead`, which the engine sets) through
+      `capacity.ForSearch`, and hands the front end the
+      `*capacity.Consumed` with the page;
     - it never changes what `core` returns.
 - **Check:** does capacity logic appear in `core`? Does a `ReturnValues` rule
   appear in a front end?
 - **ADRs:** [`2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md`](adr/2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md),
-  [`2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md`](adr/2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md)
+  [`2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md`](adr/2026-12-09-validate-the-last-front-end-checks-in-core-in-locals-order.md),
+  [`2026-12-10-share-front-end-logic-in-internal-packages.md`](adr/2026-12-10-share-front-end-logic-in-internal-packages.md)
 
 ### D13. Test knobs are front-end state
 

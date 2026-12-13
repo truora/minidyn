@@ -655,7 +655,12 @@ func h(e *frontend.Engine) {}
 
 // Code in internal/sdkmap is a surface package of tools/parity-surface: a field it sets or reads
 // counts as set or read by server. That is only true while server calls everything aws-v2/client
-// calls there, so a function only aws-v2/client uses belongs in aws-v2/client.
+// calls there, so a function only aws-v2/client uses belongs in aws-v2/client. The engine of
+// internal/frontend runs for server as it does for aws-v2/client, so what the engine functions that
+// server reaches call of internal/sdkmap (the error mappers, since the operations moved into it)
+// counts as called by server (serverReachOfSDKMap).
+// That relies on TestAWSV2CallsNothingInTheEngineThatServerDoesNot, which bounds the calls that only
+// aws-v2/client makes of the engine to the four interpreter knobs listed in awsOnlyEngineMethods.
 func TestAWSV2CallsNothingInSDKMapThatServerDoesNot(t *testing.T) {
 	sdkmapFiles := parseDir(t, repoRoot+"/internal/sdkmap")
 	reach := serverReachOfSDKMap(sdkmapFiles, parseDir(t, repoRoot+"/server"), parseDir(t, repoRoot+"/internal/frontend"))
@@ -1029,6 +1034,9 @@ var testOnlyEngineMethods = map[string]string{
 	"SetUseNativeInterpreter": "transitional accessor: only the old white-box tests call it",
 	"Tokens":                  "transitional accessor: only the token tests read it since the transactions moved",
 	"LockedTables":            "transitional accessor: only tests read it since the batches moved",
+	"GetTable":                "transitional accessor: only tests look a table up since Query and Scan moved",
+	"Lock":                    "transitional accessor: only tests take the lock since Query and Scan moved",
+	"Unlock":                  "transitional accessor: only tests release the lock since Query and Scan moved",
 }
 
 // unexpectedOrphans compares the orphans with the allowlists: unlisted are the orphans that no list

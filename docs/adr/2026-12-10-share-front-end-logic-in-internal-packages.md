@@ -83,10 +83,10 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   native interpreters (D13). The table operations (`CreateTable`,
   `UpdateTable`, `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`,
   `ClearAllTables`, `Reset`), the single-item operations (`PutItem`, `GetItem`,
-  `UpdateItem`, `DeleteItem`), the transactions (`TransactWriteItems`,
-  `TransactGetItems`) and the batches (`BatchWriteItem`, `BatchGetItem`) run in
-  it. No operation of the engine leaves the lock to its caller: a batch applies
-  its requests itself.
+  `UpdateItem`, `DeleteItem`), the searches (`Query`, `Scan`), the transactions
+  (`TransactWriteItems`, `TransactGetItems`) and the batches (`BatchWriteItem`,
+  `BatchGetItem`) run in it. No operation of the engine leaves the lock to its
+  caller: a batch applies its requests itself.
   It takes and returns `core` and `types` values; each front end maps its
   request into them (`aws-v2/client` keeps the mappers of `CreateTable` and
   `UpdateTable`, which take `*dynamodb.X`) and maps the description, the item or
@@ -184,9 +184,23 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   makes no call. `core.BatchGetEntry` gained three exported fields for this
   (`AttributesToGet`, `ConsistentRead` and `Unprocessed`); `core` is public API
   and `tools/apisurface` does not cover it, so the addition is recorded here.
-  The operations that have not moved (Query and Scan) still run in the front
-  ends, and reach the lock, the tables and the failure state through a few
-  exported accessors of the engine. Each says in its doc comment that it is
+  `Query` and `Scan` take a `frontend.Search` (a `Request` with the index, the
+  `Limit` of a Query and `ConsistentRead`), a `load` that returns the
+  `core.QueryInput` and a `done` that maps the `frontend.SearchResult`, the
+  page and its `*capacity.Consumed`, under the lock. The engine runs the
+  emulated failure (the one of the index, for a request that names one), the
+  table name, the table and `core.Table.ValidateSearchPresent` (the Limit of a
+  Query, the index, the maps sent as `{}`), and only then calls `load`, which
+  maps the values and the start key once, where the old code mapped them. It
+  sets `TrackRead` of that input, searches, reports an invalid
+  `ReturnConsumedCapacity`, the last check, and then bills the items read. A
+  Query writes the default of `ScanIndexForward` into the caller's input inside
+  `load`, as it always did (#460), and the error that `aws-v2/client` answers
+  for a `ScannedCount` that does not fit an int32 stays in its `done` function:
+  the engine does not know that limit, and `server` has no such check. Every
+  operation has moved. A few exported accessors of the engine remain for the old white-box tests of the
+  front ends, which read the lock, the tables, the token ledger and the
+  interpreters from a `Client`. Each says in its doc comment that it is
   transitional (#456) and is removed in the last PR of the series; they live
   under `internal/`, so no user can call them. A front end keeps at its
   boundary what it showed its callers and the
@@ -266,26 +280,22 @@ of `server` is tested instead of kept by habit.
 **Negative.** A third place to look when a change touches the SDK shapes, and a
 rule to remember: a mapper whose result a caller can see in one front end only
 must not be unified without a decision (the differential test and the pin tests
-of both front ends fail if it is). Only a thin `mapKnownError` wrapper is left
-in each front end at this PR, so that the many call sites of the operations that
-have not moved do not change; it is removed when the engine takes the calls.
+of both front ends fail if it is).
 
 **Neutral.** The public API is unchanged, and so are the allocation counts of
 `TestAllocationCounts`. D2's Gap (#243, #275) is not closed by this change: the
 engine is what removes the duplicated orchestration, one family of operations
 per PR. D7 and D13 are amended where the state, the lock and the test knobs
 move into it (the table operations first); D12 is amended as the consumed
-capacity moves (the single-item operations, the transactions and the batches
-bill in the engine).
+capacity moves (every operation bills in the engine).
 
-**Negative, of the engine.** Until the last operation moves, a front end's
-unmoved operations and the old white-box tests go through transitional
-accessors of the engine, which makes the lock and the failure state reachable
-from outside the engine. The accessors are in `internal/`, documented as
-transitional, and removed with the operations that need them. A front end keeps
-a thin unexported method for a few of them (`failureErrFor`, `getTable`) so
-that the many call sites of the unmoved operations do not change in the same
-PR.
+**Negative, of the engine.** Until the old white-box tests are gone, they go
+through transitional accessors of the engine, which makes the lock, the tables,
+the token ledger and the interpreters reachable from outside the engine. The
+accessors are in `internal/`, documented as transitional, and removed with the
+tests that need them. No operation calls one: a front end keeps no unexported copy of
+`failureErrFor`, `getTable` or `checkTableName`, and no wrapper of the error
+mappers of `sdkmap`.
 
 ## References
 
@@ -294,8 +304,9 @@ PR.
 - `tools/importguard/guard_test.go` — the SDK client is not a dependency
 - `tools/importguard/sharing_test.go` — `aws-v2/client` calls nothing of the shared packages that `server` does not
 - `tools/parity-surface/surface.go` — `surfacePackages`
-- `docs/architecture.md` — D2, D7, D13
+- `docs/architecture.md` — D2, D7, D12, D13
 - [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](2026-06-18-keep-test-knobs-in-the-front-end-clients.md) — amended: the knob state moves into the engine; the meaning and check points of each knob stand
 - [`2026-11-11-hold-one-client-lock-per-public-operation.md`](2026-11-11-hold-one-client-lock-per-public-operation.md) — amended: the lock moves into the engine; one lock per public operation stands
+- [`2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md`](2026-06-19-compute-return-values-in-core-and-consumed-capacity-in-the-front-ends.md) — amended: consumed capacity is computed in the engine; core still never bills
 - [`2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md`](2025-12-22-put-shared-behavior-in-core-behind-two-symmetric-front-ends.md)
 - #456

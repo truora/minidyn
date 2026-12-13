@@ -47,6 +47,17 @@ func allocItem(i int) map[string]types.AttributeValue {
 	return it
 }
 
+// allocWideValues is an ExpressionAttributeValues of n entries, ":v0" to ":v<n-1>".
+func allocWideValues(n int) map[string]types.AttributeValue {
+	values := make(map[string]types.AttributeValue, n)
+
+	for i := range n {
+		values[":v"+strconv.Itoa(i)] = num(i)
+	}
+
+	return values
+}
+
 func awsClient(t *testing.T, size int) *client.Client {
 	t.Helper()
 
@@ -171,6 +182,94 @@ var allocOps = []allocOp{
 		}
 
 		return func() { ok[*dynamodb.QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryConsumedCapacity", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.QueryInput{
+			TableName:                 aws.String(allocTable),
+			KeyConditionExpression:    aws.String("pk = :p"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":p": str("p0")},
+			ReturnConsumedCapacity:    types.ReturnConsumedCapacityTotal,
+		}
+
+		return func() { ok[*dynamodb.QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryFilterLimit", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.QueryInput{
+			TableName:              aws.String(allocTable),
+			KeyConditionExpression: aws.String("pk = :p"),
+			FilterExpression:       aws.String("n > :n"),
+			Limit:                  aws.Int32(5),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":p": str("p0"),
+				":n": num(2),
+			},
+		}
+
+		return func() { ok[*dynamodb.QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryMissingTable", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.QueryInput{
+			TableName:                 aws.String("missing"),
+			KeyConditionExpression:    aws.String("pk = :p"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":p": str("p0")},
+		}
+
+		return func() { fails[*dynamodb.QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryInvalidKeyCondition", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.QueryInput{
+			TableName:                 aws.String(allocTable),
+			KeyConditionExpression:    aws.String("pk ="),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":p": str("p0")},
+		}
+
+		return func() { fails[*dynamodb.QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	// The table is missing, so the values and the start key of the request are never mapped: the
+	// count must not grow with them. The next two fail at the Limit and at the index, which come
+	// after the table and before the mapping.
+	{"QueryFirstFailure", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.QueryInput{
+			TableName:                 aws.String("missing"),
+			KeyConditionExpression:    aws.String("pk = :v0"),
+			ExpressionAttributeValues: allocWideValues(10),
+			ExclusiveStartKey:         allocKey(3),
+		}
+
+		return func() { fails[*dynamodb.QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"QueryLimitFirstFailure", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.QueryInput{
+			TableName:                 aws.String(allocTable),
+			KeyConditionExpression:    aws.String("pk = :v0"),
+			Limit:                     aws.Int32(0),
+			ExpressionAttributeValues: allocWideValues(10),
+			ExclusiveStartKey:         allocKey(3),
+		}
+
+		return func() { fails[*dynamodb.QueryOutput](t)(c.Query(context.Background(), in)) }
+	}},
+	{"ScanFirstFailure", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.ScanInput{
+			TableName:                 aws.String(allocTable),
+			IndexName:                 aws.String("missing"),
+			FilterExpression:          aws.String("n > :v0"),
+			ExpressionAttributeValues: allocWideValues(10),
+			ExclusiveStartKey:         allocKey(3),
+		}
+
+		return func() { fails[*dynamodb.ScanOutput](t)(c.Scan(context.Background(), in)) }
+	}},
+	// A page of ten, so that the count does not depend on the size of the table.
+	{"Scan", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.ScanInput{TableName: aws.String(allocTable), Limit: aws.Int32(10)}
+
+		return func() { ok[*dynamodb.ScanOutput](t)(c.Scan(context.Background(), in)) }
+	}},
+	{"ScanExclusiveStartKey", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.ScanInput{TableName: aws.String(allocTable), Limit: aws.Int32(10), ExclusiveStartKey: allocKey(3)}
+
+		return func() { ok[*dynamodb.ScanOutput](t)(c.Scan(context.Background(), in)) }
 	}},
 	{"BatchWriteItem", func(t *testing.T, c *client.Client, n int) func() {
 		reqs := make([]types.WriteRequest, n)

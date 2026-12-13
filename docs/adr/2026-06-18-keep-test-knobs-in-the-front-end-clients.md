@@ -87,6 +87,11 @@ table operations that have. See
 [`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
 D13 in `docs/architecture.md` states it.
 
+**Update 2026-12-13 (#482):** the engine checks each knob at its point in the
+request, for every operation, since all of them moved into it (#456). See
+[`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
+D13 in `docs/architecture.md` states it.
+
 ## References
 
 - `server/client.go`, `aws-v2/client/client.go`, `core/table.go`

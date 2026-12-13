@@ -19,6 +19,6 @@
 // build do not depend on the SDK client. A test under tools/importguard keeps it that way.
 //
 // A few exported methods are transitional (see the accessors file): the old white-box tests of the
-// front ends still read the lock, the tables, the token ledger and the interpreters from a Client.
-// No operation calls them. They are removed with those tests (#456).
+// front ends still probe the lock and read the tables and the token ledger from a Client. No operation
+// calls them. They are removed with those tests (#456).
 package frontend

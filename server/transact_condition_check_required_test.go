@@ -70,10 +70,7 @@ func TestServerTransactWriteNativeMatcherOverTheSizeLimit(t *testing.T) {
 	c := NewClient()
 	lockTestTable(t, c, "main")
 
-	c.engine.Lock()
-	c.engine.SetUseNativeInterpreter(true)
-	c.engine.LockedTables()["main"].UseNativeInterpreter = true
-	c.engine.Unlock()
+	c.engine.ActivateNativeInterpreter()
 
 	text := strings.Repeat("x", interpreter.ExpressionSizeLimit+1)
 	c.engine.Native().AddMatcher("main", interpreter.ExpressionTypeConditional, text, func(_, _ map[string]*types.Item) bool {
@@ -95,10 +92,7 @@ func TestServerTransactWriteNativeUpdaterOverTheSizeLimit(t *testing.T) {
 	c := NewClient()
 	lockTestTable(t, c, "main")
 
-	c.engine.Lock()
-	c.engine.SetUseNativeInterpreter(true)
-	c.engine.LockedTables()["main"].UseNativeInterpreter = true
-	c.engine.Unlock()
+	c.engine.ActivateNativeInterpreter()
 
 	text := "SET a = :v" + strings.Repeat(" ", interpreter.ExpressionSizeLimit)
 	c.engine.Native().AddUpdater("main", text, func(_, _ map[string]*types.Item) {})

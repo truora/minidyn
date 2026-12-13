@@ -218,7 +218,7 @@ func TestSetInterpreter(t *testing.T) {
 	client := NewClient()
 
 	c.NotPanics(func() {
-		_, err := client.engine.GetTable("tests")
+		_, err := client.DescribeTable(context.Background(), &dynamodb.DescribeTableInput{TableName: aws.String("tests")})
 		c.Error(err)
 	})
 
@@ -228,7 +228,7 @@ func TestSetInterpreter(t *testing.T) {
 	native := interpreter.NewNativeInterpreter()
 	client.SetInterpreter(native)
 
-	_, err = client.engine.GetTable("tests")
+	_, err = client.DescribeTable(context.Background(), &dynamodb.DescribeTableInput{TableName: aws.String("tests")})
 	c.NoError(err)
 }
 
@@ -238,7 +238,8 @@ func TestActivateDebug(t *testing.T) {
 
 	fake.ActivateDebug()
 
-	c.True(fake.engine.LangInterpreter().Debug)
+	c.NoError(AddTable(context.Background(), fake, "tests", "hk", "rk"))
+	c.True(fake.engine.LockedTables()["tests"].LangInterpreter.Debug)
 }
 
 func TestCreateTable(t *testing.T) {
@@ -3633,14 +3634,14 @@ func TestCheckTableName(t *testing.T) {
 
 	fclient := NewClient()
 
-	_, err := fclient.engine.GetTable(tableName)
+	_, err := fclient.DescribeTable(context.Background(), &dynamodb.DescribeTableInput{TableName: aws.String(tableName)})
 	expected := "ResourceNotFoundException: Cannot do operations on a non-existent table | table: " + tableName
 	c.Equal(expected, err.Error())
 
 	err = AddTable(context.Background(), fclient, "new-table", "partition", "range")
 	c.NoError(err)
 
-	_, err = fclient.engine.GetTable("notATable")
+	_, err = fclient.DescribeTable(context.Background(), &dynamodb.DescribeTableInput{TableName: aws.String("notATable")})
 	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table | table: notATable", err.Error())
 }
 

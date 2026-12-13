@@ -44,10 +44,10 @@ func arm(e *Engine) { e.SetUnprocessedMatcher("pokemons", true) }
 func hasItem(t *testing.T, e *Engine, id string) bool {
 	t.Helper()
 
-	e.Lock()
-	defer e.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 
-	res, err := e.LockedTables()["pokemons"].GetItem(idKey(id), nil, nil)
+	res, err := e.tables["pokemons"].GetItem(idKey(id), nil, nil)
 	require.NoError(t, err)
 
 	return len(res.Projected) > 0
@@ -55,8 +55,8 @@ func hasItem(t *testing.T, e *Engine, id string) bool {
 
 // locked says whether the client lock is held by someone: the engine, when a hook calls it.
 func locked(e *Engine) bool {
-	if e.TryLock() {
-		e.Unlock()
+	if e.mu.TryLock() {
+		e.mu.Unlock()
 
 		return false
 	}
@@ -448,7 +448,7 @@ func TestBatchOperationsTakeTheClientLock(t *testing.T) {
 		t.Run(name+" waits", func(t *testing.T) {
 			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
 
-			e.Lock()
+			e.mu.Lock()
 
 			done := make(chan struct{})
 
@@ -459,12 +459,12 @@ func TestBatchOperationsTakeTheClientLock(t *testing.T) {
 
 			select {
 			case <-done:
-				e.Unlock()
+				e.mu.Unlock()
 				t.Fatal("the operation returned while the client lock was held")
 			case <-time.After(50 * time.Millisecond):
 			}
 
-			e.Unlock()
+			e.mu.Unlock()
 
 			select {
 			case <-done:
@@ -472,8 +472,8 @@ func TestBatchOperationsTakeTheClientLock(t *testing.T) {
 				t.Fatal("the operation did not return after the client lock was released")
 			}
 
-			require.True(t, e.TryLock(), "the operation released the lock")
-			e.Unlock()
+			require.True(t, e.mu.TryLock(), "the operation released the lock")
+			e.mu.Unlock()
 		})
 	}
 }

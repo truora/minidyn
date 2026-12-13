@@ -1029,14 +1029,10 @@ func TestAWSV2CallsNothingInTheEngineThatServerDoesNot(t *testing.T) {
 // them, until the PR that removes them (see accessors.go). A listed name that server reaches, or
 // that the engine no longer has, fails the test, so the list cannot go stale.
 var testOnlyEngineMethods = map[string]string{
-	"TryLock":                 "transitional accessor: only the lock tests of the front ends call it",
-	"LangInterpreter":         "transitional accessor: only the old white-box tests read it",
-	"SetUseNativeInterpreter": "transitional accessor: only the old white-box tests call it",
-	"Tokens":                  "transitional accessor: only the token tests read it since the transactions moved",
-	"LockedTables":            "transitional accessor: only tests read it since the batches moved",
-	"GetTable":                "transitional accessor: only tests look a table up since Query and Scan moved",
-	"Lock":                    "transitional accessor: only tests take the lock since Query and Scan moved",
-	"Unlock":                  "transitional accessor: only tests release the lock since Query and Scan moved",
+	"TryLock":      "transitional accessor: only the lock tests of the front ends call it",
+	"Tokens":       "transitional accessor: only the token tests read it since the transactions moved",
+	"LockedTables": "transitional accessor: only tests read it since the batches moved",
+	"Unlock":       "transitional accessor: only the lock probes of the front ends call it, after TryLock",
 }
 
 // unexpectedOrphans compares the orphans with the allowlists: unlisted are the orphans that no list

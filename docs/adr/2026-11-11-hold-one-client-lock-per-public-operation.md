@@ -92,6 +92,11 @@ through its transitional `Lock` and `Unlock`. See
 [`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
 D7 in `docs/architecture.md` states it.
 
+**Update 2026-12-13 (#483):** no test takes the lock from outside the engine any
+more: the engine's `Lock` accessor is gone, and the lock probes of the old
+white-box tests of the front ends only `TryLock` and `Unlock` it, through the
+transitional accessors of the engine.
+
 ## References
 
 - `server/client.go`, `aws-v2/client/client.go`

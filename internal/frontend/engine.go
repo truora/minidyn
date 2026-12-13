@@ -19,8 +19,8 @@ type Options struct {
 // Engine is the state of one in-memory DynamoDB and the operations that run over it, for a front end
 // to map its requests into. Every exported method takes the client lock itself, except
 // UnprocessedMatcher, which a front end calls from the function a batch runs under the lock, and
-// some transitional accessors of accessors.go. Each doc comment of those says whether the caller
-// must hold the lock; Lock and TryLock take it.
+// the transitional accessors of accessors.go, which only tests call: TryLock takes it, Unlock
+// releases it, and LockedTables and Tokens take no lock, as their doc comments say.
 type Engine struct {
 	empty sdkmap.Empty
 

@@ -37,7 +37,8 @@ say now matter:
   ([`2026-11-23-treat-core-and-internal-packages-as-unsupported-api.md`](2026-11-23-treat-core-and-internal-packages-as-unsupported-api.md)),
   so a new shared package may be `internal/`.
 
-Measured on `2790309` with `go run ./tools/dupcount`: 1224 identical lines in
+Measured on `2790309` with `go run ./tools/dupcount` (tool removed in #483,
+after the measurements of step 1): 1224 identical lines in
 the functions that the two `client.go`, `mapper.go` and `capacity.go` files
 have in common, after renaming the SDK and JSON types to one name. The same
 mappers of table descriptions, items for the SDK and errors, and five generic
@@ -193,16 +194,18 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   Query, the index, the maps sent as `{}`), and only then calls `load`, which
   maps the values and the start key once, where the old code mapped them. It
   sets `TrackRead` of that input, searches, reports an invalid
-  `ReturnConsumedCapacity`, the last check, and then bills the items read. A
-  Query writes the default of `ScanIndexForward` into the caller's input inside
-  `load`, as it always did (#460), and the error that `aws-v2/client` answers
-  for a `ScannedCount` that does not fit an int32 stays in its `done` function:
-  the engine does not know that limit, and `server` has no such check. Every
-  operation has moved. A few exported accessors of the engine remain for the old white-box tests of the
-  front ends, which read the lock, the tables, the token ledger and the
-  interpreters from a `Client`. Each says in its doc comment that it is
-  transitional (#456) and is removed in the last PR of the series; they live
-  under `internal/`, so no user can call them. A front end keeps at its
+  `ReturnConsumedCapacity`, the last check, and then bills the items read. A Query writes the default of
+  `ScanIndexForward` into the caller's input inside `load`, as it always did
+  (#460), and the error that `aws-v2/client` answers for a `ScannedCount` that
+  does not fit an int32 stays in its `done` function: the engine does not know
+  that limit, and `server` has no such check. Every operation has moved. Four
+  exported accessors of the engine (`Unlock`, `TryLock`, `LockedTables`,
+  `Tokens`) remain for the old white-box tests of the front ends, which probe
+  the lock and read the tables and the token ledger from a `Client`. Each says
+  in its doc comment "tests only; removed in step 3 of #456"; they live under
+  `internal/`, so no user can call them, and a test under `tools/importguard`
+  fails if production code does. The tests of the engine itself use its
+  unexported fields. A front end keeps at its
   boundary what it showed its callers and the
   other did not: the interface-typed native interpreter of `aws-v2/client`
   (`SetInterpreter` and its check for a typed nil), the item collection metrics
@@ -290,12 +293,13 @@ move into it (the table operations first); D12 is amended as the consumed
 capacity moves (every operation bills in the engine).
 
 **Negative, of the engine.** Until the old white-box tests are gone, they go
-through transitional accessors of the engine, which makes the lock, the tables,
-the token ledger and the interpreters reachable from outside the engine. The
-accessors are in `internal/`, documented as transitional, and removed with the
-tests that need them. No operation calls one: a front end keeps no unexported copy of
-`failureErrFor`, `getTable` or `checkTableName`, and no wrapper of the error
-mappers of `sdkmap`.
+through four transitional accessors of the engine, which makes the lock, the
+tables and the token ledger reachable from outside the engine. The accessors
+are in `internal/`, documented as tests only, and removed with the tests that
+need them (step 3). No operation or other production code calls one: a front
+end keeps no unexported copy of `failureErrFor`, `getTable` or
+`checkTableName`, and no wrapper of the error mappers of `sdkmap`. `LockedTables`
+and `Tokens` may be called only from the single goroutine that uses the engine.
 
 ## References
 
@@ -303,6 +307,7 @@ mappers of `sdkmap`.
 - `internal/frontend` — the engine
 - `tools/importguard/guard_test.go` — the SDK client is not a dependency
 - `tools/importguard/sharing_test.go` — `aws-v2/client` calls nothing of the shared packages that `server` does not
+- `tools/importguard/accessors_test.go` — no production code calls an accessor of the engine
 - `tools/parity-surface/surface.go` — `surfacePackages`
 - `docs/architecture.md` — D2, D7, D12, D13
 - [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](2026-06-18-keep-test-knobs-in-the-front-end-clients.md) — amended: the knob state moves into the engine; the meaning and check points of each knob stand

@@ -311,6 +311,16 @@ func TestEmptyMapsNextToAnExpressionAreRejectedBeforeTheTable(t *testing.T) {
 		r.NamesEmpty, r.ExpressionSent, r.Projection, r.Names = true, true, new("id"), map[string]string{}
 	})
 	requireError(t, err, "ValidationException", "ExpressionAttributeNames must not be empty")
+
+	// An UpdateItem does not run this check before the table: core checks its maps itself, in its place
+	// among the other checks, so the engine does not look at the fields, whatever they say, and a
+	// missing table is what is reported.
+	err = e.UpdateItem(
+		&Request{Table: new("missing"), NamesEmpty: true, ValuesEmpty: true, ExpressionSent: true},
+		func() types.UpdateItemInput { return types.UpdateItemInput{Key: idKey("1")} },
+		ignore,
+	)
+	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
 }
 
 // done is the answer of an operation that succeeded, and only of that one: a request that fails before
@@ -950,6 +960,29 @@ func TestSingleItemOperationsBillTheCapacityAsked(t *testing.T) {
 	require.Equal(t, idKey("big"), res.Item)
 	require.InDelta(t, 0.5, res.Consumed.CapacityUnits, 0)
 
+	// A stored item of 5 KB is 2 read units of 4 KB, billed 1.0 eventually consistent and 2.0 strongly
+	// consistent, and the projection of its id alone, a few bytes, must not lower that.
+	huge := idKey("huge")
+	huge["blob"] = &types.Item{S: new(string(make([]byte, 5*1024)))}
+
+	_, err = put(e, types.PutItemInput{TableName: new("pokemons"), Item: huge})
+	require.NoError(t, err)
+
+	for _, consistent := range []bool{false, true} {
+		res, err = get(e, "pokemons", idKey("huge"), func(r *GetItem) {
+			r.ReturnConsumedCapacity, r.Projection, r.ExpressionSent, r.ConsistentRead = "TOTAL", new("id"), true, consistent
+		})
+		require.NoError(t, err)
+		require.Equal(t, idKey("huge"), res.Item, "the answer is projected")
+
+		want := 1.0
+		if consistent {
+			want = 2.0
+		}
+
+		require.InDelta(t, want, res.Consumed.CapacityUnits, 0, "a projected read bills the stored item (consistent: %t)", consistent)
+	}
+
 	// an invalid mode: a read reports it after the read answered, a write where core reports it
 	_, err = get(e, "pokemons", idKey("1"), func(r *GetItem) { r.ReturnConsumedCapacity = "BOGUS" })
 	requireError(t, err, "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'")
@@ -962,6 +995,16 @@ func TestSingleItemOperationsBillTheCapacityAsked(t *testing.T) {
 
 	_, err = del(e, types.DeleteItemInput{TableName: new("pokemons"), Key: idKey("1"), ReturnConsumedCapacity: new("BOGUS")})
 	requireError(t, err, "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'")
+
+	_, err = update(e, types.UpdateItemInput{
+		TableName: new("pokemons"), Key: idKey("1"), UpdateExpression: "SET x = :v", ReturnConsumedCapacity: new("BOGUS"),
+		ExpressionAttributeValues: map[string]*types.Item{":v": str("bogus")},
+	})
+	requireError(t, err, "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'")
+
+	update1, err := get(e, "pokemons", idKey("1"), nil)
+	require.NoError(t, err)
+	require.Equal(t, "y", *update1.Item["x"].S, "an UpdateItem that failed on its capacity mode did not write")
 
 	require.Equal(t, 1, countOf(t, e, "pokemons", "1"), "a request that failed on its capacity mode did not write")
 }
@@ -1125,6 +1168,10 @@ func TestAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
 
 	var wg sync.WaitGroup
 
+	// The goroutines report through the channel and the test asserts after they are done: a failed
+	// require in a goroutine other than the test's does not stop the test.
+	errs := make(chan error, 2*rounds)
+
 	wg.Add(2)
 
 	go func() {
@@ -1139,7 +1186,7 @@ func TestAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
 				ReturnValues:              new("ALL_NEW"),
 			}
 
-			_ = e.UpdateItem(&Request{Table: up.TableName}, func() types.UpdateItemInput { return up }, ignore)
+			errs <- e.UpdateItem(&Request{Table: up.TableName}, func() types.UpdateItemInput { return up }, ignore)
 		}
 	}()
 
@@ -1147,7 +1194,7 @@ func TestAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
 		defer wg.Done()
 
 		for range rounds {
-			_ = e.GetItem(
+			errs <- e.GetItem(
 				&GetItem{Request: Request{Table: new("pokemons")}},
 				func() map[string]*types.Item { return idKey("1") },
 				func(res Result) {
@@ -1160,6 +1207,11 @@ func TestAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
 	}()
 
 	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
 }
 
 // An UpdateItem bills the larger of the item before and the item after: a shrunk item is billed as it

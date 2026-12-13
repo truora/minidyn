@@ -17,8 +17,9 @@ type Options struct {
 }
 
 // Engine is the state of one in-memory DynamoDB and the operations that run over it, for a front end
-// to map its requests into. Every method that takes the client lock says so; the ones that need the
-// caller to hold it are named in their doc comments.
+// to map its requests into. Every exported method takes the client lock itself, except the methods
+// whose names end in Locked and some transitional accessors of accessors.go. Each doc comment of
+// those says whether the caller must hold the lock; Lock and TryLock take it.
 type Engine struct {
 	empty sdkmap.Empty
 
@@ -90,6 +91,11 @@ func (e *Engine) SetTableFailure(table, index string, err error) {
 // failure armed before the tables are created does not break the setup (#300). Callers must hold
 // the lock.
 func (e *Engine) tableOnlyFailureErr(table string) error {
+	// Nothing is armed in the usual case, and building the key allocates.
+	if len(e.tableFailureErrs) == 0 {
+		return nil
+	}
+
 	return e.tableFailureErrs[failureKey(table, "")]
 }
 
@@ -99,6 +105,11 @@ func (e *Engine) tableOnlyFailureErr(table string) error {
 func (e *Engine) failureErrFor(table, index string) error {
 	if e.forceFailureErr != nil {
 		return e.forceFailureErr
+	}
+
+	// Nothing is armed in the usual case, and building the key allocates.
+	if len(e.tableFailureErrs) == 0 {
+		return nil
 	}
 
 	if index != "" {
@@ -112,8 +123,9 @@ func (e *Engine) failureErrFor(table, index string) error {
 
 // SetUnprocessedMatcher stores the predicate that marks matching sub-requests of a batch operation
 // on table as unprocessed. The engine does not call it and does not know its type: the front end
-// that armed it reads it back with UnprocessedMatcher. A nil match clears the predicate of that
-// table.
+// that armed it reads it back with UnprocessedMatcher. An untyped nil match clears the predicate of
+// that table; a nil function of a concrete type is not nil as an any, and is stored. A front end
+// that takes a typed predicate checks it for nil itself before it passes it on.
 func (e *Engine) SetUnprocessedMatcher(table string, match any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -132,7 +144,7 @@ func (e *Engine) ClearUnprocessedMatchers() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	e.unprocessedMatchers = map[string]any{}
+	clear(e.unprocessedMatchers)
 }
 
 // SetClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
@@ -220,8 +232,9 @@ func (e *Engine) mapKnownError(err error) error {
 
 // checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the first
 // check of a table operation after an emulated failure (D13), ahead of the lookup of the table. A
-// table ARN is checked as DynamoDB Local does (#348), and a null name, which only raw JSON sends, is
-// not the same as an empty one (#417).
+// front end resolves a valid table ARN to the name of its table before it calls the engine, with
+// sdkmap.WithTableARN (#348), so this check rejects only a malformed ARN, as DynamoDB Local does. A
+// null name, which only raw JSON sends, is not the same as an empty one (#417).
 func (e *Engine) checkTableName(name *string) error {
 	return e.mapKnownError(core.ValidateTableReferenceOf(name))
 }

@@ -76,40 +76,62 @@ func TestEveryOperationTakesTheClientLock(t *testing.T) {
 		"Native":                     func(e *Engine) { _ = e.Native() },
 	}
 
-	for name, operation := range operations {
-		t.Run(name, func(t *testing.T) {
-			e := New(Options{})
+	// A failure the operation ignores must not let it skip the lock either: the table operations
+	// ignore a global failure and an index-scoped one, and ListTables ignores every failure.
+	failures := map[string]func(e *Engine){
+		"no failure":     func(e *Engine) {},
+		"global failure": func(e *Engine) { e.SetFailure(errEmulated) },
+		"index failure":  func(e *Engine) { e.SetTableFailure("orders", "by_user", errEmulated) },
+		"table failure":  func(e *Engine) { e.SetTableFailure("orders", "", errEmulated) },
+	}
 
-			_, err := e.CreateTable(createRequest("orders"))
-			require.NoError(t, err)
+	for failure, arm := range failures {
+		for name, operation := range operations {
+			t.Run(failure+"/"+name, func(t *testing.T) {
+				t.Parallel()
 
-			e.Lock()
+				e := New(Options{})
 
-			done := make(chan struct{})
+				_, err := e.CreateTable(createRequest("orders"))
+				require.NoError(t, err)
 
-			go func() {
-				operation(e)
-				close(done)
-			}()
+				arm(e)
 
-			select {
-			case <-done:
+				e.Lock()
+
+				started := make(chan struct{})
+				done := make(chan struct{})
+
+				go func() {
+					close(started)
+					operation(e)
+					close(done)
+				}()
+
+				// The goroutine is running, so the wait below no longer includes the time the scheduler
+				// takes to start it. It does not prove the operation reached the lock: the 50 ms
+				// window still does that.
+				<-started
+
+				select {
+				case <-done:
+					e.Unlock()
+					t.Fatal("the operation returned while the client lock was held")
+				case <-time.After(50 * time.Millisecond):
+				}
+
 				e.Unlock()
-				t.Fatal("the operation returned while the client lock was held")
-			case <-time.After(50 * time.Millisecond):
-			}
 
-			e.Unlock()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the operation did not return after the client lock was released")
+				}
 
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the operation did not return after the client lock was released")
-			}
-
-			require.True(t, e.TryLock(), "the operation released the lock")
-			e.Unlock()
-		})
+				require.True(t, e.TryLock(), "the operation released the lock")
+				e.Unlock()
+			})
+		}
 	}
 }
 

@@ -65,7 +65,9 @@ func (e *Engine) UnprocessedMatcher(table string) (match any, ok bool) {
 	return match, ok
 }
 
-// LangInterpreter returns the interpreter of the expression language that every table shares.
+// LangInterpreter returns the interpreter of the expression language that every table shares. It
+// does not take the client lock, and ActivateDebug writes the Debug flag of the interpreter under
+// it: a caller that reads or sets a field of it holds the lock.
 //
 // Transitional (#456): removed in PR 7. Only the old tests read it.
 func (e *Engine) LangInterpreter() *interpreter.Language { return e.langInterpreter }

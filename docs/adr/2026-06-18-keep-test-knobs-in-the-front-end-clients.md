@@ -80,7 +80,10 @@ state: the failure emulation, the storage of the unprocessed-items predicates, t
 index activation delay, the `ClientRequestToken` clock and the interpreters now live
 once, in the `internal/frontend.Engine` that each front end's `Client` holds. A front
 end keeps the exported knob functions, which map their own arguments and call the
-engine, and the point in a request where each knob is checked. See
+engine. The point in a request where each knob is checked stays in the front end
+only for the operations that have not moved into the engine (Query and Scan, the
+batches and the transactions); the engine checks it for the single-item and the
+table operations that have. See
 [`2026-12-10-share-front-end-logic-in-internal-packages.md`](2026-12-10-share-front-end-logic-in-internal-packages.md);
 D13 in `docs/architecture.md` states it.
 

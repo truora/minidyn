@@ -1764,45 +1764,6 @@ func TestServerServeHTTPJSONEncodeError(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, rec.code)
 }
 
-func TestServerValidateTransactGetItems(t *testing.T) {
-	c := NewClient()
-	id := map[string]*AttributeValue{"id": {S: aws.String("1")}}
-
-	// nil input is a no-op.
-	require.NoError(t, validateTransactGetItemsShape(nil))
-
-	// empty TransactItems.
-	require.Error(t, validateTransactGetItemsShape(&TransactGetItemsInput{}))
-
-	// too many items.
-	const overLimit = 101
-
-	require.Error(t, validateTransactGetItemsShape(&TransactGetItemsInput{
-		TransactItems: make([]TransactGetItem, overLimit),
-	}))
-
-	// missing Get: an entry error, which answers before the mode (#319).
-	_, entryErr, itemErr := validateTransactGetItems(c, &TransactGetItemsInput{
-		TransactItems: []TransactGetItem{{Get: nil}},
-	})
-	require.Error(t, entryErr)
-	require.NoError(t, itemErr)
-
-	// non-existent table, and an empty table name, which is one: item errors, which answer after
-	// the mode and the failure.
-	_, entryErr, itemErr = validateTransactGetItems(c, &TransactGetItemsInput{
-		TransactItems: []TransactGetItem{{Get: &Get{TableName: aws.String("ghost"), Key: id}}},
-	})
-	require.NoError(t, entryErr)
-	require.Error(t, itemErr)
-
-	_, entryErr, itemErr = validateTransactGetItems(c, &TransactGetItemsInput{
-		TransactItems: []TransactGetItem{{Get: &Get{TableName: aws.String(""), Key: id}}},
-	})
-	require.NoError(t, entryErr)
-	require.Error(t, itemErr)
-}
-
 func TestServerNilServerGuards(t *testing.T) {
 	var s *Server
 

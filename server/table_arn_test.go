@@ -453,13 +453,6 @@ func TestServerTransactGetItemsWithANilInput(t *testing.T) {
 	})
 }
 
-// A reference that is not there stays not there: resolvedTable does not make a name of nil.
-func TestResolvedTableOfNilIsNil(t *testing.T) {
-	require.Nil(t, resolvedTable(nil))
-	require.Equal(t, "orders", *resolvedTable(aws.String(arnOfOrders)))
-	require.Equal(t, "orders", *resolvedTable(aws.String("orders")))
-}
-
 // A table named twice in a batch, by its name and by its ARN, is rejected for any of its entries
 // that is on its own, as DynamoDB Local does with the reference as the request wrote it: an empty
 // list is not merged away into the other.

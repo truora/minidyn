@@ -37,7 +37,7 @@ aws-v2/client  (in-memory client)          server  (httptest-friendly server)
       │  SDK types → types.*                       │  generated requests.go → types.*
       └────────────────────┬───────────────────────┘
                   internal/frontend.Engine  (the tables, the client lock (D7), the test
-                           │                 knobs (D13), the table and single-item operations)
+                           │                 knobs (D13), the table, single-item and transaction operations)
                        core.Table   (storage, keys, indexes, validation, writes)
                            │
                      interpreter    (Language: Match, Update, Project;
@@ -53,9 +53,9 @@ types     (internal item form types.Item, errors, types.WithDetail)
 
 | Package | Owns | Must not |
 |---|---|---|
-| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks, and what a request sent as `{}`, which the engine cannot see after the mapping (`frontend.Request`). The placeholder check left in a front end is the empty-map check (`validateEmptyMaps`, which calls `core.ValidateEmptyAttributeMaps`) of each TransactGetItems item, after that item's table lookup. PutItem, DeleteItem and GetItem run theirs in the engine, before the table lookup, with GetItem's `core.ValidateReadNamesNeedProjection`; PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>The exported test knobs (D13), each a call of the engine</li><li>`ReturnConsumedCapacity` of Query, Scan, the batches and transactions (D12); the single-item operations bill it in the engine and the front end maps the result</li><li>Mapping `types.Error` to SDK errors for the operations that have not moved (`mapKnownError`, a call of `sdkmap.MapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`, in `internal/sdkmap` when it is mapping code, or in `internal/frontend` when it is state or an operation over the tables. |
+| `aws-v2/client`, `server` | <ul><li>Mapping SDK/JSON shapes to `types.*` and back</li><li>The SDK/JSON maps passed to `core`'s placeholder checks, and what a request sent as `{}`, which the engine cannot see after the mapping (`frontend.Request`). No placeholder check is left in a front end: the engine runs the empty-map check (`core.ValidateEmptyAttributeMaps`) of PutItem, DeleteItem and GetItem before the table lookup, with GetItem's `core.ValidateReadNamesNeedProjection`, and the one of each TransactGetItems item after that item's table lookup; PutItem, UpdateItem, DeleteItem and GetItem check the rest of their placeholders in `core`, each item of a TransactGetItems in `core.ValidateReadProjection`, a BatchGetItem in `core.ValidateBatchGetNamesNeedProjection` and `core.ReadBatchGet`, and the items of a TransactWriteItems in `core.ValidateWriteValues`</li><li>The exported test knobs (D13), each a call of the engine</li><li>`ReturnConsumedCapacity` of Query, Scan and the batches (D12); the single-item operations and the transactions bill it in the engine and the front end maps the result</li><li>Mapping `types.Error` to SDK errors for the operations that have not moved (`mapKnownError`, a call of `sdkmap.MapKnownError`)</li></ul> | Hold behavior that the other front end also needs. Put that in `core`, in `internal/sdkmap` when it is mapping code, or in `internal/frontend` when it is state or an operation over the tables. |
 | `internal/sdkmap` | Mapping code both front ends share: `types.*` to the SDK's element types and back (table descriptions, items, indexes), `MapKnownError`, `MapConditionCheckError`, the `TransactionCanceledException` builder, the table-reference helpers, the consumed-capacity loop | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (only `service/dynamodb/types`). See D2. |
-| `internal/frontend` | The `Engine` each front end's `Client` holds: the tables, the client lock (D7), failure emulation, the unprocessed-items predicates, the `ClientRequestToken` clock and the index activation delay, the `ClientRequestToken` ledger, the interpreters (D13), the table operations (`CreateTable`, `UpdateTable`, `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`, `Reset`) and the single-item operations (`PutItem`, `GetItem`, `UpdateItem`, `DeleteItem`, and the `Locked` variants of `PutItem` and `DeleteItem` that `BatchWriteItem` calls) over `core` and `types` values, returning finished SDK errors through `internal/sdkmap`. The operations that have not moved (Query and Scan, batches, transactions) still run in the front ends, through a few transitional accessors | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (it imports `service/dynamodb/types` directly, and `internal/sdkmap` does too). Hold a request or a response in a front end's shape. See D2. |
+| `internal/frontend` | The `Engine` each front end's `Client` holds: the tables, the client lock (D7), failure emulation, the unprocessed-items predicates, the `ClientRequestToken` clock and the index activation delay, the `ClientRequestToken` ledger, the interpreters (D13), the table operations (`CreateTable`, `UpdateTable`, `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`, `Reset`), the single-item operations (`PutItem`, `GetItem`, `UpdateItem`, `DeleteItem`, and the `Locked` variants of `PutItem` and `DeleteItem` that `BatchWriteItem` calls) and the transactions (`TransactWriteItems`, `TransactGetItems`: the request-level checks, the token ledger, the walk of the items, the capacity and the cancellation reasons) over `core` and `types` values, returning finished SDK errors through `internal/sdkmap`. The operations that have not moved (Query and Scan, the batches) still run in the front ends, through a few transitional accessors | Decide what DynamoDB answers. Import the SDK client `service/dynamodb` (it imports `service/dynamodb/types` directly, and `internal/sdkmap` does too). Hold a request or a response in a front end's shape. See D2. |
 | `wasm` | Registering `minidynHandle` for JavaScript and turning each call into a request to one `server.Server` | Hold any behavior: its answers are the `server` front end's. Build for anything but `js && wasm`. See [`docs/adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md`](adr/2026-12-02-build-minidyn-for-javascript-with-tinygo.md). |
 | `core` | Tables, key schema, indexes, item storage, request validation, conditional writes, `ReturnValues`, transaction undo log | Import an AWS SDK package |
 | `interpreter` | The `Language` interpreter and the user-override `Native` one, the condition parse cache, request-level expression validators, key condition analysis | Know about tables or storage. `MatchInput.TableName` and `UpdateInput.TableName` exist only as the lookup key for native matchers. |
@@ -128,13 +128,22 @@ ADRs for the layers:
     (`MapKnownError`, `MapConditionCheckError`, the
     `TransactionCanceledException` builder), the table-reference helpers and the
     consumed-capacity loop. The engine that runs an operation, `internal/frontend`,
-    holds the state of a `Client` and, so far, the table and single-item
-    operations; the other operations move into it in the next PRs of #456. The
+    holds the state of a `Client` and, so far, the table, single-item and
+    transaction operations; the other operations move into it in the next PRs of #456. The
     engine takes a request in two parts, so that a request that fails an early
     check is not mapped (D13's order) and the request stays on the front end's
     stack: a `frontend.Request` with what the checks before the table read, and a
     function that maps the rest once the table is found; the answer is mapped by
-    a second function that the engine calls under the client lock. A package under `internal/` never decides
+    a second function that the engine calls under the client lock. An operation
+    over several items (a transaction) is mapped at most once: the front end
+    passes functions that map it into `core` values (a
+    `[]core.TransactWriteOp`, a `[]frontend.TransactGetEntry`), and the engine
+    calls them in D13's order and does everything else. A TransactWriteItems has one `load`: the item count,
+    the token length and a global emulated failure come before it, and a failure
+    armed for a table after it. In a TransactGetItems `load` maps the cheap
+    fields of each entry, `key(i)` maps a key when the walk reaches its entry,
+    and the errors of an entry without a Get come before the failure (#319).
+    A package under `internal/` never decides
     what DynamoDB answers, and `server`, `internal/sdkmap` and `internal/frontend` never import the
     SDK client package `service/dynamodb` (from that module they import only
     `service/dynamodb/types`); a test in
@@ -143,10 +152,10 @@ ADRs for the layers:
     mapping of a whole request (`*dynamodb.CreateTableInput`, a JSON body)
     stays in its front end. Where the two front ends show their callers a
     different result, each keeps its own at its boundary, and a pin test says
-    so. The placeholder check left in a front end is the empty-map check
-    (`validateEmptyMaps`) of each TransactGetItems item, after that item's
-    table lookup; the engine runs those of a GetItem, a PutItem and a
-    DeleteItem, before the table lookup, and GetItem's call of
+    so. No placeholder check is left in a front end: the engine runs the
+    empty-map check of each TransactGetItems item after that item's table
+    lookup, and those of a GetItem, a PutItem and a DeleteItem before the
+    table lookup, and GetItem's call of
     `core.ValidateReadNamesNeedProjection`. PutItem, UpdateItem, DeleteItem and GetItem check the rest
     of their placeholders in `core`, a TransactGetItems item in
     `core.ValidateReadProjection`, and a BatchGetItem in
@@ -349,7 +358,8 @@ ADRs for the layers:
     into `<name>` once, at the top of each table, single-item, `Query` and
     `Scan` operation, with `sdkmap.WithTableARN` (a valid ARN only: the
     engine's `checkTableName` rejects a malformed one), and at each table
-    reference of the batches and transactions, with `core.TableNameOf`;
+    reference of the batches, with `core.TableNameOf`, which the engine also
+    does, in place, for the transactions;
     everything
     after it (the failures armed for the table, the lookup, the capacity and the
     names in the answer) goes by the plain name, as Local answers. The region
@@ -810,8 +820,8 @@ ADRs for the layers:
     request would fail: after the table, the condition and the evaluation of
     an update. `Put`, `Update` and `Delete` run
     `core.ValidateReturnConsumedCapacity` right before they write, and the
-    engine (`GetItem`) or the front ends (`Query`, `Scan`, `BatchGetItem` and
-    `TransactGetItems`) report it after the read has answered (D12). A `BatchWriteItem` reports it
+    engine (`GetItem`, `TransactGetItems`) or the front ends (`Query`, `Scan`
+    and `BatchGetItem`) report it after the read has answered (D12). A `BatchWriteItem` reports it
     right before its writes, and a `TransactWriteItems` once its writes and
     conditions have passed, before it commits (#448).
   - UpdateItem, PutItem and DeleteItem: the names or values sent with no
@@ -821,16 +831,16 @@ ADRs for the layers:
     (`core.ValidateEmptyAttributeMaps`) come after the key; no front end
     checks them. PutItem, DeleteItem and GetItem check names or values sent
     as `{}` in the engine (`core.ValidateEmptyAttributeMaps`, read from the
-    request as the front end sent it), before the table lookup; the
-    front ends' `validateEmptyMaps` is left to TransactGetItems.
+    request as the front end sent it), before the table lookup; each
+    TransactGetItems item runs it in the engine, after its table lookup.
   - TransactWriteItems: an item's own expressions (syntax, static checks,
     undefined placeholders, update targets that overlap or conflict), then
     its unused names and values, are checked in `core.ValidateWriteValues`,
     in the item's turn, so they come before the shape of the items after it
     and before the tables and RVOCCF (`inItemTurn`, `core.IsInItemTurn`). A
     native matcher or updater has no DynamoDB syntax to check
-    (`core.LabeledWriteExpressionsFor`). The walk stops there and the front
-    ends report the error after the `ClientRequestToken` lookup: a repeated
+    (`core.LabeledWriteExpressionsFor`). The walk stops there and the engine
+    reports the error after the `ClientRequestToken` lookup: a repeated
     token with other parameters is an `IdempotentParameterMismatchException`
     first, as the API reference says (D1;
     `TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`).
@@ -911,11 +921,11 @@ ADRs for the layers:
     `condition`), a batch over its limit (`count`, `limit`), a write request
     without exactly one operation (`table`, `request`), a `ListTables` limit
     out of range (`limit`), a `BETWEEN` of two types (`operand types`) and a
-    malformed expression node (`expression`). Both front ends build the
-    table, transaction, batch and write-request errors through the `core`
-    helpers (`TableNotFoundError`,
-    `TableInUseMessage`, `Table.DuplicateTransactItemError`,
-    `BatchWriteShapeError`, `TooManyItemsError`). The per-item reasons of a
+    malformed expression node (`expression`). The front ends and the engine
+    build the table, transaction, batch and write-request errors through the
+    `core` helpers (`TableNotFoundError`, `TableInUseMessage`,
+    `BatchWriteShapeError`, `TooManyItemsError`); the engine builds those of
+    the transactions (`Table.DuplicateTransactItemError`). The per-item reasons of a
     transaction stay DynamoDB's own text, with no detail.
 - **Why:** the parity tests can compare messages exactly, and people still
   get a useful message when debugging their tests.
@@ -1026,25 +1036,33 @@ ADRs for the layers:
     `aws-v2` the knobs also include `SetInterpreter` and `GetNativeInterpreter`;
     `server` has no such methods. The table operations, `ClearTable`,
     `ClearAllTables`, `Reset`, the single-item operations (`PutItem`,
-    `GetItem`, `UpdateItem`, `DeleteItem`) and the knobs are methods of the
+    `GetItem`, `UpdateItem`, `DeleteItem`), the transactions
+    (`TransactWriteItems`, `TransactGetItems`) and the knobs are methods of the
     engine, which takes the lock itself; the other operations are still in the
     front ends (they move in the next PRs of #456).
-  - The functions that a front end hands to a single-item operation of the
+  - The functions that a front end hands to an operation of the
     engine (`load` and `key`, which map the request, and `done`, which maps
     the answer) are front-end code that the engine runs under its lock. They
     must not call the engine, whose operations would wait for the lock they
     run under. `done` maps the item the engine answers, which can be the stored
     one, and keeps no reference to it, so a concurrent writer never races with
     the mapping.
-  - A batch or transaction does not call another public method. It calls
+  - A batch does not call another public method. It calls
     unexported helpers that assume the lock is held: `putItemLocked` and
     `deleteItemLocked`, which map the request and call the engine's
     `PutItemLocked` and `DeleteItemLocked` (the only variants of the engine that
     leave the lock to the caller, and only `BatchWriteItem` calls them),
     `batchEmulationLocked`,
-    `batchGetReads`, `validateBatchWriteRequests` and the `runTransact*`
-    helpers. Name such a helper with a `Locked` suffix, or say in its comment
-    that the caller must hold the lock.
+    `batchGetReads` and `validateBatchWriteRequests`. Name such a helper with a
+    `Locked` suffix, or say in its comment that the caller must hold the lock.
+  - A transaction runs in the engine and needs no such helper: the engine
+    calls the front end's `load` function under the lock, once. A
+    TransactWriteItems has one `load`: the item count, the token length and a
+    global emulated failure come before it, and a failure armed for a table
+    after it. A TransactGetItems has `load`, `key` and `done`: `load` maps the
+    cheap fields of each entry, right after the count, `key(i)` maps a key when
+    the walk reaches its entry, and the errors of an entry without a Get come
+    before the emulated failure (#319).
   - So a batch or transaction is not interleaved with any other call, and its
     unprocessed-item matchers run with the lock held (a matcher must not call
     the client). The same holds for native-interpreter matchers and updaters
@@ -1058,7 +1076,10 @@ ADRs for the layers:
     `TryLock`, `GetTable`, `LockedTables`, `Tokens`, `GlobalFailure`,
     `FailureErrFor`, `UnprocessedMatcher`, `LangInterpreter`,
     `SetUseNativeInterpreter`) for the operations that have not moved and for
-    the white-box tests of the front ends. A caller of an accessor that reads
+    the white-box tests of the front ends. The transactions needed none of
+    them, so `Tokens` is now used by tests only (the ledger checks of both
+    front ends and of the engine), and step 3, which deletes the old tests,
+    removes it. A caller of an accessor that reads
     state, `GetTable` among them, holds the lock. They are removed when the last
     operation moves.
   - An exception to "the engine owns the state": aws-v2's
@@ -1102,7 +1123,7 @@ ADRs for the layers:
     last to first. The cost depends on the items written, not on the table
     size, and a transaction that applies copies nothing else.
   - The items are applied in order by `core.ApplyTransactWrite` (#181), which
-    both front ends drive through `core.TransactWrite`. It judges every item,
+    the engine drives through `core.TransactWrite`. It judges every item,
     as Local does: each failed condition and each validation error that
     carries a cancellation code (`core.TransactItemReason`) is the reason at
     its position, `None` for the others. An error of the whole request, and a
@@ -1271,13 +1292,15 @@ ADRs for the layers:
       calls `core`, but an invalid one, which Local ignores, is rejected only
       when nothing else fails (#243): `Put`, `Update` and `Delete` report it
       themselves (`core.ValidateReturnConsumedCapacity`) after the condition
-      and the evaluation of the update, right before they write, and the front end reports it after a
-      read (`GetItem`, `Query`, `Scan`, `BatchGetItem`, `TransactGetItems`)
-      has answered without error. A `BatchWriteItem` reports it after the
+      and the evaluation of the update, right before they write, and the engine
+      (`GetItem`, `TransactGetItems`) or the front end (`Query`, `Scan`,
+      `BatchGetItem`) reports it after a read has answered without error. A `BatchWriteItem` reports it after the
       whole batch validated, right before the writes, and a
       `TransactWriteItems` after its writes and conditions passed, before
       they are committed (the undo log rewinds them; a `ClientRequestToken`
-      replay is rejected by it too, as its answer reports capacity) (#448);
+      replay is rejected by it too, as its answer reports capacity) (#448).
+      The two transactions bill in the engine (PR 6 of #456): the front end
+      passes the text of the mode and maps the `[]*capacity.Consumed` back;
     - it measures item sizes before and after the write through `capacity`
       (`server/capacity.go`, `aws-v2/client/capacity.go`), and bills a
       `Query` or `Scan` from the items `SearchData` read
@@ -1349,7 +1372,7 @@ ADRs for the layers:
   later one. Both come before the table lookup and before the
   `ClientRequestToken` lookup (#345), except an error of an item's own
   expressions or of its unused names and values (`core.IsInItemTurn`, #243):
-  Local reports it in the walk too, but the front ends report it after the
+  Local reports it in the walk too, but the engine reports it after the
   `ClientRequestToken` lookup, so a repeated token with other parameters is an
   `IdempotentParameterMismatchException` first. After that the items are
   handled one at a time, in request order, as Local does (#450): for each, the

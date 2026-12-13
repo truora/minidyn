@@ -192,6 +192,67 @@ var allocOps = []allocOp{
 
 		return func() { ok[*dynamodb.TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
 	}},
+	{"TransactWriteItemsCancelled", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+			{Put: &types.Put{TableName: aws.String(allocTable), Item: allocItem(3), ConditionExpression: aws.String("attribute_not_exists(pk)")}},
+			{Put: &types.Put{TableName: aws.String(allocTable), Item: allocItem(4)}},
+		}}
+
+		return func() { fails[*dynamodb.TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
+	}},
+	{"TransactWriteItemsDuplicate", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+			{Put: &types.Put{TableName: aws.String(allocTable), Item: allocItem(3)}},
+			{Delete: &types.Delete{TableName: aws.String(allocTable), Key: allocKey(3)}},
+		}}
+
+		return func() { fails[*dynamodb.TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
+	}},
+	{"TransactWriteItemsReplay", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.TransactWriteItemsInput{
+			ClientRequestToken: aws.String("alloc-token"),
+			TransactItems: []types.TransactWriteItem{
+				{Put: &types.Put{TableName: aws.String(allocTable), Item: allocItem(3)}},
+				{Put: &types.Put{TableName: aws.String(allocTable), Item: allocItem(4)}},
+			},
+		}
+
+		// the first call applies and remembers the token: every measured call replays it
+		ok[*dynamodb.TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in))
+
+		return func() { ok[*dynamodb.TransactWriteItemsOutput](t)(c.TransactWriteItems(context.Background(), in)) }
+	}},
+	{"TransactGetItems", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.TransactGetItemsInput{TransactItems: []types.TransactGetItem{
+			{Get: &types.Get{TableName: aws.String(allocTable), Key: allocKey(3)}},
+			{Get: &types.Get{TableName: aws.String(allocTable), Key: allocKey(4)}},
+		}}
+
+		return func() { ok[*dynamodb.TransactGetItemsOutput](t)(c.TransactGetItems(context.Background(), in)) }
+	}},
+	{"TransactGetItemsDuplicate", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.TransactGetItemsInput{TransactItems: []types.TransactGetItem{
+			{Get: &types.Get{TableName: aws.String(allocTable), Key: allocKey(3)}},
+			{Get: &types.Get{TableName: aws.String(allocTable), Key: allocKey(3)}},
+		}}
+
+		return func() { fails[*dynamodb.TransactGetItemsOutput](t)(c.TransactGetItems(context.Background(), in)) }
+	}},
+	// The keys of the entries after the first that fails are never mapped: the count must not grow with them.
+	{"TransactGetItemsFirstEntryFails", func(t *testing.T, c *client.Client, _ int) func() {
+		in := &dynamodb.TransactGetItemsInput{TransactItems: make([]types.TransactGetItem, 10)}
+
+		for i := range in.TransactItems {
+			table := allocTable
+			if i == 0 {
+				table = "missing"
+			}
+
+			in.TransactItems[i] = types.TransactGetItem{Get: &types.Get{TableName: aws.String(table), Key: allocKey(i)}}
+		}
+
+		return func() { fails[*dynamodb.TransactGetItemsOutput](t)(c.TransactGetItems(context.Background(), in)) }
+	}},
 }
 
 func (op allocOp) measure(t *testing.T, size, n int) float64 {

@@ -37,24 +37,9 @@ func TestMappersTurnAnEmptyMapIntoNilToExecute(t *testing.T) {
 	require.Nil(t, query.ExpressionAttributeValues)
 }
 
-// The execution of a transaction maps its items the same way, so an empty map is nil there.
-func TestTransactMappersTurnAnEmptyMapIntoNilToExecute(t *testing.T) {
-	put := mapDynamoToTypesTransactPut(&dynamodbtypes.Put{Item: emptyValues(), ExpressionAttributeValues: emptyValues()})
-	require.Nil(t, put.Item)
-	require.Nil(t, put.ExpressionAttributeValues)
-
-	upd := mapDynamoToTypesTransactUpdate(&dynamodbtypes.Update{Key: emptyValues(), ExpressionAttributeValues: emptyValues()})
-	require.Nil(t, upd.Key)
-	require.Nil(t, upd.ExpressionAttributeValues)
-
-	del := mapDynamoToTypesTransactDelete(&dynamodbtypes.Delete{Key: emptyValues(), ExpressionAttributeValues: emptyValues()})
-	require.Nil(t, del.Key)
-	require.Nil(t, del.ExpressionAttributeValues)
-}
-
-// mapValuesKeepEmpty is the exception: it keeps {} an empty non-nil map, for the validation of a
-// transaction (client.go) and for UpdateItem, so a request with an empty ExpressionAttributeValues
-// is rejected there (#336, #243). The same field is nil one step later, when the transaction runs.
+// mapValuesKeepEmpty is the exception: it keeps {} an empty non-nil map, for a transaction (which
+// maps each field once with it) and for UpdateItem, so a request with an empty
+// ExpressionAttributeValues is rejected there (#336, #243).
 func TestMapValuesKeepEmptyKeepsAnEmptyMapForValidation(t *testing.T) {
 	kept := mapValuesKeepEmpty(emptyValues())
 	require.NotNil(t, kept)

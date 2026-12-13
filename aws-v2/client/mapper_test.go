@@ -138,14 +138,6 @@ func TestMapDynamoToTypesExpectedAttributeValue(t *testing.T) {
 	c.Len(keySchemaElementsOutput, 1)
 }
 
-func TestMapDynamoToTypesTransactNil(t *testing.T) {
-	c := require.New(t)
-
-	c.Nil(mapDynamoToTypesTransactPut(nil))
-	c.Nil(mapDynamoToTypesTransactUpdate(nil))
-	c.Nil(mapDynamoToTypesTransactDelete(nil))
-}
-
 func TestMapEmptyMapAndListBothWays(t *testing.T) {
 	c := require.New(t)
 

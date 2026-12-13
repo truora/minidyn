@@ -82,9 +82,10 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   `ClientRequestToken` ledger and its clock, and the language and
   native interpreters (D13). The table operations (`CreateTable`, `UpdateTable`,
   `DeleteTable`, `DescribeTable`, `ListTables`, `ClearTable`, `ClearAllTables`,
-  `Reset`) and the single-item operations (`PutItem`, `GetItem`, `UpdateItem`,
-  `DeleteItem`) run in it, with the `Locked` variants of `PutItem` and
-  `DeleteItem` that `BatchWriteItem` calls while it holds the lock.
+  `Reset`), the single-item operations (`PutItem`, `GetItem`, `UpdateItem`,
+  `DeleteItem`) and the transactions (`TransactWriteItems`, `TransactGetItems`)
+  run in it, with the `Locked` variants of `PutItem` and `DeleteItem` that
+  `BatchWriteItem` calls while it holds the lock.
   It takes and returns `core` and `types` values; each front end maps its
   request into them (`aws-v2/client` keeps the mappers of `CreateTable` and
   `UpdateTable`, which take `*dynamodb.X`) and maps the description, the item or
@@ -115,7 +116,37 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   (its mappers also still map the two fields above, which the engine then
   sets again; both are deferred to step 3, because the pinned mapper tests
   would need assertion edits).
-  The operations that have not moved (Query and Scan, batches, transactions)
+  An operation over several items (a transaction, and the batches when they
+  move) is mapped once. The front end has one function that maps the whole
+  request into `core` values, in request order: a `[]core.TransactWriteOp`
+  for `TransactWriteItems` (each operation carries the `Index` of its item, so
+  an item with no operation or with two is kept for the engine to reject), and
+  a `[]frontend.TransactGetEntry` for `TransactGetItems`, whose keys are
+  mapped by a `key` function, one entry at a time, in the engine's walk. Map
+  once means at most once, and never earlier than the old code first mapped
+  it. Cheap fields go in `load`; mapped values go behind a hook at the old
+  mapping point. Per-entry engine state goes in unexported entry fields. The engine does
+  everything else: the request-level checks, the token ledger and its
+  fingerprint (computed over the table references as written, with the ARNs
+  resolved in place only after it), the walk of the items in Local's order
+  (#450, `core.ApplyTransactWrite` with its undo log), the capacity, the
+  cancellation reasons, and the finished SDK errors through `sdkmap`. What
+  needs no mapping runs first. `TransactWriteItems` has one `load`, which the
+  engine calls once, under the lock: the item count, the token length and a
+  global emulated failure come before it, and a failure armed for a table
+  after it, as it needs the tables of the operations. In `TransactGetItems`
+  `load` maps the cheap fields of each entry, right after the count, `key(i)`
+  maps a key when the walk reaches its entry, and the errors of an entry
+  without a Get come before the emulated failure (#319). The request, which has no members left
+  to read, carries only what those checks need (`frontend.TransactWrite`,
+  `frontend.TransactGet`: the number of items, whether the list was null, the
+  token, the text of `ReturnConsumedCapacity`). A front end does not repeat a
+  check or an order of the engine: the two adapters of one operation differ
+  only in the mapping of each field (`server` and `aws-v2/client` keep the
+  empty maps they sent, `mapValuesKeepEmpty` in `aws-v2/client`) and in the
+  mapping of the answer, which `TransactGetItems` does in a `done` function
+  that runs under the lock. This is the shape the batches and the rest use in
+  the next PRs. The operations that have not moved (Query and Scan, batches)
   still run in the front ends, and reach the lock, the tables and the failure
   state through a few exported accessors of the engine. Each says in its doc
   comment that it is transitional (#456) and is removed in the last PR of the
@@ -196,9 +227,9 @@ of `server` is tested instead of kept by habit.
 **Negative.** A third place to look when a change touches the SDK shapes, and a
 rule to remember: a mapper whose result a caller can see in one front end only
 must not be unified without a decision (the differential test and the pin tests
-of both front ends fail if it is). Both front ends still carry thin wrappers
-(`mapKnownError`, `mapConditionCheckError`) so that their many call sites do not
-change; they are removed when the engine takes the calls.
+of both front ends fail if it is). Only a thin `mapKnownError` wrapper is left
+in each front end at this PR, so that the many call sites of the operations that
+have not moved do not change; it is removed when the engine takes the calls.
 
 **Neutral.** The public API is unchanged, and so are the allocation counts of
 `TestAllocationCounts`. D2's Gap (#243, #275) is not closed by this change: the

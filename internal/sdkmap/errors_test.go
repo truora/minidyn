@@ -157,3 +157,15 @@ func TestTransactionCanceled(t *testing.T) {
 		}
 	}
 }
+
+func TestTransactionCanceledMessage(t *testing.T) {
+	t.Parallel()
+
+	err := sdkmap.TransactionCanceledMessage("Type mismatch for key")
+
+	var canceled *ddbtypes.TransactionCanceledException
+
+	require.ErrorAs(t, err, &canceled)
+	require.Equal(t, "Type mismatch for key", aws.ToString(canceled.Message))
+	require.Nil(t, canceled.CancellationReasons)
+}

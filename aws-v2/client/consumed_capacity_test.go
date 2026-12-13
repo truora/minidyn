@@ -11,7 +11,6 @@ import (
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
 	"github.com/truora/minidyn/capacity"
-	mtypes "github.com/truora/minidyn/types"
 )
 
 func setupCapacityClient(t *testing.T) *Client {
@@ -59,37 +58,13 @@ func TestToSDKConsumedBreakdowns(t *testing.T) {
 func TestSDKConsumedSlice(t *testing.T) {
 	c := require.New(t)
 
-	c.Nil(sdkConsumedSlice(capacity.ModeNone, map[string]float64{"t": 1}))
-	c.Nil(sdkConsumedSlice(capacity.ModeTotal, map[string]float64{}))
-	c.Nil(sdkConsumedSlice(capacity.ModeTotal, map[string]float64{"t": 0})) // zero-unit table skipped
+	c.Nil(sdkConsumedList(capacity.ConsumedByTable(capacity.ModeNone, map[string]float64{"t": 1})))
+	c.Nil(sdkConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, map[string]float64{})))
+	c.Nil(sdkConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, map[string]float64{"t": 0}))) // zero-unit table skipped
 
-	out := sdkConsumedSlice(capacity.ModeTotal, map[string]float64{"t": 2})
+	out := sdkConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, map[string]float64{"t": 2}))
 	c.Len(out, 1)
 	c.Equal(2.0, aws.ToFloat64(out[0].CapacityUnits))
-}
-
-func TestWriteTargetsTolerateUnknownTables(t *testing.T) {
-	c := require.New(t)
-	client := setupCapacityClient(t)
-
-	c.NotNil(client.tableOrNil(tableName))
-	c.Nil(client.tableOrNil("missing"))
-
-	// An unknown table is billed by size alone, without index entries.
-	target := capacity.WriteTarget{
-		Table: "missing", Kind: capacity.WriteDelete,
-		Key: map[string]*mtypes.Item{"id": {S: aws.String("001")}},
-	}
-	target.Snapshot(client.tableOrNil)
-
-	size, indexes := target.Bill(client.tableOrNil)
-	c.Positive(size)
-	c.Nil(indexes)
-}
-
-func TestBatchWriteTargetOfAnEmptyRequestIsAnUnbilledCheck(t *testing.T) {
-	target := batchWriteTarget(tableName, dynamodbtypes.WriteRequest{})
-	require.Equal(t, capacity.WriteCheck, target.Kind)
 }
 
 func TestTransactWriteItemsConsumedCapacityUpdate(t *testing.T) {
@@ -412,7 +387,7 @@ func TestSDKConsumedSliceIsSortedByTableName(t *testing.T) {
 	}
 
 	for range 20 {
-		out := sdkConsumedSlice(capacity.ModeTotal, units)
+		out := sdkConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, units))
 		require.Len(t, out, len(want))
 
 		got := make([]string, 0, len(out))

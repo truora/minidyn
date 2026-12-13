@@ -1,13 +1,13 @@
 # Allocations per operation, by toolchain. Regenerate the lines of yours with
 # go test ./server -run TestAllocationCounts -update
 # For another architecture: GOARCH=amd64 go test ./server -run TestAllocationCounts -update
-amd64-go1.27 BatchGetItem 686
-amd64-go1.27 BatchGetItemFirstEntryFails 255
-amd64-go1.27 BatchGetItemUnprocessed 600
-amd64-go1.27 BatchWriteItem 1197
-amd64-go1.27 BatchWriteItemDuplicate 272
-amd64-go1.27 BatchWriteItemFirstEntryFails 248
-amd64-go1.27 BatchWriteItemUnprocessed 898
+amd64-go1.27 BatchGetItem 676
+amd64-go1.27 BatchGetItemFirstEntryFails 230
+amd64-go1.27 BatchGetItemUnprocessed 593
+amd64-go1.27 BatchWriteItem 970
+amd64-go1.27 BatchWriteItemDuplicate 265
+amd64-go1.27 BatchWriteItemFirstEntryFails 241
+amd64-go1.27 BatchWriteItemUnprocessed 780
 amd64-go1.27 DeleteItem 44
 amd64-go1.27 DeleteItemConditionFailed 31
 amd64-go1.27 GetItem 18
@@ -25,13 +25,13 @@ amd64-go1.27 TransactWriteItemsDuplicate 66
 amd64-go1.27 TransactWriteItemsReplay 77
 amd64-go1.27 UpdateItem 114
 amd64-go1.27 UpdateItemConditionFailed 51
-arm64-go1.27 BatchGetItem 686
-arm64-go1.27 BatchGetItemFirstEntryFails 255
-arm64-go1.27 BatchGetItemUnprocessed 600
-arm64-go1.27 BatchWriteItem 1197
-arm64-go1.27 BatchWriteItemDuplicate 272
-arm64-go1.27 BatchWriteItemFirstEntryFails 248
-arm64-go1.27 BatchWriteItemUnprocessed 898
+arm64-go1.27 BatchGetItem 676
+arm64-go1.27 BatchGetItemFirstEntryFails 230
+arm64-go1.27 BatchGetItemUnprocessed 593
+arm64-go1.27 BatchWriteItem 970
+arm64-go1.27 BatchWriteItemDuplicate 265
+arm64-go1.27 BatchWriteItemFirstEntryFails 241
+arm64-go1.27 BatchWriteItemUnprocessed 780
 arm64-go1.27 DeleteItem 44
 arm64-go1.27 DeleteItemConditionFailed 31
 arm64-go1.27 GetItem 18

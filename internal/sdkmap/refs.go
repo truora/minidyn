@@ -56,14 +56,29 @@ func TableNames[V any](requestItems map[string]V) []string {
 	return slices.Sorted(maps.Keys(requestItems))
 }
 
-// BatchTableNames lists the table of each entry of a batch, by name, once each.
-func BatchTableNames[V any](requestItems map[string]V) []string {
-	names := make([]string, 0, len(requestItems))
-	for ref := range requestItems {
-		names = append(names, core.TableNameOf(ref))
+// BatchGetKey is the i-th key of the entries of a batch read that name table, by its name or by its
+// ARN, when the keys of the entries are counted one after the other by the order of their
+// references, as a table named twice is read. arn says the batch names a table by its ARN
+// (NamesATableARN); without one, the entry of the table is the only one.
+func BatchGetKey[V, K any](requestItems map[string]V, arn bool, table string, i int, keys func(V) []K) K {
+	if !arn {
+		return keys(requestItems[table])[i]
 	}
 
-	slices.Sort(names)
+	for _, ref := range TableNames(requestItems) {
+		if core.TableNameOf(ref) != table {
+			continue
+		}
 
-	return slices.Compact(names)
+		list := keys(requestItems[ref])
+		if i < len(list) {
+			return list[i]
+		}
+
+		i -= len(list)
+	}
+
+	var none K
+
+	return none
 }

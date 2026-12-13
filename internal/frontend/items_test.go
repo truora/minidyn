@@ -1029,9 +1029,8 @@ func countOf(t *testing.T, e *Engine, table, id string) int {
 	return n
 }
 
-// Every operation waits for the client lock (D7), and the Locked variants, which BatchWriteItem calls
-// while it holds it, do not take it.
-func TestSingleItemOperationsTakeTheClientLockUnlessLocked(t *testing.T) {
+// Every single-item operation waits for the client lock (D7) and releases it when it returns.
+func TestSingleItemOperationsTakeTheClientLock(t *testing.T) {
 	operations := map[string]func(e *Engine){
 		"PutItem": func(e *Engine) { _, _ = put(e, types.PutItemInput{TableName: new("pokemons"), Item: idKey("1")}) },
 		"DeleteItem": func(e *Engine) {
@@ -1070,41 +1069,6 @@ func TestSingleItemOperationsTakeTheClientLockUnlessLocked(t *testing.T) {
 			}
 
 			require.True(t, e.TryLock(), "the operation released the lock")
-			e.Unlock()
-		})
-	}
-
-	lockedOperations := map[string]func(e *Engine){
-		"PutItemLocked": func(e *Engine) {
-			in := types.PutItemInput{TableName: new("pokemons"), Item: idKey("1")}
-			_ = e.PutItemLocked(putRequest(&in), func() types.PutItemInput { return in }, ignore)
-		},
-		"DeleteItemLocked": func(e *Engine) {
-			in := types.DeleteItemInput{TableName: new("pokemons"), Key: idKey("1")}
-			_ = e.DeleteItemLocked(deleteRequest(&in), func() types.DeleteItemInput { return in }, ignore)
-		},
-	}
-
-	for name, operation := range lockedOperations {
-		t.Run(name+" runs under the lock of its caller", func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
-
-			e.Lock()
-
-			done := make(chan struct{})
-
-			go func() {
-				operation(e)
-				close(done)
-			}()
-
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the Locked variant waited for a lock that its caller holds")
-			}
-
-			require.False(t, e.TryLock(), "and it left the lock to its caller")
 			e.Unlock()
 		})
 	}

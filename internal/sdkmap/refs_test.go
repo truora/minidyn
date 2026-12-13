@@ -50,11 +50,26 @@ func TestBatchReferences(t *testing.T) {
 
 	// the references as written, sorted
 	require.Equal(t, []string{orders, "empty", "users"}, sdkmap.TableNames(batch))
+}
 
-	// the tables by name, once each, sorted
-	twice := map[string]struct{}{"orders": {}, orders: {}, "users": {}}
-	require.Equal(t, []string{"orders", "users"}, sdkmap.BatchTableNames(twice))
-	require.Empty(t, sdkmap.BatchTableNames(map[string]int(nil)))
+func TestBatchGetKey(t *testing.T) {
+	t.Parallel()
+
+	keys := func(list []string) []string { return list }
+
+	byName := map[string][]string{"users": {"a", "b"}}
+	require.Equal(t, "b", sdkmap.BatchGetKey(byName, false, "users", 1, keys))
+
+	// a table named twice is its entries one after the other, by the order of the references
+	twice := map[string][]string{"orders": {"c", "d"}, orders: {"a", "b"}, "users": {"z"}}
+	require.True(t, sdkmap.NamesATableARN(twice))
+
+	for i, want := range []string{"a", "b", "c", "d"} {
+		require.Equal(t, want, sdkmap.BatchGetKey(twice, true, "orders", i, keys))
+	}
+
+	require.Equal(t, "z", sdkmap.BatchGetKey(twice, true, "users", 0, keys))
+	require.Empty(t, sdkmap.BatchGetKey(twice, true, "orders", 4, keys), "past the last key there is none")
 }
 
 func TestConsumedList(t *testing.T) {

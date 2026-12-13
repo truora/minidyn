@@ -1028,6 +1028,7 @@ var testOnlyEngineMethods = map[string]string{
 	"LangInterpreter":         "transitional accessor: only the old white-box tests read it",
 	"SetUseNativeInterpreter": "transitional accessor: only the old white-box tests call it",
 	"Tokens":                  "transitional accessor: only the token tests read it since the transactions moved",
+	"LockedTables":            "transitional accessor: only tests read it since the batches moved",
 }
 
 // unexpectedOrphans compares the orphans with the allowlists: unlisted are the orphans that no list

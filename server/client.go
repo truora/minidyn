@@ -62,58 +62,6 @@ func (c *Client) clearUnprocessedMatchers() {
 	c.engine.ClearUnprocessedMatchers()
 }
 
-// batchEmulation is a snapshot of the failure emulation that applies to a
-// batch operation: a hard failure error (global or table-scoped) that fails the whole
-// call, and the per-table partial-failure predicates.
-type batchEmulation struct {
-	failErr  error
-	matchers map[string]func(int, map[string]*AttributeValue) bool
-}
-
-// unprocessed reports whether sub-request n (raw payload) of tableName should be
-// returned as unprocessed instead of being executed.
-func (e batchEmulation) unprocessed(tableName string, n int, raw map[string]*AttributeValue) bool {
-	match, ok := e.matchers[tableName]
-
-	return ok && match(n, raw)
-}
-
-// batchEmulationFor snapshots the emulation state relevant to a batch touching the
-// given tables. A global failure overrides everything; otherwise any table-scoped
-// failure hard-fails the whole batch. Callers must hold the client lock.
-func (c *Client) batchEmulationLocked(tables ...string) batchEmulation {
-	snap := batchEmulation{}
-
-	if err := c.engine.GlobalFailure(); err != nil {
-		snap.failErr = err
-
-		return snap
-	}
-
-	for _, table := range tables {
-		if err := c.failureErrFor(table, ""); err != nil {
-			snap.failErr = err
-
-			return snap
-		}
-	}
-
-	for _, table := range tables {
-		stored, _ := c.engine.UnprocessedMatcher(table)
-
-		// only setUnprocessedMatcher stores one, and it stores this type
-		if match, ok := stored.(func(int, map[string]*AttributeValue) bool); ok {
-			if snap.matchers == nil {
-				snap.matchers = map[string]func(int, map[string]*AttributeValue) bool{}
-			}
-
-			snap.matchers[table] = match
-		}
-	}
-
-	return snap
-}
-
 // setClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
 // ClientRequestToken is measured with. A nil clock restores the wall clock.
 func (c *Client) setClientRequestTokenClock(now func() time.Time) {
@@ -125,43 +73,6 @@ func (c *Client) setIndexActivationDelay(delay time.Duration) {
 }
 
 // Table helpers
-
-// withBatchWriteTableARNs names the tables of a BatchWriteItem by their names, where the request
-// names them by ARN. A table named twice, by its name and by an ARN, is one table with the requests
-// of both, so its keys are compared with each other. DynamoDB Local keeps them apart (#348).
-func withBatchWriteTableARNs(input *BatchWriteItemInput) *BatchWriteItemInput {
-	if !sdkmap.NamesATableARN(input.RequestItems) {
-		return input
-	}
-
-	requests := make(map[string][]WriteRequest, len(input.RequestItems))
-
-	for _, ref := range sdkmap.TableNames(input.RequestItems) {
-		name := core.TableNameOf(ref)
-
-		if reqs, merged := requests[name]; merged {
-			requests[name] = append(reqs[:len(reqs):len(reqs)], input.RequestItems[ref]...)
-		} else {
-			requests[name] = input.RequestItems[ref]
-		}
-	}
-
-	out := *input
-	out.RequestItems = requests
-
-	return &out
-}
-
-// validateBatchWriteLists rejects an entry of a BatchWriteItem without requests when the batch
-// names a table by its ARN, by the reference the request wrote, as Local does. It comes before the
-// entries of one table are merged, where an empty list would go away in the other.
-func validateBatchWriteLists(requestItems map[string][]WriteRequest) error {
-	if !sdkmap.NamesATableARN(requestItems) {
-		return nil
-	}
-
-	return mapKnownError(core.ValidateBatchWriteLists(sdkmap.ListLengths(requestItems)))
-}
 
 // checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the
 // first check of the request after an emulated failure (D13), ahead of its expressions and the
@@ -280,19 +191,14 @@ func (c *Client) Reset() {
 func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutput, error) {
 	input = sdkmap.WithTableARN(input, func(in *PutItemInput) **string { return &in.TableName })
 
-	return c.putItem(input, false)
+	return c.putItem(input)
 }
 
-// putItemLocked is PutItem for callers that hold the client lock.
-func (c *Client) putItemLocked(_ context.Context, input *PutItemInput) (*PutItemOutput, error) {
-	return c.putItem(input, true)
-}
-
-// putItem runs a PutItem in the engine, which takes the client lock unless the caller holds it. The
-// engine calls load and done, which map the rest of the request and the answer; they are closures
-// that only the engine calls, which is what keeps the inputs on the stack. The engine sets the
-// TableName and the ReturnConsumedCapacity of the mapped input.
-func (c *Client) putItem(input *PutItemInput, locked bool) (*PutItemOutput, error) {
+// putItem runs a PutItem in the engine. The engine calls load and done, which map the rest of the
+// request and the answer; they are closures that only the engine calls, which is what keeps the
+// inputs on the stack. The engine sets the TableName and the ReturnConsumedCapacity of the mapped
+// input.
+func (c *Client) putItem(input *PutItemInput) (*PutItemOutput, error) {
 	req := frontend.Request{
 		Table:                  input.TableName,
 		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
@@ -325,12 +231,7 @@ func (c *Client) putItem(input *PutItemInput, locked bool) (*PutItemOutput, erro
 		}
 	}
 
-	var err error
-	if locked {
-		err = c.engine.PutItemLocked(&req, load, done)
-	} else {
-		err = c.engine.PutItem(&req, load, done)
-	}
+	err := c.engine.PutItem(&req, load, done)
 
 	return out, err
 }
@@ -339,16 +240,11 @@ func (c *Client) putItem(input *PutItemInput, locked bool) (*PutItemOutput, erro
 func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
 	input = sdkmap.WithTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
 
-	return c.deleteItem(input, false)
-}
-
-// deleteItemLocked is DeleteItem for callers that hold the client lock.
-func (c *Client) deleteItemLocked(_ context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
-	return c.deleteItem(input, true)
+	return c.deleteItem(input)
 }
 
 // deleteItem runs a DeleteItem in the engine, as putItem does a PutItem.
-func (c *Client) deleteItem(input *DeleteItemInput, locked bool) (*DeleteItemOutput, error) {
+func (c *Client) deleteItem(input *DeleteItemInput) (*DeleteItemOutput, error) {
 	req := frontend.Request{
 		Table:                  input.TableName,
 		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
@@ -380,12 +276,7 @@ func (c *Client) deleteItem(input *DeleteItemInput, locked bool) (*DeleteItemOut
 		}
 	}
 
-	var err error
-	if locked {
-		err = c.engine.DeleteItemLocked(&req, load, done)
-	} else {
-		err = c.engine.DeleteItem(&req, load, done)
-	}
+	err := c.engine.DeleteItem(&req, load, done)
 
 	return out, err
 }
@@ -640,65 +531,19 @@ func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error
 	return out, nil
 }
 
-const (
-	batchWriteItemRequestsLimit = 25
-)
-
 // malformedWriteRequest is the shape check of a write request: DynamoDB rejects a WriteRequest that
 // has both Put and Delete, or neither.
 func malformedWriteRequest(req WriteRequest) bool {
 	return (req.PutRequest != nil) == (req.DeleteRequest != nil)
 }
 
-func validateBatchWriteItemInput(input *BatchWriteItemInput) error {
-	if input == nil {
-		return nil
-	}
-
-	if err := validateBatchWriteLists(input.RequestItems); err != nil {
-		return err
-	}
-
-	count := 0
-
-	// The map has no order: the first malformed request by table name and position is the one named.
-	var (
-		badTable string
-		badIndex int
-		bad      bool
-	)
-
-	for table, reqs := range input.RequestItems {
-		for i, req := range reqs {
-			if malformedWriteRequest(req) && (!bad || table < badTable || (table == badTable && i < badIndex)) {
-				badTable, badIndex, bad = table, i, true
-			}
-
-			count++
-		}
-	}
-
-	if bad {
-		return mapKnownError(core.BatchWriteShapeError(badTable, badIndex))
-	}
-
-	if count > batchWriteItemRequestsLimit {
-		return mapKnownError(core.TooManyItemsError("BatchWriteItem", count, batchWriteItemRequestsLimit))
-	}
-
-	return nil
-}
-
+// batchWriteRequestKey is the raw payload a matcher sees, of a request that passed the shape check.
 func batchWriteRequestKey(req WriteRequest) map[string]*AttributeValue {
 	if req.PutRequest != nil {
 		return req.PutRequest.Item
 	}
 
-	if req.DeleteRequest != nil {
-		return req.DeleteRequest.Key
-	}
-
-	return nil
+	return req.DeleteRequest.Key
 }
 
 // BatchWriteItem runs put and delete sub-requests in order. An emulated failure
@@ -708,176 +553,38 @@ func batchWriteRequestKey(req WriteRequest) map[string]*AttributeValue {
 // predicate selects individual sub-requests to leave unprocessed while the rest are
 // applied.
 func (c *Client) BatchWriteItem(ctx context.Context, input *BatchWriteItemInput) (*BatchWriteItemOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
+	req, requests := frontend.NewBatchWrite(input.RequestItems, malformedWriteRequest, string(input.ReturnConsumedCapacity))
 
-	if err := validateBatchWriteItemInput(input); err != nil {
+	// the predicate runs under the client lock, and only when a matcher is armed
+	unprocessed := func(table string, i int) bool {
+		stored, _ := c.engine.UnprocessedMatcher(table)
+		match, ok := stored.(func(int, map[string]*AttributeValue) bool)
+
+		return ok && match(i, batchWriteRequestKey(requests[table][i]))
+	}
+
+	consumed, err := c.engine.BatchWriteItem(&req, unprocessed, func(tables []frontend.BatchWriteTable) {
+		frontend.MapBatchWrite(tables, requests, mapWriteRequest)
+	})
+	if err != nil {
 		return nil, err
-	}
-
-	input = withBatchWriteTableARNs(input)
-
-	emulation := c.batchEmulationLocked(sdkmap.TableNames(input.RequestItems)...)
-	if emulation.failErr != nil {
-		return nil, emulation.failErr
-	}
-
-	if err := c.validateBatchWriteRequests(input.RequestItems); err != nil {
-		return nil, err
-	}
-
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else fails and right before the writes (#448, D12).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
-
-	unprocessed := map[string][]WriteRequest{}
-	acc := capacity.NewWriteAccumulator()
-
-	for tableName, reqs := range input.RequestItems {
-		for i, req := range reqs {
-			if emulation.unprocessed(tableName, i, batchWriteRequestKey(req)) {
-				unprocessed[tableName] = append(unprocessed[tableName], req)
-
-				continue
-			}
-
-			if err := c.applyBatchWriteRequest(ctx, tableName, req, mode, acc); err != nil {
-				return nil, err
-			}
-		}
 	}
 
 	return &BatchWriteItemOutput{
-		UnprocessedItems: unprocessed,
-		ConsumedCapacity: wireConsumedList(acc.Consumed(mode)),
+		UnprocessedItems: frontend.UnprocessedWrites(req.Tables, requests),
+		ConsumedCapacity: wireConsumedList(consumed),
 	}, nil
 }
 
-// validateBatchWriteRequests rejects the whole batch when any request is invalid, so no request
-// is applied before one fails (D8). The checks and their order live in core.ValidateBatchWrite.
-// Callers must hold the client lock.
-func (c *Client) validateBatchWriteRequests(requestItems map[string][]WriteRequest) error {
-	requests := make(map[string][]core.WriteRequest, len(requestItems))
-
-	for name, reqs := range requestItems {
-		requests[name] = nil
-
-		for _, req := range reqs {
-			var r core.WriteRequest
-
-			switch {
-			case req.PutRequest != nil:
-				r.Put = mapAttributeValueMapToTypes(req.PutRequest.Item)
-			case req.DeleteRequest != nil:
-				r.Delete = mapAttributeValueMapToTypes(req.DeleteRequest.Key)
-			}
-
-			requests[name] = append(requests[name], r)
-		}
-	}
-
-	lookup := func(name string) (*core.Table, bool) {
-		table, ok := c.engine.LockedTables()[name]
-
-		return table, ok
-	}
-
-	if err := core.ValidateBatchWrite(lookup, requests); err != nil {
-		return mapKnownError(err)
-	}
-
-	return nil
-}
-
-// applyBatchWriteRequest runs one put or delete sub-request and, when consumed capacity is
-// reported, bills it into acc. Sizes are measured before the request is applied: a delete bills
-// the item it removes and a put the larger of the item it replaces and the item it writes.
-// Callers must hold the client lock.
-func (c *Client) applyBatchWriteRequest(ctx context.Context, tableName string, req WriteRequest, mode capacity.Mode, acc *capacity.WriteAccumulator) error {
-	var target capacity.WriteTarget
-
-	if mode != capacity.ModeNone {
-		target = batchWriteTarget(tableName, req)
-		target.Snapshot(c.tableOrNil)
-	}
-
-	var err error
+// mapWriteRequest maps a put or delete of a batch into core's request, which keeps an empty Item or
+// Key as an empty non-nil map, so core validates it instead of taking it for a missing one. The
+// engine has checked that a request sets a put or a delete, and only one, before this runs.
+func mapWriteRequest(req WriteRequest) core.WriteRequest {
 	if req.PutRequest != nil {
-		_, err = c.putItemLocked(ctx, &PutItemInput{
-			TableName: aws.String(tableName),
-			Item:      req.PutRequest.Item,
-		})
+		return core.WriteRequest{Put: mapAttributeValueMapToTypes(req.PutRequest.Item)}
 	}
 
-	if req.DeleteRequest != nil {
-		_, err = c.deleteItemLocked(ctx, &DeleteItemInput{
-			TableName: aws.String(tableName),
-			Key:       req.DeleteRequest.Key,
-		})
-	}
-
-	if err != nil {
-		return err
-	}
-
-	if mode != capacity.ModeNone {
-		size, indexes := target.Bill(c.tableOrNil)
-		acc.Add(tableName, size, indexes, 1)
-	}
-
-	return nil
-}
-
-// batchWriteTarget describes a put or delete sub-request for billing.
-func batchWriteTarget(tableName string, req WriteRequest) capacity.WriteTarget {
-	if req.PutRequest != nil {
-		return capacity.WriteTarget{Table: tableName, Kind: capacity.WritePut, Key: mapAttributeValueMapToTypes(req.PutRequest.Item)}
-	}
-
-	if req.DeleteRequest != nil {
-		return capacity.WriteTarget{Table: tableName, Kind: capacity.WriteDelete, Key: mapAttributeValueMapToTypes(req.DeleteRequest.Key)}
-	}
-
-	return capacity.WriteTarget{Table: tableName, Kind: capacity.WriteCheck}
-}
-
-// validateBatchGetKeys runs the checks DynamoDB makes on the keys of a BatchGetItem before it looks
-// at any of them (core.ValidateBatchGetKeys), and returns the keys it mapped, by the reference of
-// each entry, for the read.
-func validateBatchGetKeys(requestItems map[string]KeysAndAttributes) (map[string][]map[string]*types.Item, error) {
-	requests := make(map[string][]map[string]*types.Item, len(requestItems))
-
-	for name, reqs := range requestItems {
-		keys := make([]map[string]*types.Item, len(reqs.Keys))
-		for i, key := range reqs.Keys {
-			keys[i] = mapAttributeValueMapToTypes(key)
-		}
-
-		requests[name] = keys
-	}
-
-	if err := core.ValidateBatchGetKeys(requests); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	// the entries of one table, by its name and by its ARN, are one list of keys for the duplicates
-	if len(sdkmap.BatchTableNames(requestItems)) < len(requestItems) {
-		merged := make(map[string][]map[string]*types.Item, len(requestItems))
-
-		for _, ref := range sdkmap.TableNames(requests) {
-			name := core.TableNameOf(ref)
-			merged[name] = append(merged[name], requests[ref]...)
-		}
-
-		if err := core.ValidateBatchGetKeys(merged); err != nil {
-			return nil, mapKnownError(err)
-		}
-	}
-
-	return requests, nil
+	return core.WriteRequest{Delete: mapAttributeValueMapToTypes(req.DeleteRequest.Key)}
 }
 
 // BatchGetItem retrieves multiple items across one or more tables. Validation errors
@@ -887,160 +594,107 @@ func validateBatchGetKeys(requestItems map[string]KeysAndAttributes) (map[string
 // UnprocessedKeys is produced only by EmulateUnprocessedItems, whose predicate selects
 // individual keys to leave unprocessed while the rest are fetched.
 func (c *Client) BatchGetItem(ctx context.Context, input *BatchGetItemInput) (*BatchGetItemOutput, error) {
-	c.engine.Lock()
-	defer c.engine.Unlock()
+	// the answer is mapped under the client lock: its items may be the stored ones
+	var out *BatchGetItemOutput
 
-	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
-	// own. One table named twice is read entry by entry and answered once, by its name (#348).
-	refs := sdkmap.TableNames(input.RequestItems)
-	names := sdkmap.BatchTableNames(input.RequestItems)
-	entries := batchGetEntries(refs, input.RequestItems)
+	// the predicate runs under the client lock, and only when a matcher is armed: it is key i of the
+	// table, counted over the entries that name it
+	arn := sdkmap.NamesATableARN(input.RequestItems)
+	unprocessed := func(table string, i int) bool {
+		stored, _ := c.engine.UnprocessedMatcher(table)
 
-	// DynamoDB Local reads the names sent with no projection of any entry before anything else
-	// about the batch, the legacy parameters and the keys included (#446).
-	if err := core.ValidateBatchGetNamesNeedProjection(entries); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	// DynamoDB reports the legacy parameters of an entry before the rest of the batch,
-	// ReturnConsumedCapacity included, and an emulated failure comes after the validation of the
-	// input (D13, #156).
-	for _, ref := range refs {
-		if err := core.ValidateLegacyParameters(types.LegacyParameters{AttributesToGet: len(input.RequestItems[ref].AttributesToGet) > 0}); err != nil {
-			return nil, mapKnownError(err)
+		match, ok := stored.(func(int, map[string]*AttributeValue) bool)
+		if !ok {
+			return false
 		}
+
+		return match(i, sdkmap.BatchGetKey(input.RequestItems, arn, table, i, requestedKeys))
 	}
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after every table was
-	// read (#243).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+	err := c.engine.BatchGetItem(
+		&frontend.BatchGet{ReturnConsumedCapacity: string(input.ReturnConsumedCapacity)},
+		unprocessed,
+		func() []core.BatchGetEntry {
+			// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
+			// own. One table named twice is read entry by entry and answered once, by its name (#348).
+			entries := make([]core.BatchGetEntry, 0, len(input.RequestItems))
 
-	emulation := c.batchEmulationLocked(names...)
-	if emulation.failErr != nil {
-		return nil, emulation.failErr
-	}
+			for ref, reqs := range input.RequestItems {
+				entries = append(entries, core.BatchGetEntry{
+					Table:           ref,
+					Projection:      reqs.ProjectionExpression,
+					Names:           reqs.ExpressionAttributeNames,
+					AttributesToGet: len(reqs.AttributesToGet) > 0,
+					ConsistentRead:  aws.ToBool(reqs.ConsistentRead),
+				})
+			}
 
-	keys, err := validateBatchGetKeys(input.RequestItems)
-	if err != nil {
-		return nil, err
-	}
+			return entries
+		},
+		func(entries []core.BatchGetEntry) {
+			frontend.MapBatchGetKeys(entries, input.RequestItems, requestedKeys, mapAttributeValueMapToTypes)
+		},
+		func(entries []core.BatchGetEntry, consumed []*capacity.Consumed) {
+			out = &BatchGetItemOutput{
+				Responses:        make(map[string][]map[string]*AttributeValue, len(entries)),
+				UnprocessedKeys:  map[string]KeysAndAttributes{},
+				ConsumedCapacity: wireConsumedList(consumed),
+			}
 
-	responses := make(map[string][]map[string]*AttributeValue, len(names))
-	for _, name := range names {
-		responses[name] = []map[string]*AttributeValue{}
-	}
+			for i := range entries {
+				answerBatchGetEntry(out, &entries[i], input.RequestItems[entries[i].Table])
+			}
+		},
+	)
 
-	unprocessed := map[string]KeysAndAttributes{}
-	unitsByTable := map[string]float64{}
-	read := map[string]int{}
-
-	// core.ReadBatchGet checks the batch in Local's order (the tables and keys of every entry, then
-	// the projection of each entry) and reads the items of an entry as its projection passes.
-	if err := c.batchGetReads(refs, entries, keys); err != nil {
-		return nil, err
-	}
-
-	for i, ref := range refs {
-		tableName := core.TableNameOf(ref)
-		reqs := input.RequestItems[ref]
-
-		tableResponses, unprocessedKeys, units := c.batchGetItemForTable(tableName, reqs, entries[i].Read, read[tableName], emulation, mode)
-
-		read[tableName] += len(reqs.Keys)
-		responses[tableName] = append(responses[tableName], tableResponses...)
-		unitsByTable[tableName] += units
-
-		if len(unprocessedKeys) > 0 {
-			unprocessed[tableName] = withUnprocessedKeys(unprocessed, tableName, reqs, unprocessedKeys)
-		}
-	}
-
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
-
-	return &BatchGetItemOutput{
-		Responses:        responses,
-		UnprocessedKeys:  unprocessed,
-		ConsumedCapacity: wireConsumedSlice(mode, unitsByTable),
-	}, nil
+	return out, err
 }
 
-// withUnprocessedKeys is the entry of UnprocessedKeys of a table with the keys of an entry of the
-// batch left to retry: the keys go together under the name, with the options of the first entry.
-func withUnprocessedKeys(unprocessed map[string]KeysAndAttributes, tableName string, reqs KeysAndAttributes, keys []map[string]*AttributeValue) KeysAndAttributes {
-	again, retried := unprocessed[tableName]
-	if !retried {
-		again = reqs
-		again.Keys = nil
+// requestedKeys lists the keys of the request of a table.
+func requestedKeys(reqs KeysAndAttributes) []map[string]*AttributeValue { return reqs.Keys }
+
+// answerBatchGetEntry adds one entry of a BatchGetItem to the answer, under the name of its table:
+// the items it found, and the keys the emulation left unprocessed, which go together under the name
+// with the options of the first entry that had any.
+func answerBatchGetEntry(out *BatchGetItemOutput, entry *core.BatchGetEntry, reqs KeysAndAttributes) {
+	name := core.TableNameOf(entry.Table)
+
+	items, answered := out.Responses[name]
+	if !answered {
+		items = make([]map[string]*AttributeValue, 0, len(entry.Keys))
 	}
 
-	again.Keys = append(again.Keys, keys...)
+	left := entry.Unprocessed
 
-	return again
-}
-
-// batchGetItemForTable answers one entry of a BatchGetItem from the items core read for it: the
-// items, the keys the emulation left unprocessed, and the capacity used. Callers must hold the client lock.
-func (c *Client) batchGetItemForTable(tableName string, reqs KeysAndAttributes, read []core.ReadItem, first int, emulation batchEmulation, mode capacity.Mode) ([]map[string]*AttributeValue, []map[string]*AttributeValue, float64) {
-	responses := make([]map[string]*AttributeValue, 0, len(reqs.Keys))
-	unprocessedKeys := make([]map[string]*AttributeValue, 0, len(reqs.Keys))
-
-	consistent := aws.ToBool(reqs.ConsistentRead)
-	units := 0.0
-
-	for i, key := range reqs.Keys {
-		// the keys of a table named twice go on counting where the entry before stopped (first)
-		if emulation.unprocessed(tableName, first+i, key) {
-			unprocessedKeys = append(unprocessedKeys, key)
+	for j := range entry.Keys {
+		if len(left) > 0 && left[0] == j {
+			left = left[1:]
 
 			continue
 		}
 
-		item := mapTypesMapToAttributeValue(read[i].Projected)
-
-		// A read is billed by the stored item, whatever the projection (#282).
-		if mode != capacity.ModeNone {
-			units += capacity.ReadUnits(capacity.Size(read[i].Stored), consistent)
-		}
-
-		if len(item) > 0 {
-			responses = append(responses, item)
+		if item := mapTypesMapToAttributeValue(entry.Read[j].Projected); len(item) > 0 {
+			items = append(items, item)
 		}
 	}
 
-	return responses, unprocessedKeys, units
-}
+	out.Responses[name] = items
 
-// batchGetEntries is the entry of each reference of a BatchGetItem, in the order of refs, with the
-// table, the projection and the names; the keys come after they are checked.
-func batchGetEntries(refs []string, requestItems map[string]KeysAndAttributes) []core.BatchGetEntry {
-	entries := make([]core.BatchGetEntry, len(refs))
-
-	for i, ref := range refs {
-		reqs := requestItems[ref]
-
-		entries[i] = core.BatchGetEntry{
-			Table:      core.TableNameOf(ref),
-			Projection: reqs.ProjectionExpression,
-			Names:      reqs.ExpressionAttributeNames,
-		}
+	if len(entry.Unprocessed) == 0 {
+		return
 	}
 
-	return entries
-}
-
-// batchGetReads reads every key of every entry of a BatchGetItem (core.ReadBatchGet), which checks
-// the tables and all the keys of the batch, then each projection. Keys the unprocessed emulation
-// skips are checked too. keys are the mapped keys of each entry, by reference; they go into the
-// entries, which batchGetEntries made in the order of refs. Callers must hold the client lock.
-func (c *Client) batchGetReads(refs []string, entries []core.BatchGetEntry, keys map[string][]map[string]*types.Item) error {
-	for i, ref := range refs {
-		entries[i].Keys = keys[ref]
+	again, retried := out.UnprocessedKeys[name]
+	if !retried {
+		again = reqs
+		again.Keys = make([]map[string]*AttributeValue, 0, len(entry.Unprocessed))
 	}
 
-	return mapKnownError(core.ReadBatchGet(entries, c.getTable))
+	for _, j := range entry.Unprocessed {
+		again.Keys = append(again.Keys, reqs.Keys[j])
+	}
+
+	out.UnprocessedKeys[name] = again
 }
 
 // TransactWriteItems executes a set of Put, Update, Delete, and ConditionCheck operations atomically.

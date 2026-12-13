@@ -17,6 +17,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/internal/frontend"
 	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
@@ -2249,7 +2250,7 @@ func TestBatchWriteItem(t *testing.T) {
 	item, err = attributevalue.MarshalMap(m)
 	c.NoError(err)
 
-	for range batchRequestsLimit {
+	for range frontend.BatchWriteLimit {
 		requests = append(requests, dynamodbtypes.WriteRequest{
 			PutRequest: &dynamodbtypes.PutRequest{Item: item},
 		})

@@ -121,11 +121,6 @@ func (e *Engine) PutItem(req *Request, load func() types.PutItemInput, done func
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return e.PutItemLocked(req, load, done)
-}
-
-// PutItemLocked is PutItem for callers that hold the client lock.
-func (e *Engine) PutItemLocked(req *Request, load func() types.PutItemInput, done func(Result)) error {
 	table, mode, err := e.prepareWrite(req, true)
 	if err != nil {
 		return err
@@ -156,11 +151,6 @@ func (e *Engine) DeleteItem(req *Request, load func() types.DeleteItemInput, don
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return e.DeleteItemLocked(req, load, done)
-}
-
-// DeleteItemLocked is DeleteItem for callers that hold the client lock.
-func (e *Engine) DeleteItemLocked(req *Request, load func() types.DeleteItemInput, done func(Result)) error {
 	table, mode, err := e.prepareWrite(req, true)
 	if err != nil {
 		return err

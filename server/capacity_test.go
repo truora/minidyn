@@ -10,7 +10,6 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
 	"github.com/truora/minidyn/capacity"
-	"github.com/truora/minidyn/types"
 )
 
 func TestToWireConsumedBreakdowns(t *testing.T) {
@@ -42,11 +41,11 @@ func TestToWireConsumedBreakdowns(t *testing.T) {
 func TestWireConsumedSlice(t *testing.T) {
 	c := require.New(t)
 
-	c.Nil(wireConsumedSlice(capacity.ModeNone, map[string]float64{"t": 1}))
-	c.Nil(wireConsumedSlice(capacity.ModeTotal, map[string]float64{}))
-	c.Nil(wireConsumedSlice(capacity.ModeTotal, map[string]float64{"t": 0}))
+	c.Nil(wireConsumedList(capacity.ConsumedByTable(capacity.ModeNone, map[string]float64{"t": 1})))
+	c.Nil(wireConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, map[string]float64{})))
+	c.Nil(wireConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, map[string]float64{"t": 0})))
 
-	out := wireConsumedSlice(capacity.ModeTotal, map[string]float64{"t": 3})
+	out := wireConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, map[string]float64{"t": 3}))
 	c.Len(out, 1)
 	c.Equal(3.0, aws.ToFloat64(out[0].CapacityUnits))
 }
@@ -69,30 +68,6 @@ func newServerWithPokemonTable(t *testing.T) *Client {
 	require.NoError(t, err)
 
 	return c
-}
-
-func TestServerWriteTargetsTolerateUnknownTables(t *testing.T) {
-	c := require.New(t)
-	client := newServerWithPokemonTable(t)
-
-	c.NotNil(client.tableOrNil("pokemons"))
-	c.Nil(client.tableOrNil("missing"))
-
-	// An unknown table is billed by size alone, without index entries.
-	target := capacity.WriteTarget{
-		Table: "missing", Kind: capacity.WriteDelete,
-		Key: map[string]*types.Item{"id": {S: aws.String("001")}},
-	}
-	target.Snapshot(client.tableOrNil)
-
-	size, indexes := target.Bill(client.tableOrNil)
-	c.Positive(size)
-	c.Nil(indexes)
-}
-
-func TestServerBatchWriteTargetOfAnEmptyRequestIsAnUnbilledCheck(t *testing.T) {
-	target := batchWriteTarget("pokemons", WriteRequest{})
-	require.Equal(t, capacity.WriteCheck, target.Kind)
 }
 
 func TestServerTransactWriteUpdateConsumedCapacity(t *testing.T) {
@@ -175,7 +150,7 @@ func TestWireConsumedSliceIsSortedByTableName(t *testing.T) {
 	}
 
 	for range 20 {
-		out := wireConsumedSlice(capacity.ModeTotal, units)
+		out := wireConsumedList(capacity.ConsumedByTable(capacity.ModeTotal, units))
 		require.Len(t, out, len(want))
 
 		got := make([]string, 0, len(out))

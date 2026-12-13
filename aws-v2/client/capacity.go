@@ -4,19 +4,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/truora/minidyn/capacity"
-	"github.com/truora/minidyn/core"
 	"github.com/truora/minidyn/internal/sdkmap"
 )
-
-// tableOrNil is the capacity.TableLookup of the client's tables. The caller must hold the client lock.
-func (fd *Client) tableOrNil(name string) *core.Table {
-	table, err := fd.getTable(name)
-	if err != nil {
-		return nil
-	}
-
-	return table
-}
 
 // toSDKConsumed maps a capacity.Consumed into the AWS SDK ConsumedCapacity shape.
 // It returns nil for a nil input (ReturnConsumedCapacity=NONE/unset), so callers can
@@ -57,10 +46,4 @@ func sdkCapacityEntry(units float64) types.Capacity {
 // ConsumedCapacity slice. Returns nil when nothing is reported.
 func sdkConsumedList(cs []*capacity.Consumed) []types.ConsumedCapacity {
 	return sdkmap.ConsumedList(cs, toSDKConsumed)
-}
-
-// sdkConsumedSlice assembles the per-table ConsumedCapacity slice of batch and transactional reads from the
-// units aggregated per table, sorted by table name.
-func sdkConsumedSlice(mode capacity.Mode, unitsByTable map[string]float64) []types.ConsumedCapacity {
-	return sdkConsumedList(capacity.ConsumedByTable(mode, unitsByTable))
 }

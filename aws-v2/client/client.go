@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -17,10 +18,6 @@ import (
 	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/interpreter"
 	mtypes "github.com/truora/minidyn/types"
-)
-
-const (
-	batchRequestsLimit = 25
 )
 
 var (
@@ -51,8 +48,11 @@ type FakeClient interface {
 
 // Client define a mock struct to be used
 type Client struct {
-	engine                *frontend.Engine
-	itemCollectionMetrics map[string][]types.ItemCollectionMetrics
+	engine *frontend.Engine
+	// itemCollectionMetrics is what SetItemCollectionMetrics set, which every BatchWriteItem that
+	// applied answers. It is adapter state: the engine does not know it, and it is read and written
+	// without the client lock.
+	itemCollectionMetrics atomic.Pointer[map[string][]types.ItemCollectionMetrics]
 }
 
 // NewClient initializes dynamodb client with a mock
@@ -107,58 +107,6 @@ func (fd *Client) setUnprocessedMatcher(tableName string, match func(int, map[st
 // clearUnprocessedMatchers removes every batch partial-failure predicate.
 func (fd *Client) clearUnprocessedMatchers() {
 	fd.engine.ClearUnprocessedMatchers()
-}
-
-// batchEmulation is a snapshot of the failure emulation that applies to a
-// batch operation: a hard failure error (global or table-scoped) that fails the whole
-// call, and the per-table partial-failure predicates.
-type batchEmulation struct {
-	failErr  error
-	matchers map[string]func(int, map[string]types.AttributeValue) bool
-}
-
-// unprocessed reports whether sub-request n (raw payload) of tableName should be
-// returned as unprocessed instead of being executed.
-func (e batchEmulation) unprocessed(tableName string, n int, raw map[string]types.AttributeValue) bool {
-	match, ok := e.matchers[tableName]
-
-	return ok && match(n, raw)
-}
-
-// batchEmulationLocked snapshots the emulation state relevant to a batch touching the
-// given tables. A global failure overrides everything; otherwise any table-scoped
-// failure hard-fails the whole batch. Callers must hold the client lock.
-func (fd *Client) batchEmulationLocked(tables ...string) batchEmulation {
-	snap := batchEmulation{}
-
-	if err := fd.engine.GlobalFailure(); err != nil {
-		snap.failErr = err
-
-		return snap
-	}
-
-	for _, table := range tables {
-		if err := fd.failureErrFor(table, ""); err != nil {
-			snap.failErr = err
-
-			return snap
-		}
-	}
-
-	for _, table := range tables {
-		stored, _ := fd.engine.UnprocessedMatcher(table)
-
-		// only setUnprocessedMatcher stores one, and it stores this type
-		if match, ok := stored.(func(int, map[string]types.AttributeValue) bool); ok {
-			if snap.matchers == nil {
-				snap.matchers = map[string]func(int, map[string]types.AttributeValue) bool{}
-			}
-
-			snap.matchers[table] = match
-		}
-	}
-
-	return snap
 }
 
 // setClientRequestTokenClock sets the clock the 10 minute window of a TransactWriteItems
@@ -289,18 +237,13 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.PutItemInput) **string { return &in.TableName })
 
-	return fd.putItem(input, false)
+	return fd.putItem(input)
 }
 
-// putItemLocked is PutItem for callers that hold the client lock.
-func (fd *Client) putItemLocked(_ context.Context, input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
-	return fd.putItem(input, true)
-}
-
-// putItem runs a PutItem in the engine, which takes the client lock unless the caller holds it. The
-// engine calls load and done, which map the rest of the request and the answer; they are closures
-// that only the engine calls, which is what keeps the inputs on the stack.
-func (fd *Client) putItem(input *dynamodb.PutItemInput, locked bool) (*dynamodb.PutItemOutput, error) {
+// putItem runs a PutItem in the engine. The engine calls load and done, which map the rest of the
+// request and the answer; they are closures that only the engine calls, which is what keeps the
+// inputs on the stack.
+func (fd *Client) putItem(input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
 	req := frontend.Request{
 		Table:                  tableRef(input.TableName),
 		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
@@ -328,12 +271,7 @@ func (fd *Client) putItem(input *dynamodb.PutItemInput, locked bool) (*dynamodb.
 		}
 	}
 
-	var err error
-	if locked {
-		err = fd.engine.PutItemLocked(&req, load, done)
-	} else {
-		err = fd.engine.PutItem(&req, load, done)
-	}
+	err := fd.engine.PutItem(&req, load, done)
 
 	// An error of the table comes with an empty output, and the errors found before it with a nil one:
 	// callers of this client read it (see TestPutItemAnswersATableErrorWithAnEmptyOutput).
@@ -348,16 +286,11 @@ func (fd *Client) putItem(input *dynamodb.PutItemInput, locked bool) (*dynamodb.
 func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
 	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteItemInput) **string { return &in.TableName })
 
-	return fd.deleteItem(input, false)
-}
-
-// deleteItemLocked is DeleteItem for callers that hold the client lock.
-func (fd *Client) deleteItemLocked(_ context.Context, input *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-	return fd.deleteItem(input, true)
+	return fd.deleteItem(input)
 }
 
 // deleteItem runs a DeleteItem in the engine, as putItem does a PutItem.
-func (fd *Client) deleteItem(input *dynamodb.DeleteItemInput, locked bool) (*dynamodb.DeleteItemOutput, error) {
+func (fd *Client) deleteItem(input *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
 	req := frontend.Request{
 		Table:                  tableRef(input.TableName),
 		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
@@ -378,12 +311,7 @@ func (fd *Client) deleteItem(input *dynamodb.DeleteItemInput, locked bool) (*dyn
 		}
 	}
 
-	var err error
-	if locked {
-		err = fd.engine.DeleteItemLocked(&req, load, done)
-	} else {
-		err = fd.engine.DeleteItem(&req, load, done)
-	}
+	err := fd.engine.DeleteItem(&req, load, done)
 
 	return out, err
 }
@@ -644,10 +572,16 @@ func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...fu
 
 // SetItemCollectionMetrics set the value of the property itemCollectionMetrics
 func (fd *Client) setItemCollectionMetrics(itemCollectionMetrics map[string][]types.ItemCollectionMetrics) {
-	fd.engine.Lock()
-	defer fd.engine.Unlock()
+	fd.itemCollectionMetrics.Store(&itemCollectionMetrics)
+}
 
-	fd.itemCollectionMetrics = itemCollectionMetrics
+// collectionMetrics is what SetItemCollectionMetrics set, nil when it set nothing.
+func (fd *Client) collectionMetrics() map[string][]types.ItemCollectionMetrics {
+	if metrics := fd.itemCollectionMetrics.Load(); metrics != nil {
+		return *metrics
+	}
+
+	return nil
 }
 
 // SetItemCollectionMetrics set the value of the property itemCollectionMetrics
@@ -668,103 +602,46 @@ func SetItemCollectionMetrics(client FakeClient, itemCollectionMetrics map[strin
 func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWriteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error) {
 	input = orEmpty(input)
 
-	fd.engine.Lock()
-	defer fd.engine.Unlock()
+	req, requests := frontend.NewBatchWrite(input.RequestItems, malformedWriteRequest, string(input.ReturnConsumedCapacity))
 
-	if err := validateBatchWriteItemInput(input); err != nil {
-		return &dynamodb.BatchWriteItemOutput{}, err
+	// the predicate runs under the client lock, and only when a matcher is armed
+	unprocessed := func(table string, i int) bool {
+		stored, _ := fd.engine.UnprocessedMatcher(table)
+		match, ok := stored.(func(int, map[string]types.AttributeValue) bool)
+
+		return ok && match(i, batchWriteRequestKey(requests[table][i]))
 	}
 
-	input = withBatchWriteTableARNs(input)
-
-	emulation := fd.batchEmulationLocked(sdkmap.TableNames(input.RequestItems)...)
-	if emulation.failErr != nil {
-		return nil, emulation.failErr
-	}
-
-	if err := fd.validateBatchWriteRequests(input.RequestItems); err != nil {
-		return &dynamodb.BatchWriteItemOutput{}, err
-	}
-
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else fails and right before the writes (#448, D12).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
-
-	unprocessed := map[string][]types.WriteRequest{}
-	acc := capacity.NewWriteAccumulator()
-
-	for table, reqs := range input.RequestItems {
-		for i, req := range reqs {
-			if emulation.unprocessed(table, i, batchWriteRequestKey(req)) {
-				unprocessed[table] = append(unprocessed[table], req)
-
-				continue
-			}
-
-			// Sizes are measured before the request is applied: a delete bills the item it
-			// removes and a put the larger of the item it replaces and the item it writes.
-			var target capacity.WriteTarget
-
-			if mode != capacity.ModeNone {
-				target = batchWriteTarget(table, req)
-				target.Snapshot(fd.tableOrNil)
-			}
-
-			if err := fd.executeBatchWriteRequest(ctx, aws.String(table), req); err != nil {
-				return &dynamodb.BatchWriteItemOutput{}, err
-			}
-
-			if mode != capacity.ModeNone {
-				size, indexes := target.Bill(fd.tableOrNil)
-				acc.Add(table, size, indexes, 1)
-			}
+	consumed, err := fd.engine.BatchWriteItem(&req, unprocessed, func(tables []frontend.BatchWriteTable) {
+		frontend.MapBatchWrite(tables, requests, mapWriteRequest)
+	})
+	if err != nil {
+		// An emulated failure and an invalid ReturnConsumedCapacity come with no output, and the errors
+		// of the requests with an empty one: callers of this client read it (see
+		// TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone).
+		if req.Rejected {
+			return nil, err
 		}
+
+		return &dynamodb.BatchWriteItemOutput{}, err
 	}
 
 	return &dynamodb.BatchWriteItemOutput{
-		UnprocessedItems:      unprocessed,
-		ItemCollectionMetrics: fd.itemCollectionMetrics,
-		ConsumedCapacity:      sdkConsumedList(acc.Consumed(mode)),
+		UnprocessedItems:      frontend.UnprocessedWrites(req.Tables, requests),
+		ItemCollectionMetrics: fd.collectionMetrics(),
+		ConsumedCapacity:      sdkConsumedList(consumed),
 	}, nil
 }
 
-// validateBatchWriteRequests rejects the whole batch when any request is invalid, so no request
-// is applied before one fails (D8). The checks and their order live in core.ValidateBatchWrite.
-// Callers must hold the client lock.
-func (fd *Client) validateBatchWriteRequests(requestItems map[string][]types.WriteRequest) error {
-	requests := make(map[string][]core.WriteRequest, len(requestItems))
-
-	for name, reqs := range requestItems {
-		requests[name] = nil
-
-		for _, req := range reqs {
-			var r core.WriteRequest
-
-			switch {
-			case req.PutRequest != nil:
-				r.Put = mapBatchWriteItem(req.PutRequest.Item)
-			case req.DeleteRequest != nil:
-				r.Delete = mapBatchWriteItem(req.DeleteRequest.Key)
-			}
-
-			requests[name] = append(requests[name], r)
-		}
+// mapWriteRequest maps a put or delete of a batch into core's request, which keeps an empty Item or
+// Key as an empty non-nil map, so core validates it instead of taking it for a missing one (#309).
+// The engine has checked that a request sets a put or a delete, and only one, before this runs.
+func mapWriteRequest(req types.WriteRequest) core.WriteRequest {
+	if req.PutRequest != nil {
+		return core.WriteRequest{Put: mapBatchWriteItem(req.PutRequest.Item)}
 	}
 
-	lookup := func(name string) (*core.Table, bool) {
-		table, ok := fd.engine.LockedTables()[name]
-
-		return table, ok
-	}
-
-	if err := core.ValidateBatchWrite(lookup, requests); err != nil {
-		return mapKnownError(err)
-	}
-
-	return nil
+	return core.WriteRequest{Delete: mapBatchWriteItem(req.DeleteRequest.Key)}
 }
 
 // mapBatchWriteItem maps the Item or Key of a batch write request and keeps an empty one as an
@@ -777,29 +654,13 @@ func mapBatchWriteItem(input map[string]types.AttributeValue) map[string]*mtypes
 	return mapDynamoToTypesMapItem(input)
 }
 
-// batchWriteTarget describes a put or delete sub-request for billing.
-func batchWriteTarget(table string, req types.WriteRequest) capacity.WriteTarget {
-	if req.PutRequest != nil {
-		return capacity.WriteTarget{Table: table, Kind: capacity.WritePut, Key: mapDynamoToTypesMapItem(req.PutRequest.Item)}
-	}
-
-	if req.DeleteRequest != nil {
-		return capacity.WriteTarget{Table: table, Kind: capacity.WriteDelete, Key: mapDynamoToTypesMapItem(req.DeleteRequest.Key)}
-	}
-
-	return capacity.WriteTarget{Table: table, Kind: capacity.WriteCheck}
-}
-
+// batchWriteRequestKey is the raw payload a matcher sees, of a request that passed the shape check.
 func batchWriteRequestKey(req types.WriteRequest) map[string]types.AttributeValue {
 	if req.PutRequest != nil {
 		return req.PutRequest.Item
 	}
 
-	if req.DeleteRequest != nil {
-		return req.DeleteRequest.Key
-	}
-
-	return nil
+	return req.DeleteRequest.Key
 }
 
 // BatchGetItem mock response for dynamodb. An emulated failure (global EmulateFailure
@@ -809,261 +670,113 @@ func batchWriteRequestKey(req types.WriteRequest) map[string]types.AttributeValu
 func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
 	input = orEmpty(input)
 
-	fd.engine.Lock()
-	defer fd.engine.Unlock()
+	// the answer is mapped under the client lock: its items may be the stored ones
+	var out *dynamodb.BatchGetItemOutput
 
-	// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
-	// own. One table named twice is read entry by entry and answered once, by its name (#348).
-	refs := sdkmap.TableNames(input.RequestItems)
-	names := sdkmap.BatchTableNames(input.RequestItems)
-	entries := batchGetEntries(refs, input.RequestItems)
+	// the predicate runs under the client lock, and only when a matcher is armed: it is key i of the
+	// table, counted over the entries that name it
+	arn := sdkmap.NamesATableARN(input.RequestItems)
+	unprocessed := func(table string, i int) bool {
+		stored, _ := fd.engine.UnprocessedMatcher(table)
 
-	// DynamoDB Local reads the names sent with no projection of any entry before anything else
-	// about the batch, the legacy parameters and the keys included (#446).
-	if err := core.ValidateBatchGetNamesNeedProjection(entries); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	// DynamoDB reports the legacy parameters of an entry before the rest of the batch,
-	// ReturnConsumedCapacity included, and an emulated failure comes after the validation of the
-	// input (D13, #156).
-	for _, ref := range refs {
-		if err := core.ValidateLegacyParameters(mtypes.LegacyParameters{AttributesToGet: len(input.RequestItems[ref].AttributesToGet) > 0}); err != nil {
-			return nil, mapKnownError(err)
+		match, ok := stored.(func(int, map[string]types.AttributeValue) bool)
+		if !ok {
+			return false
 		}
+
+		return match(i, sdkmap.BatchGetKey(input.RequestItems, arn, table, i, requestedKeys))
 	}
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after every table was
-	// read (#243).
-	mode, modeErr := capacity.ParseMode(string(input.ReturnConsumedCapacity))
+	err := fd.engine.BatchGetItem(
+		&frontend.BatchGet{ReturnConsumedCapacity: string(input.ReturnConsumedCapacity)},
+		unprocessed,
+		func() []core.BatchGetEntry {
+			// An entry is a reference to a table, its name or its ARN, with the keys and the options of its
+			// own. One table named twice is read entry by entry and answered once, by its name (#348).
+			entries := make([]core.BatchGetEntry, 0, len(input.RequestItems))
 
-	emulation := fd.batchEmulationLocked(names...)
-	if emulation.failErr != nil {
-		return nil, emulation.failErr
-	}
+			for ref, reqs := range input.RequestItems {
+				entries = append(entries, core.BatchGetEntry{
+					Table:           ref,
+					Projection:      reqs.ProjectionExpression,
+					Names:           reqs.ExpressionAttributeNames,
+					AttributesToGet: len(reqs.AttributesToGet) > 0,
+					ConsistentRead:  aws.ToBool(reqs.ConsistentRead),
+				})
+			}
 
-	keys, err := validateBatchGetKeys(input.RequestItems)
-	if err != nil {
-		return nil, err
-	}
+			return entries
+		},
+		func(entries []core.BatchGetEntry) {
+			frontend.MapBatchGetKeys(entries, input.RequestItems, requestedKeys, mapDynamoToTypesMapItem)
+		},
+		func(entries []core.BatchGetEntry, consumed []*capacity.Consumed) {
+			out = &dynamodb.BatchGetItemOutput{
+				Responses:        make(map[string][]map[string]types.AttributeValue, len(entries)),
+				UnprocessedKeys:  map[string]types.KeysAndAttributes{},
+				ConsumedCapacity: sdkConsumedList(consumed),
+			}
 
-	responses := make(map[string][]map[string]types.AttributeValue, len(names))
-	for _, name := range names {
-		responses[name] = []map[string]types.AttributeValue{}
-	}
+			for i := range entries {
+				answerBatchGetEntry(out, &entries[i], input.RequestItems[entries[i].Table])
+			}
+		},
+	)
 
-	unprocessed := make(map[string]types.KeysAndAttributes, len(names))
-	unitsByTable := map[string]float64{}
-	read := map[string]int{}
-
-	// core.ReadBatchGet checks the batch in Local's order (the tables and keys of every entry, then
-	// the projection of each entry) and reads the items of an entry as its projection passes.
-	if err := fd.batchGetReads(refs, entries, keys); err != nil {
-		return nil, err
-	}
-
-	for i, ref := range refs {
-		tableName := core.TableNameOf(ref)
-		reqs := input.RequestItems[ref]
-
-		tableResponses, unprocessedKeys, units := fd.batchGetItemForTable(tableName, reqs, entries[i].Read, read[tableName], emulation, mode)
-
-		read[tableName] += len(reqs.Keys)
-		responses[tableName] = append(responses[tableName], tableResponses...)
-		unitsByTable[tableName] += units
-
-		if len(unprocessedKeys) > 0 {
-			unprocessed[tableName] = withUnprocessedKeys(unprocessed, tableName, reqs, unprocessedKeys)
-		}
-	}
-
-	if modeErr != nil {
-		return nil, mapKnownError(modeErr)
-	}
-
-	return &dynamodb.BatchGetItemOutput{
-		Responses:        responses,
-		UnprocessedKeys:  unprocessed,
-		ConsumedCapacity: sdkConsumedSlice(mode, unitsByTable),
-	}, nil
+	return out, err
 }
 
-// batchGetItemForTable answers one entry of a BatchGetItem from the items core read for it: the
-// items, the keys it left unprocessed, and the capacity it used. first is the number of keys the
-// entries of the table before it had. Callers must hold the client lock.
-func (fd *Client) batchGetItemForTable(tableName string, reqs types.KeysAndAttributes, read []core.ReadItem, first int, emulation batchEmulation, mode capacity.Mode) ([]map[string]types.AttributeValue, []map[string]types.AttributeValue, float64) {
-	responses := make([]map[string]types.AttributeValue, 0, len(reqs.Keys))
-	unprocessedKeys := make([]map[string]types.AttributeValue, 0, len(reqs.Keys))
+// requestedKeys lists the keys of the request of a table.
+func requestedKeys(reqs types.KeysAndAttributes) []map[string]types.AttributeValue { return reqs.Keys }
 
-	consistent := aws.ToBool(reqs.ConsistentRead)
-	units := 0.0
+// answerBatchGetEntry adds one entry of a BatchGetItem to the answer, under the name of its table:
+// the items it found, and the keys the emulation left unprocessed, which go together under the name
+// with the options of the first entry that had any.
+func answerBatchGetEntry(out *dynamodb.BatchGetItemOutput, entry *core.BatchGetEntry, reqs types.KeysAndAttributes) {
+	name := core.TableNameOf(entry.Table)
 
-	for i, req := range reqs.Keys {
-		// the keys of a table named twice go on counting where the entry before stopped
-		if emulation.unprocessed(tableName, first+i, req) {
-			unprocessedKeys = append(unprocessedKeys, req)
+	items, answered := out.Responses[name]
+	if !answered {
+		items = make([]map[string]types.AttributeValue, 0, len(entry.Keys))
+	}
+
+	left := entry.Unprocessed
+
+	for j := range entry.Keys {
+		if len(left) > 0 && left[0] == j {
+			left = left[1:]
 
 			continue
 		}
 
-		item := mapTypesToDynamoMapItem(read[i].Projected)
-
-		// A read is billed by the stored item, whatever the projection (#282).
-		if mode != capacity.ModeNone {
-			units += capacity.ReadUnits(capacity.Size(read[i].Stored), consistent)
-		}
-
-		if len(item) > 0 {
-			responses = append(responses, copyItem(item))
+		if item := mapTypesToDynamoMapItem(entry.Read[j].Projected); len(item) > 0 {
+			items = append(items, copyItem(item))
 		}
 	}
 
-	return responses, unprocessedKeys, units
-}
+	out.Responses[name] = items
 
-// withUnprocessedKeys is the entry of UnprocessedKeys of a table with the keys of an entry of the
-// batch left to retry: the keys go together under the name, with the options of the first entry.
-func withUnprocessedKeys(unprocessed map[string]types.KeysAndAttributes, tableName string, reqs types.KeysAndAttributes, keys []map[string]types.AttributeValue) types.KeysAndAttributes {
-	again, retried := unprocessed[tableName]
+	if len(entry.Unprocessed) == 0 {
+		return
+	}
+
+	again, retried := out.UnprocessedKeys[name]
 	if !retried {
 		again = reqs
-		again.Keys = nil
+		again.Keys = make([]map[string]types.AttributeValue, 0, len(entry.Unprocessed))
 	}
 
-	again.Keys = append(again.Keys, keys...)
-
-	return again
-}
-
-// validateBatchGetKeys runs the checks DynamoDB makes on the keys of a BatchGetItem before it looks
-// at any of them (core.ValidateBatchGetKeys), and returns the keys it mapped, by the reference of
-// each entry, for the read.
-func validateBatchGetKeys(requestItems map[string]types.KeysAndAttributes) (map[string][]map[string]*mtypes.Item, error) {
-	requests := make(map[string][]map[string]*mtypes.Item, len(requestItems))
-
-	for name, reqs := range requestItems {
-		keys := make([]map[string]*mtypes.Item, len(reqs.Keys))
-		for i, key := range reqs.Keys {
-			keys[i] = mapDynamoToTypesMapItem(key)
-		}
-
-		requests[name] = keys
+	for _, j := range entry.Unprocessed {
+		again.Keys = append(again.Keys, reqs.Keys[j])
 	}
 
-	if err := core.ValidateBatchGetKeys(requests); err != nil {
-		return nil, mapKnownError(err)
-	}
-
-	// the entries of one table, by its name and by its ARN, are one list of keys for the duplicates
-	if len(sdkmap.BatchTableNames(requestItems)) < len(requestItems) {
-		merged := make(map[string][]map[string]*mtypes.Item, len(requestItems))
-
-		for _, ref := range sdkmap.TableNames(requests) {
-			name := core.TableNameOf(ref)
-			merged[name] = append(merged[name], requests[ref]...)
-		}
-
-		if err := core.ValidateBatchGetKeys(merged); err != nil {
-			return nil, mapKnownError(err)
-		}
-	}
-
-	return requests, nil
-}
-
-// batchGetEntries is the entry of each reference of a BatchGetItem, in the order of refs, with the
-// table, the projection and the names; the keys come after they are checked.
-func batchGetEntries(refs []string, requestItems map[string]types.KeysAndAttributes) []core.BatchGetEntry {
-	entries := make([]core.BatchGetEntry, len(refs))
-
-	for i, ref := range refs {
-		reqs := requestItems[ref]
-
-		entries[i] = core.BatchGetEntry{
-			Table:      core.TableNameOf(ref),
-			Projection: reqs.ProjectionExpression,
-			Names:      reqs.ExpressionAttributeNames,
-		}
-	}
-
-	return entries
-}
-
-// batchGetReads reads every key of every entry of a BatchGetItem (core.ReadBatchGet), which checks
-// the tables and all the keys of the batch, then each projection. Keys the unprocessed emulation
-// skips are checked too. keys are the mapped keys of each entry, by reference; they go into the
-// entries, which batchGetEntries made in the order of refs. Callers must hold the client lock.
-func (fd *Client) batchGetReads(refs []string, entries []core.BatchGetEntry, keys map[string][]map[string]*mtypes.Item) error {
-	for i, ref := range refs {
-		entries[i].Keys = keys[ref]
-	}
-
-	return mapKnownError(core.ReadBatchGet(entries, fd.getTable))
+	out.UnprocessedKeys[name] = again
 }
 
 // malformedWriteRequest is the shape check of a write request: DynamoDB rejects a WriteRequest that
 // has both Put and Delete, or neither.
 func malformedWriteRequest(req types.WriteRequest) bool {
 	return (req.DeleteRequest != nil) == (req.PutRequest != nil)
-}
-
-func validateBatchWriteItemInput(input *dynamodb.BatchWriteItemInput) error {
-	if err := validateBatchWriteLists(input.RequestItems); err != nil {
-		return err
-	}
-
-	count := 0
-
-	// The map has no order: the first malformed request by table name and position is the one named.
-	var (
-		badTable string
-		badIndex int
-		bad      bool
-	)
-
-	for table, reqs := range input.RequestItems {
-		for i, req := range reqs {
-			if malformedWriteRequest(req) && (!bad || table < badTable || (table == badTable && i < badIndex)) {
-				badTable, badIndex, bad = table, i, true
-			}
-
-			count++
-		}
-	}
-
-	if bad {
-		return mapKnownError(core.BatchWriteShapeError(badTable, badIndex))
-	}
-
-	if count > batchRequestsLimit {
-		return mapKnownError(core.TooManyItemsError("BatchWriteItem", count, batchRequestsLimit))
-	}
-
-	return nil
-}
-
-// executeBatchWriteRequest applies one put or delete sub-request. Callers must hold the client lock.
-func (fd *Client) executeBatchWriteRequest(ctx context.Context, table *string, req types.WriteRequest) error {
-	if req.PutRequest != nil {
-		_, err := fd.putItemLocked(ctx, &dynamodb.PutItemInput{
-			Item:      req.PutRequest.Item,
-			TableName: table,
-		})
-
-		return err
-	}
-
-	if req.DeleteRequest != nil {
-		_, err := fd.deleteItemLocked(ctx, &dynamodb.DeleteItemInput{
-			Key:       req.DeleteRequest.Key,
-			TableName: table,
-		})
-
-		return err
-	}
-
-	return nil
 }
 
 // TransactWriteItems mock response for dynamodb
@@ -1156,43 +869,6 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 	})
 
 	return out, err
-}
-
-// withBatchWriteTableARNs names the tables of a BatchWriteItem by their names, where the request
-// names them by ARN. A table named twice, by its name and by an ARN, is one table with the requests
-// of both, so its keys are compared with each other. DynamoDB Local keeps them apart (#348).
-func withBatchWriteTableARNs(input *dynamodb.BatchWriteItemInput) *dynamodb.BatchWriteItemInput {
-	if !sdkmap.NamesATableARN(input.RequestItems) {
-		return input
-	}
-
-	requests := make(map[string][]types.WriteRequest, len(input.RequestItems))
-
-	for _, ref := range sdkmap.TableNames(input.RequestItems) {
-		name := core.TableNameOf(ref)
-
-		if reqs, merged := requests[name]; merged {
-			requests[name] = append(reqs[:len(reqs):len(reqs)], input.RequestItems[ref]...)
-		} else {
-			requests[name] = input.RequestItems[ref]
-		}
-	}
-
-	out := *input
-	out.RequestItems = requests
-
-	return &out
-}
-
-// validateBatchWriteLists rejects an entry of a BatchWriteItem without requests when the batch
-// names a table by its ARN, by the reference the request wrote, as Local does. It comes before the
-// entries of one table are merged, where an empty list would go away in the other.
-func validateBatchWriteLists(requestItems map[string][]types.WriteRequest) error {
-	if !sdkmap.NamesATableARN(requestItems) {
-		return nil
-	}
-
-	return mapKnownError(core.ValidateBatchWriteLists(sdkmap.ListLengths(requestItems)))
 }
 
 // checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the

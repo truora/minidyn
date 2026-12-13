@@ -418,13 +418,21 @@ func (t *Table) readStorageKeys(storageKeys []string, checked *CheckedProjection
 // BatchGetEntry is one entry of a BatchGetItem for ReadBatchGet: the name of its table, its keys,
 // and the ProjectionExpression and ExpressionAttributeNames it sent. ReadBatchGet sets Read, one
 // ReadItem per key in order, and keeps what it checks in the entry, so a batch allocates nothing
-// but the items.
+// but the items. The rest of the exported fields are what a front end's engine reads or sets around
+// the read: ReadBatchGet itself does not touch them.
 type BatchGetEntry struct {
 	Table      string
 	Keys       []map[string]*types.Item
 	Projection *string
 	Names      map[string]string
 	Read       []ReadItem
+
+	// AttributesToGet says the entry sent the legacy AttributesToGet, which DynamoDB rejects.
+	AttributesToGet bool
+	// ConsistentRead is the entry's ConsistentRead, false when it sent none.
+	ConsistentRead bool
+	// Unprocessed are the indexes, ascending, of the keys that an emulation left out of the answer.
+	Unprocessed []int
 
 	table       *Table
 	storageKeys []string

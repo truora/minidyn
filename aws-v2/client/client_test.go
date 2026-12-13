@@ -218,7 +218,7 @@ func TestSetInterpreter(t *testing.T) {
 	client := NewClient()
 
 	c.NotPanics(func() {
-		_, err := client.getTable("tests")
+		_, err := client.engine.GetTable("tests")
 		c.Error(err)
 	})
 
@@ -228,7 +228,7 @@ func TestSetInterpreter(t *testing.T) {
 	native := interpreter.NewNativeInterpreter()
 	client.SetInterpreter(native)
 
-	_, err = client.getTable("tests")
+	_, err = client.engine.GetTable("tests")
 	c.NoError(err)
 }
 
@@ -3633,14 +3633,14 @@ func TestCheckTableName(t *testing.T) {
 
 	fclient := NewClient()
 
-	_, err := fclient.getTable(tableName)
+	_, err := fclient.engine.GetTable(tableName)
 	expected := "ResourceNotFoundException: Cannot do operations on a non-existent table | table: " + tableName
 	c.Equal(expected, err.Error())
 
 	err = AddTable(context.Background(), fclient, "new-table", "partition", "range")
 	c.NoError(err)
 
-	_, err = fclient.getTable("notATable")
+	_, err = fclient.engine.GetTable("notATable")
 	c.Equal("ResourceNotFoundException: Cannot do operations on a non-existent table | table: notATable", err.Error())
 }
 

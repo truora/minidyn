@@ -32,7 +32,7 @@ func TestNewEngineIsEmpty(t *testing.T) {
 
 	require.Empty(t, e.LockedTables())
 	require.Zero(t, e.Tokens().Len())
-	require.NoError(t, e.FailureErrFor("orders", ""))
+	require.NoError(t, e.failureErrFor("orders", ""))
 	require.NotNil(t, e.LangInterpreter())
 	require.NotNil(t, e.Native(), "the engine starts with a native interpreter")
 }
@@ -139,7 +139,7 @@ func TestGlobalFailureFailsListTablesButNotTheTableOperations(t *testing.T) {
 	e := New(Options{})
 	e.SetFailure(errEmulated)
 
-	require.Equal(t, errEmulated, e.FailureErrFor("orders", ""))
+	require.Equal(t, errEmulated, e.failureErrFor("orders", ""))
 
 	_, _, err := e.ListTables(nil, nil)
 	require.Equal(t, errEmulated, err, "ListTables names no table, so only the global failure applies to it")
@@ -194,25 +194,25 @@ func TestFailureErrForResolvesGlobalThenIndexThenTable(t *testing.T) {
 	errTable := errors.New("table")
 	errIndex := errors.New("index")
 
-	require.NoError(t, e.FailureErrFor("orders", ""))
+	require.NoError(t, e.failureErrFor("orders", ""))
 
 	e.SetTableFailure("orders", "", errTable)
-	require.Equal(t, errTable, e.FailureErrFor("orders", ""))
-	require.Equal(t, errTable, e.FailureErrFor("orders", "by_user"), "the table's failure covers its indexes")
-	require.NoError(t, e.FailureErrFor("users", ""))
+	require.Equal(t, errTable, e.failureErrFor("orders", ""))
+	require.Equal(t, errTable, e.failureErrFor("orders", "by_user"), "the table's failure covers its indexes")
+	require.NoError(t, e.failureErrFor("users", ""))
 
 	e.SetTableFailure("orders", "by_user", errIndex)
-	require.Equal(t, errIndex, e.FailureErrFor("orders", "by_user"), "an index failure wins over the table's")
-	require.Equal(t, errTable, e.FailureErrFor("orders", "other"))
-	require.Equal(t, errTable, e.FailureErrFor("orders", ""))
+	require.Equal(t, errIndex, e.failureErrFor("orders", "by_user"), "an index failure wins over the table's")
+	require.Equal(t, errTable, e.failureErrFor("orders", "other"))
+	require.Equal(t, errTable, e.failureErrFor("orders", ""))
 
 	e.SetFailure(errEmulated)
-	require.Equal(t, errEmulated, e.FailureErrFor("orders", "by_user"), "the global failure wins over everything")
-	require.Equal(t, errEmulated, e.FailureErrFor("users", ""))
+	require.Equal(t, errEmulated, e.failureErrFor("orders", "by_user"), "the global failure wins over everything")
+	require.Equal(t, errEmulated, e.failureErrFor("users", ""))
 
 	e.SetFailure(nil)
 	e.SetTableFailure("orders", "by_user", nil)
-	require.Equal(t, errTable, e.FailureErrFor("orders", "by_user"))
+	require.Equal(t, errTable, e.failureErrFor("orders", "by_user"))
 }
 
 func TestUnprocessedMatchersAreStoredAsTheyCame(t *testing.T) {

@@ -14,7 +14,7 @@ import (
 )
 
 // Update returns every expression error as a types.Error ValidationException, which does not
-// unwrap: the front ends map it with mapKnownError and need no interpreter.ErrSyntaxError check.
+// unwrap: the front ends map it with sdkmap.MapKnownError and need no interpreter.ErrSyntaxError check.
 func TestUpdateExpressionErrorsAreValidationExceptions(t *testing.T) {
 	tests := map[string]struct {
 		update    string

@@ -423,9 +423,3 @@ func toString(str string) *string {
 
 	return aws.String(str)
 }
-
-// mapKnownError is sdkmap.MapKnownError, with the empty item an error carries as an empty map, as
-// this client answers.
-func mapKnownError(err error) error {
-	return sdkmap.MapKnownError(err, sdkmap.EmptyAsMap)
-}

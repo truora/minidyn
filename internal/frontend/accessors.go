@@ -5,15 +5,14 @@ import (
 	"github.com/truora/minidyn/interpreter"
 )
 
-// The methods of this file are transitional. The operations that have not moved into the engine yet
-// (Query and Scan) still run in the front ends, and need the lock, the tables and the failure state;
-// so do the old white-box tests of both front ends, which read those fields of the Client before the
-// engine held them. The package is internal, so no user can reach them. Each is removed with the
-// operation that needed it.
+// The methods of this file are transitional. Every operation has moved into the engine, so only the old
+// white-box tests of both front ends call them: those tests read the lock, the tables and the state of
+// the interpreters from the Client, before the engine held them. The package is internal, so no user
+// can reach them. They are removed with the tests that need them (PR 7 and step 3).
 
 // Lock takes the client lock.
 //
-// Transitional (#456): removed in PR 7. An operation that has not moved takes the lock itself.
+// Transitional (#456): removed in PR 7. Only the old tests take the lock from outside.
 func (e *Engine) Lock() { e.mu.Lock() }
 
 // Unlock releases the client lock.
@@ -29,7 +28,7 @@ func (e *Engine) TryLock() bool { return e.mu.TryLock() }
 // GetTable returns the named table, or the SDK's ResourceNotFoundException. It requires the lock:
 // callers must hold it.
 //
-// Transitional (#456): removed in PR 7. The operations that have not moved look their table up with it.
+// Transitional (#456): removed in PR 7. Only the old tests look a table up with it.
 func (e *Engine) GetTable(name string) (*core.Table, error) { return e.getTable(name) }
 
 // LockedTables returns the map of tables, by name, and not a copy of it. Callers must hold the lock.
@@ -43,13 +42,6 @@ func (e *Engine) LockedTables() map[string]*core.Table { return e.tables }
 // Transitional (#456): used by tests only, since TransactWriteItems moved into the engine; step 3
 // (the deletion of the old mirrored tests) removes it.
 func (e *Engine) Tokens() *core.TransactTokens { return &e.tokens }
-
-// FailureErrFor resolves the emulated error for an operation targeting the given table and index. A
-// global failure overrides everything; otherwise an index-scoped failure (when index is set) wins
-// over a table-wide one. Callers must hold the lock.
-//
-// Transitional (#456): removed in PR 7.
-func (e *Engine) FailureErrFor(table, index string) error { return e.failureErrFor(table, index) }
 
 // LangInterpreter returns the interpreter of the expression language that every table shares. It
 // does not take the client lock, and ActivateDebug writes the Debug flag of the interpreter under

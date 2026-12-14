@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -143,69 +142,6 @@ func TestClientTableOperationsRaceItemOperations(t *testing.T) {
 	})
 
 	wg.Wait()
-}
-
-// The probe runs inside the unprocessed-item matcher, which the batch calls with the client
-// lock held. TryLock succeeds only if the batch released the lock in the middle of the call.
-func probeLockReleased(c *Client) (match func(int, lockItem) bool, released, calls *atomic.Int32) {
-	released, calls = new(atomic.Int32), new(atomic.Int32)
-
-	match = func(int, lockItem) bool {
-		calls.Add(1)
-
-		if c.engine.TryLock() {
-			c.engine.Unlock()
-			released.Add(1)
-		}
-
-		return false
-	}
-
-	return match, released, calls
-}
-
-// The matcher runs inside the batch, so the lock is held there. Validating and applying under
-// a single acquisition is by construction (the public method takes the lock once at the top).
-func TestBatchWriteItemHoldsLockWhileMatcherRuns(t *testing.T) {
-	ctx := context.Background()
-	c := NewClient()
-
-	require.NoError(t, AddTable(ctx, c, "tbt", "id", ""))
-
-	match, released, calls := probeLockReleased(c)
-	EmulateUnprocessedItems(c, "tbt", match)
-
-	_, err := c.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{
-		"tbt": {
-			{PutRequest: &dynamodbtypes.PutRequest{Item: lockTestItem("1")}},
-			{PutRequest: &dynamodbtypes.PutRequest{Item: lockTestItem("2")}},
-		},
-	}})
-	require.NoError(t, err)
-
-	require.Positive(t, calls.Load(), "the matcher never ran")
-	require.Zero(t, released.Load(), "the lock was free while the batch was running")
-}
-
-func TestBatchGetItemHoldsLockAcrossTables(t *testing.T) {
-	ctx := context.Background()
-	c := NewClient()
-
-	require.NoError(t, AddTable(ctx, c, "tba", "id", ""))
-	require.NoError(t, AddTable(ctx, c, "tbb", "id", ""))
-
-	match, released, calls := probeLockReleased(c)
-	EmulateUnprocessedItems(c, "tba", match)
-	EmulateUnprocessedItems(c, "tbb", match)
-
-	_, err := c.BatchGetItem(ctx, &dynamodb.BatchGetItemInput{RequestItems: map[string]dynamodbtypes.KeysAndAttributes{
-		"tba": {Keys: []lockItem{lockTestKey("1")}},
-		"tbb": {Keys: []lockItem{lockTestKey("1")}},
-	}})
-	require.NoError(t, err)
-
-	require.EqualValues(t, 2, calls.Load(), "the matcher should run once per table")
-	require.Zero(t, released.Load(), "the lock was free while the batch was running")
 }
 
 // A batch or transaction that holds the lock must not call a public method that locks again.

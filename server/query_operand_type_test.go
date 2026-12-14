@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -51,4 +52,16 @@ func TestServerQueryKeyConditionOperandType(t *testing.T) {
 			require.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+func newPokemonsClient(t *testing.T) *dynamodb.Client {
+	t.Helper()
+
+	ts := httptest.NewServer(NewServer())
+	t.Cleanup(ts.Close)
+
+	cli := newTestDynamoClient(t, ts.URL)
+	makeBasicTable(t, cli, "pokemons", "id")
+
+	return cli
 }

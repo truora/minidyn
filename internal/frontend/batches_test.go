@@ -921,3 +921,15 @@ func TestBatchGetAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
 	wg.Wait()
 	require.Equal(t, int32(300), done.Load(), "done ran for every read")
 }
+
+// The text of a BatchGetItem that asks for no key of a table, asserted whole.
+func TestBatchGetItemWithNoKeysForATableAnswersTheExactTextOfDynamoDBLocal(t *testing.T) {
+	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+
+	load, keys := getRequest(map[string][]string{"pokemons": {}})
+
+	err := e.BatchGetItem(&BatchGet{}, nil, load, keys, func([]core.BatchGetEntry, []*capacity.Consumed) {
+		t.Fatal("done runs only for a batch that was read")
+	})
+	requireExactError(t, err, "ValidationException", "The list of keys in RequestItems for BatchGetItem is required: pokemons has empty list")
+}

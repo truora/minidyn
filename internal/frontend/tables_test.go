@@ -283,6 +283,83 @@ func TestDeleteTableForgetsTheNativeRegistrationsOfTheTable(t *testing.T) {
 	require.False(t, native.HasMatcher("orders", "text", interpreter.ExpressionTypeConditional), "a table that is created again starts without them")
 }
 
+// A DeleteTable that fails leaves the table, so it leaves what the native interpreter holds for it.
+func TestAFailedDeleteTableKeepsTheNativeRegistrationsOfTheTable(t *testing.T) {
+	register := func(t *testing.T) (*Engine, *interpreter.Native) {
+		t.Helper()
+
+		e := New(Options{})
+
+		_, err := e.CreateTable(createRequest("orders"))
+		require.NoError(t, err)
+
+		native := e.Native()
+		native.AddMatcher("orders", interpreter.ExpressionTypeConditional, "text", func(_, _ map[string]*types.Item) bool { return true })
+
+		return e, native
+	}
+
+	t.Run("deletion protection", func(t *testing.T) {
+		e, native := register(t)
+
+		_, err := e.UpdateTable(new("orders"), &types.UpdateTableInput{DeletionProtectionEnabled: new(true)})
+		require.NoError(t, err)
+
+		_, err = e.DeleteTable(new("orders"))
+		requireError(t, err, "ValidationException", "deletion protection")
+		require.True(t, native.HasMatcher("orders", "text", interpreter.ExpressionTypeConditional))
+	})
+
+	t.Run("an emulated table failure", func(t *testing.T) {
+		e, native := register(t)
+		e.SetTableFailure("orders", "", errEmulated)
+
+		_, err := e.DeleteTable(new("orders"))
+		require.Equal(t, errEmulated, err)
+		require.True(t, native.HasMatcher("orders", "text", interpreter.ExpressionTypeConditional))
+	})
+}
+
+// A global failure stops the operations on items, not the operations on tables (#300): UpdateTable
+// and DeleteTable apply under it, and ListTables, which names no table, fails.
+func TestAGlobalFailureLetsUpdateTableAndDeleteTableApplyAndFailsListTables(t *testing.T) {
+	e := New(Options{})
+
+	_, err := e.CreateTable(createRequest("orders"))
+	require.NoError(t, err)
+
+	e.SetFailure(errEmulated)
+
+	desc, err := e.UpdateTable(new("orders"), &types.UpdateTableInput{DeletionProtectionEnabled: new(true)})
+	require.NoError(t, err)
+	require.True(t, *desc.DeletionProtectionEnabled)
+
+	_, err = e.UpdateTable(new("orders"), &types.UpdateTableInput{DeletionProtectionEnabled: new(false)})
+	require.NoError(t, err)
+
+	desc, err = e.DeleteTable(new("orders"))
+	require.NoError(t, err)
+	require.Equal(t, "orders", desc.TableName)
+
+	names, last, err := e.ListTables(nil, new(int32(0)))
+	require.Equal(t, errEmulated, err, "the failure comes before the check of the limit")
+	require.Nil(t, names)
+	require.Nil(t, last)
+}
+
+func TestCreateTableOfATableThatExistsHasTheWholeTextWithDetail(t *testing.T) {
+	e := New(Options{})
+
+	_, err := e.CreateTable(createRequest("orders"))
+	require.NoError(t, err)
+
+	_, err = e.CreateTable(createRequest("orders"))
+
+	inUse, ok := errors.AsType[*ddbtypes.ResourceInUseException](err)
+	require.True(t, ok, "%T: %v", err, err)
+	require.Equal(t, "Cannot create preexisting table | table: orders", *inUse.Message)
+}
+
 func TestDescribeTableErrors(t *testing.T) {
 	e := New(Options{})
 
@@ -839,4 +916,36 @@ func TestPutItemRejectsAWrongTypeIndexKeyWithTheExactText(t *testing.T) {
 	_, err = put(e, types.PutItemInput{TableName: new("orders"), Item: item(&types.Item{NULL: new(true)})})
 	requireExactError(t, err, "ValidationException",
 		"Invalid attribute value type | index: by_user; attribute: user; expected: S; actual: NULL")
+}
+
+// The text of a table name that is not valid, and of an ARN that is not one, asserted whole: DynamoDB
+// Local words them, with the double space and the missing one of "satisfyregular", and a front end
+// only forwards them.
+func TestATableNameAndAMalformedARNHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
+	const (
+		validation  = "ValidationException"
+		invalidName = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, " +
+			"and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
+		malformedARN = "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', " +
+			"where Resource name must have length less than or equal to 255, " +
+			"Resource name must have length greater than or equal to 3, " +
+			"Resource name must satisfyregular expression pattern: [a-zA-Z0-9_.-]+"
+	)
+
+	e := New(Options{})
+
+	_, err := e.CreateTable(createRequest("ab"))
+	requireExactError(t, err, validation, invalidName)
+
+	_, err = e.DescribeTable(new("ab"))
+	requireExactError(t, err, validation, invalidName)
+
+	_, err = e.DeleteTable(new("a b"))
+	requireExactError(t, err, validation, invalidName)
+
+	_, err = e.DescribeTable(new("arn:aws:dynamodb:us-east-1:table/orders"))
+	requireExactError(t, err, validation, malformedARN)
+
+	_, _, err = e.ListTables(new("ab"), nil)
+	requireExactError(t, err, validation, invalidName)
 }

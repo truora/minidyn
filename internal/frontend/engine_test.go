@@ -37,29 +37,6 @@ func TestNewEngineIsEmpty(t *testing.T) {
 	require.NotNil(t, e.Native(), "the engine starts with a native interpreter")
 }
 
-// The accessors that remain for the old tests of the front ends hand out the lock, the map of tables
-// and the ledger of the engine itself, not copies. This is the only test of the engine that calls them.
-func TestTransitionalAccessorsExposeTheStateOfTheEngine(t *testing.T) {
-	e := New(Options{})
-	tables := e.LockedTables()
-
-	_, err := e.CreateTable(createRequest("orders"))
-	require.NoError(t, err)
-	require.Same(t, e.tables["orders"], tables["orders"], "the map handed out before is the one the engine adds to")
-
-	require.True(t, e.TryLock(), "a free lock is taken")
-	require.False(t, e.mu.TryLock(), "the accessor took the lock of the engine")
-	require.False(t, e.TryLock(), "a held lock is not taken")
-
-	e.Unlock()
-
-	require.True(t, e.mu.TryLock(), "Unlock released the lock of the engine")
-	e.mu.Unlock()
-
-	require.Same(t, e.tables["orders"], e.LockedTables()["orders"])
-	require.Same(t, &e.tokens, e.Tokens())
-}
-
 // TestEveryOperationTakesTheClientLock holds the lock, starts each public operation in a goroutine
 // and checks that it waits for the lock (D7). The wait is bounded: the select gives the operation a
 // short time to return, which it must not, and the goroutine only reports through its channel.

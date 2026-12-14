@@ -1,9 +1,9 @@
 # Share front-end logic in internal packages and keep DynamoDB behavior in core
 
-**Status:** Proposed
+**Status:** Accepted
 
-It stays Proposed while the #456 stack lands; the last pull request of the stack
-flips it to Accepted.
+It stayed Proposed while the #456 stack landed; the last pull request of the
+stack flipped it to Accepted.
 
 ## Context
 
@@ -65,7 +65,7 @@ Front ends map SDK and JSON shapes. Logic that both of them need and that is
 not DynamoDB behavior lives in a package under `internal/`, which both import.
 `core` still owns DynamoDB behavior.
 
-- **`internal/sdkmap`** (this change): the code that turns minidyn's own types
+- **`internal/sdkmap`**: the code that turns minidyn's own types
   into the SDK's element types and back, the SDK errors, the helpers that
   read a table reference out of a request, and the helpers that map consumed
   capacity. From the SDK's `dynamodb` module it
@@ -116,8 +116,8 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   mapper gives an empty map: `server` keeps `{}`, and `aws-v2/client` still turns
   it into `nil` to execute, as its mapper pins say, with no visible difference
   (its mappers also still map the two fields above, which the engine then
-  sets again; both are deferred to step 3, because the pinned mapper tests
-  would need assertion edits).
+  sets again; both are left for a follow-up after the #456 stack, because
+  the pinned mapper tests would need assertion edits).
   An operation over several items (a transaction or a batch) is mapped once.
   The front end has one function that maps the whole
   request into `core` values, in request order: a `[]core.TransactWriteOp`
@@ -200,12 +200,10 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   does not fit an int32 stays in its `done` function: the engine does not know
   that limit, and `server` has no such check. Every operation has moved. Four
   exported accessors of the engine (`Unlock`, `TryLock`, `LockedTables`,
-  `Tokens`) remain for the old white-box tests of the front ends, which probe
-  the lock and read the tables and the token ledger from a `Client`. Each says
-  in its doc comment "tests only; removed in step 3 of #456"; they live under
-  `internal/`, so no user can call them, and a test under `tools/importguard`
-  fails if production code does. The tests of the engine itself use its
-  unexported fields. A front end keeps at its
+  `Tokens`) stayed for a while for the old white-box tests of the front ends;
+  step 3 of #456 deleted them with those tests, and the guard test under
+  `tools/importguard` that kept production code from calling them. The tests of
+  the engine itself use its unexported fields. A front end keeps at its
   boundary what it showed its callers and the
   other did not: the interface-typed native interpreter of `aws-v2/client`
   (`SetInterpreter` and its check for a typed nil), the item collection metrics
@@ -278,7 +276,10 @@ The alternatives were considered and rejected:
 **Positive.** A mapper for a table description, an SDK item or an SDK error
 exists once. Both front ends get a fix to it. The package has its own unit
 tests, which also cover the two shapes of an empty map. The no-SDK-client rule
-of `server` is tested instead of kept by habit.
+of `server` is tested instead of kept by habit. Each operation, the state of a
+client and its lock exist once too, in the engine, so a fix to the order of an
+operation reaches both front ends. The one state left in a front end is the item
+collection metrics of `aws-v2/client` (#481).
 
 **Negative.** A third place to look when a change touches the SDK shapes, and a
 rule to remember: a mapper whose result a caller can see in one front end only
@@ -286,20 +287,18 @@ must not be unified without a decision (the differential test and the pin tests
 of both front ends fail if it is).
 
 **Neutral.** The public API is unchanged, and so are the allocation counts of
-`TestAllocationCounts`. D2's Gap (#243, #275) is not closed by this change: the
-engine is what removes the duplicated orchestration, one family of operations
-per PR. D7 and D13 are amended where the state, the lock and the test knobs
-move into it (the table operations first); D12 is amended as the consumed
-capacity moves (every operation bills in the engine).
+`TestAllocationCounts`. The engine removed the duplicated orchestration that D2
+listed as a gap, one family of operations per pull request of #456; the issues
+named with it (#243, #275) had closed earlier, in `core`. D7 and D13 were
+amended as the state, the lock and the test knobs moved into the engine, and
+D12 as the consumed capacity did: every operation bills in the engine.
 
-**Negative, of the engine.** Until the old white-box tests are gone, they go
-through four transitional accessors of the engine, which makes the lock, the
-tables and the token ledger reachable from outside the engine. The accessors
-are in `internal/`, documented as tests only, and removed with the tests that
-need them (step 3). No operation or other production code calls one: a front
+**Negative, of the engine (resolved).** Until the old white-box tests were
+gone, they went through four transitional accessors of the engine, which made
+the lock, the tables and the token ledger reachable from outside the engine.
+Step 3 of #456 removed the accessors with the tests that needed them. A front
 end keeps no unexported copy of `failureErrFor`, `getTable` or
-`checkTableName`, and no wrapper of the error mappers of `sdkmap`. `LockedTables`
-and `Tokens` may be called only from the single goroutine that uses the engine.
+`checkTableName`, and no wrapper of the error mappers of `sdkmap`.
 
 ## References
 
@@ -307,7 +306,6 @@ and `Tokens` may be called only from the single goroutine that uses the engine.
 - `internal/frontend` — the engine
 - `tools/importguard/guard_test.go` — the SDK client is not a dependency
 - `tools/importguard/sharing_test.go` — `aws-v2/client` calls nothing of the shared packages that `server` does not
-- `tools/importguard/accessors_test.go` — no production code calls an accessor of the engine
 - `tools/parity-surface/surface.go` — `surfacePackages`
 - `docs/architecture.md` — D2, D7, D12, D13
 - [`2026-06-18-keep-test-knobs-in-the-front-end-clients.md`](2026-06-18-keep-test-knobs-in-the-front-end-clients.md) — amended: the knob state moves into the engine; the meaning and check points of each knob stand

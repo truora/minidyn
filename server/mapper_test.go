@@ -11,107 +11,6 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-func TestMapTypesToDDBAttributeValue(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		it   *types.Item
-		want ddbtypes.AttributeValue
-	}{
-		{
-			name: "nil",
-			it:   nil,
-			want: nil,
-		},
-		{
-			name: "binary",
-			it:   &types.Item{B: []byte{0xab, 0xcd}},
-			want: &ddbtypes.AttributeValueMemberB{Value: []byte{0xab, 0xcd}},
-		},
-		{
-			name: "bool",
-			it:   &types.Item{BOOL: aws.Bool(true)},
-			want: &ddbtypes.AttributeValueMemberBOOL{Value: true},
-		},
-		{
-			name: "binary_set",
-			it:   &types.Item{BS: [][]byte{{1}, {2}}},
-			want: &ddbtypes.AttributeValueMemberBS{Value: [][]byte{{1}, {2}}},
-		},
-		{
-			name: "number",
-			it:   &types.Item{N: aws.String("42")},
-			want: &ddbtypes.AttributeValueMemberN{Value: "42"},
-		},
-		{
-			name: "number_set",
-			it:   &types.Item{NS: []*string{aws.String("1"), aws.String("2")}},
-			want: &ddbtypes.AttributeValueMemberNS{Value: []string{"1", "2"}},
-		},
-		{
-			name: "string",
-			it:   &types.Item{S: aws.String("hello")},
-			want: &ddbtypes.AttributeValueMemberS{Value: "hello"},
-		},
-		{
-			name: "string_set",
-			it:   &types.Item{SS: []*string{aws.String("a"), aws.String("b")}},
-			want: &ddbtypes.AttributeValueMemberSS{Value: []string{"a", "b"}},
-		},
-		{
-			name: "list_nested",
-			it: &types.Item{L: []*types.Item{
-				{S: aws.String("x")},
-				{N: aws.String("0")},
-			}},
-			want: &ddbtypes.AttributeValueMemberL{Value: []ddbtypes.AttributeValue{
-				&ddbtypes.AttributeValueMemberS{Value: "x"},
-				&ddbtypes.AttributeValueMemberN{Value: "0"},
-			}},
-		},
-		{
-			name: "map_nested",
-			it: &types.Item{M: map[string]*types.Item{
-				"k": {BOOL: aws.Bool(false)},
-			}},
-			want: &ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{
-				"k": &ddbtypes.AttributeValueMemberBOOL{Value: false},
-			}},
-		},
-		{
-			name: "empty_list",
-			it:   &types.Item{L: []*types.Item{}},
-			want: &ddbtypes.AttributeValueMemberL{Value: []ddbtypes.AttributeValue{}},
-		},
-		{
-			name: "empty_map",
-			it:   &types.Item{M: map[string]*types.Item{}},
-			want: &ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{}},
-		},
-		{
-			name: "empty_map_inside_list",
-			it:   &types.Item{L: []*types.Item{{M: map[string]*types.Item{}}}},
-			want: &ddbtypes.AttributeValueMemberL{Value: []ddbtypes.AttributeValue{
-				&ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{}},
-			}},
-		},
-		{
-			name: "default_null",
-			it:   &types.Item{},
-			want: &ddbtypes.AttributeValueMemberNULL{Value: true},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := sdkmap.ToSDKItem(tt.it)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestMapTypesMapToDDBAttributeValue(t *testing.T) {
 	t.Parallel()
 
@@ -131,38 +30,6 @@ func TestMapTypesMapToDDBAttributeValue(t *testing.T) {
 	})
 }
 
-func TestToStringPtrsAndFromStringPtrs(t *testing.T) {
-	t.Parallel()
-
-	t.Run("toStringPtrs_empty", func(t *testing.T) {
-		t.Parallel()
-		require.Nil(t, sdkmap.FromSDKStringSlice(nil))
-		require.Nil(t, sdkmap.FromSDKStringSlice([]string{}))
-	})
-
-	t.Run("toStringPtrs_keeps_empty_strings", func(t *testing.T) {
-		// an empty name an index projects is DynamoDB's to reject (#369), not a missing one
-		t.Parallel()
-		out := sdkmap.FromSDKStringSlice([]string{"", "z"})
-		require.Len(t, out, 2)
-		require.Equal(t, "", aws.ToString(out[0]))
-		require.NotNil(t, out[0])
-		require.Equal(t, "z", aws.ToString(out[1]))
-	})
-
-	t.Run("fromStringPtrs_empty", func(t *testing.T) {
-		t.Parallel()
-		require.Nil(t, sdkmap.ToSDKStringSlice(nil))
-		require.Nil(t, sdkmap.ToSDKStringSlice([]*string{}))
-	})
-
-	t.Run("fromStringPtrs_with_nil_element", func(t *testing.T) {
-		t.Parallel()
-		out := sdkmap.ToSDKStringSlice([]*string{nil, aws.String("a")})
-		require.Equal(t, []string{"", "a"}, out)
-	})
-}
-
 func TestMapAttributeValueToTypes_nil(t *testing.T) {
 	t.Parallel()
 	require.Nil(t, mapAttributeValueToTypes(nil))
@@ -171,12 +38,6 @@ func TestMapAttributeValueToTypes_nil(t *testing.T) {
 func TestMapTypesToAttributeValue_nil(t *testing.T) {
 	t.Parallel()
 	require.Nil(t, mapTypesToAttributeValue(nil))
-}
-
-func TestMapProjectionAndProvisionedThroughput_nil(t *testing.T) {
-	t.Parallel()
-	require.Nil(t, sdkmap.FromSDKProjection(nil))
-	require.Nil(t, sdkmap.FromSDKProvisionedThroughput(nil))
 }
 
 func TestMapGSIUpdateBranches(t *testing.T) {
@@ -191,11 +52,58 @@ func TestMapGSIUpdateBranches(t *testing.T) {
 	require.Nil(t, out[0].Update)
 }
 
-func TestMapCreateDeleteUpdateGSI_nil(t *testing.T) {
+// The nil and empty inputs of the sdkmap helpers that step 3 of #456 unexported (the tests that
+// called them directly were deleted). Each goes through the exported mapper that calls the helper,
+// with the same input and the same expected value.
+func TestMapNilAndEmptyInputsOfTheUnexportedSDKMapHelpers(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, sdkmap.FromSDKCreateGSI(nil))
-	require.Nil(t, sdkmap.FromSDKDeleteGSI(nil))
-	require.Nil(t, sdkmap.FromSDKUpdateGSI(nil))
+
+	// FromSDKProjection(nil), FromSDKStringSlice(nil) and FromSDKStringSlice([]string{}).
+	gsis := sdkmap.FromSDKGlobalSecondaryIndexes([]ddbtypes.GlobalSecondaryIndex{
+		{IndexName: aws.String("none")},
+		{IndexName: aws.String("nil-names"), Projection: &ddbtypes.Projection{}},
+		{IndexName: aws.String("empty-names"), Projection: &ddbtypes.Projection{NonKeyAttributes: []string{}}},
+		{IndexName: aws.String("empty-string"), Projection: &ddbtypes.Projection{NonKeyAttributes: []string{"", "z"}}},
+	})
+	require.Len(t, gsis, 4)
+	require.Nil(t, gsis[0].Projection)
+	require.Nil(t, gsis[1].Projection.NonKeyAttributes)
+	require.Nil(t, gsis[2].Projection.NonKeyAttributes)
+	require.Len(t, gsis[3].Projection.NonKeyAttributes, 2)
+	require.NotNil(t, gsis[3].Projection.NonKeyAttributes[0])
+	require.Equal(t, "", aws.ToString(gsis[3].Projection.NonKeyAttributes[0]))
+	require.Equal(t, "z", aws.ToString(gsis[3].Projection.NonKeyAttributes[1]))
+
+	// FromSDKProvisionedThroughput(nil) stays exported.
+	require.Nil(t, sdkmap.FromSDKProvisionedThroughput(nil))
+
+	// FromSDKCreateGSI(nil), FromSDKDeleteGSI(nil) and FromSDKUpdateGSI(nil) are asserted by
+	// TestMapGSIUpdateBranches above.
+
+	// ToSDKTableThroughput(nil), ToSDKBillingModeSummary(nil), ToSDKOnDemandThroughput(nil) and
+	// ToSDKAttributeDefinitions(nil).
+	desc := sdkmap.ToSDKTableDescription(&types.TableDescription{})
+	require.Nil(t, desc.ProvisionedThroughput)
+	require.Nil(t, desc.BillingModeSummary)
+	require.Nil(t, desc.OnDemandThroughput)
+	require.Nil(t, desc.AttributeDefinitions)
+
+	// ToSDKItem(nil), and ToSDKStringSlice(nil), ToSDKStringSlice([]*string{}) and a nil entry.
+	items := sdkmap.ToSDKItemMap(map[string]*types.Item{
+		"nil":      nil,
+		"nilEntry": {SS: []*string{nil, aws.String("a")}},
+	}, sdkmap.EmptyAsNil)
+	require.Nil(t, items["nil"])
+	require.Equal(t, &ddbtypes.AttributeValueMemberSS{Value: []string{"", "a"}}, items["nilEntry"])
+
+	described := sdkmap.ToSDKTableDescription(&types.TableDescription{
+		GlobalSecondaryIndexes: []types.GlobalSecondaryIndexDescription{
+			{IndexName: aws.String("nil-names"), Projection: &types.Projection{}},
+			{IndexName: aws.String("empty-names"), Projection: &types.Projection{NonKeyAttributes: []*string{}}},
+		},
+	})
+	require.Nil(t, described.GlobalSecondaryIndexes[0].Projection.NonKeyAttributes)
+	require.Nil(t, described.GlobalSecondaryIndexes[1].Projection.NonKeyAttributes)
 }
 
 func TestMapTableDescriptionToDDB_nil(t *testing.T) {
@@ -212,29 +120,6 @@ func TestMapProvisionedThroughput_nonNil(t *testing.T) {
 	require.NotNil(t, out)
 	require.Equal(t, int64(10), out.ReadCapacityUnits)
 	require.Equal(t, int64(20), out.WriteCapacityUnits)
-}
-
-func TestMapDeleteAndUpdateGSI_nonNil(t *testing.T) {
-	t.Parallel()
-
-	del := sdkmap.FromSDKDeleteGSI(&ddbtypes.DeleteGlobalSecondaryIndexAction{
-		IndexName: aws.String("missing-gsi"),
-	})
-	require.NotNil(t, del)
-	require.Equal(t, "missing-gsi", aws.ToString(del.IndexName))
-
-	upd := sdkmap.FromSDKUpdateGSI(&ddbtypes.UpdateGlobalSecondaryIndexAction{
-		IndexName: aws.String("some-gsi"),
-		ProvisionedThroughput: &ddbtypes.ProvisionedThroughput{
-			ReadCapacityUnits:  aws.Int64(1),
-			WriteCapacityUnits: aws.Int64(2),
-		},
-	})
-	require.NotNil(t, upd)
-	require.Equal(t, "some-gsi", aws.ToString(upd.IndexName))
-	require.NotNil(t, upd.ProvisionedThroughput)
-	require.Equal(t, int64(1), upd.ProvisionedThroughput.ReadCapacityUnits)
-	require.Equal(t, int64(2), upd.ProvisionedThroughput.WriteCapacityUnits)
 }
 
 func TestMapDDBAttributeValueToWire_allMembers(t *testing.T) {
@@ -307,12 +192,4 @@ func TestMapDDBAttributeValueToWire_allMembers(t *testing.T) {
 		require.Len(t, out, 1)
 		require.Equal(t, aws.String("z"), out["x"].S)
 	})
-}
-
-func TestMapTypesTableThroughputNil(t *testing.T) {
-	t.Parallel()
-	require.Nil(t, sdkmap.ToSDKTableThroughput(nil))
-	require.Nil(t, sdkmap.ToSDKBillingModeSummary(nil))
-	require.Nil(t, sdkmap.ToSDKOnDemandThroughput(nil))
-	require.Nil(t, sdkmap.ToSDKAttributeDefinitions(nil))
 }

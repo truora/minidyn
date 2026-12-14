@@ -370,25 +370,6 @@ func mapTypesToDynamoTableDescription(input *types.TableDescription) *dynamodbty
 	return output
 }
 
-func mapTypesToDynamoKeySchemaElementsPointer(input []*types.KeySchemaElement) []dynamodbtypes.KeySchemaElement {
-	if len(input) == 0 || input == nil {
-		return nil
-	}
-
-	output := []dynamodbtypes.KeySchemaElement{}
-
-	for _, keySchemaElement := range input {
-		keySchemaElementOutput := dynamodbtypes.KeySchemaElement{
-			AttributeName: &keySchemaElement.AttributeName,
-			KeyType:       dynamodbtypes.KeyType(keySchemaElement.KeyType),
-		}
-
-		output = append(output, keySchemaElementOutput)
-	}
-
-	return output
-}
-
 // mapTypesToDynamoMapItem is sdkmap.ToSDKItemMap, with an empty, non-nil map of items kept as an
 // empty, non-nil map: a missing item is {} here, where server answers nil.
 func mapTypesToDynamoMapItem(input map[string]*types.Item) map[string]dynamodbtypes.AttributeValue {

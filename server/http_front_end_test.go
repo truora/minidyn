@@ -152,4 +152,13 @@ func TestTheHandlerAnswersACancelledTransactionOverHTTP(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, got.Item, "the transaction was rolled back")
+
+	// A TransactGetItems key of the wrong name cancels the transaction with no reasons: the
+	// response leaves CancellationReasons out, as DynamoDB does (#181, #367).
+	_, err = cli.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{TransactItems: []ddbtypes.TransactGetItem{{Get: &ddbtypes.Get{
+		TableName: aws.String("httptx"), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "a"}},
+	}}}})
+	require.ErrorAs(t, err, &canceled)
+	require.Contains(t, aws.ToString(canceled.Message), "One of the required keys was not given a value")
+	require.Nil(t, canceled.CancellationReasons)
 }

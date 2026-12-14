@@ -44,16 +44,14 @@ func FromSDKKeySchema(input []ddbtypes.KeySchemaElement) []*types.KeySchemaEleme
 	return out
 }
 
-// FromSDKProjection maps a projection.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func FromSDKProjection(input *ddbtypes.Projection) *types.Projection {
+// fromSDKProjection maps a projection.
+func fromSDKProjection(input *ddbtypes.Projection) *types.Projection {
 	if input == nil {
 		return nil
 	}
 
 	return &types.Projection{
-		NonKeyAttributes: FromSDKStringSlice(input.NonKeyAttributes),
+		NonKeyAttributes: fromSDKStringSlice(input.NonKeyAttributes),
 		ProjectionType:   nonEmpty(string(input.ProjectionType)),
 	}
 }
@@ -94,7 +92,7 @@ func FromSDKGlobalSecondaryIndexes(input []ddbtypes.GlobalSecondaryIndex) []*typ
 		out[i] = &types.GlobalSecondaryIndex{
 			IndexName:             g.IndexName,
 			KeySchema:             FromSDKKeySchema(g.KeySchema),
-			Projection:            FromSDKProjection(g.Projection),
+			Projection:            fromSDKProjection(g.Projection),
 			ProvisionedThroughput: FromSDKProvisionedThroughput(g.ProvisionedThroughput),
 		}
 	}
@@ -113,7 +111,7 @@ func FromSDKLocalSecondaryIndexes(input []ddbtypes.LocalSecondaryIndex) []*types
 		out[i] = &types.LocalSecondaryIndex{
 			IndexName:  l.IndexName,
 			KeySchema:  FromSDKKeySchema(l.KeySchema),
-			Projection: FromSDKProjection(l.Projection),
+			Projection: fromSDKProjection(l.Projection),
 		}
 	}
 
@@ -129,19 +127,17 @@ func FromSDKGlobalSecondaryIndexUpdates(input []ddbtypes.GlobalSecondaryIndexUpd
 	out := make([]*types.GlobalSecondaryIndexUpdate, len(input))
 	for i, u := range input {
 		out[i] = &types.GlobalSecondaryIndexUpdate{
-			Create: FromSDKCreateGSI(u.Create),
-			Delete: FromSDKDeleteGSI(u.Delete),
-			Update: FromSDKUpdateGSI(u.Update),
+			Create: fromSDKCreateGSI(u.Create),
+			Delete: fromSDKDeleteGSI(u.Delete),
+			Update: fromSDKUpdateGSI(u.Update),
 		}
 	}
 
 	return out
 }
 
-// FromSDKCreateGSI maps the Create action of a global secondary index update.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func FromSDKCreateGSI(input *ddbtypes.CreateGlobalSecondaryIndexAction) *types.CreateGlobalSecondaryIndexAction {
+// fromSDKCreateGSI maps the Create action of a global secondary index update.
+func fromSDKCreateGSI(input *ddbtypes.CreateGlobalSecondaryIndexAction) *types.CreateGlobalSecondaryIndexAction {
 	if input == nil {
 		return nil
 	}
@@ -149,15 +145,13 @@ func FromSDKCreateGSI(input *ddbtypes.CreateGlobalSecondaryIndexAction) *types.C
 	return &types.CreateGlobalSecondaryIndexAction{
 		IndexName:             input.IndexName,
 		KeySchema:             FromSDKKeySchema(input.KeySchema),
-		Projection:            FromSDKProjection(input.Projection),
+		Projection:            fromSDKProjection(input.Projection),
 		ProvisionedThroughput: FromSDKProvisionedThroughput(input.ProvisionedThroughput),
 	}
 }
 
-// FromSDKDeleteGSI maps the Delete action of a global secondary index update.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func FromSDKDeleteGSI(input *ddbtypes.DeleteGlobalSecondaryIndexAction) *types.DeleteGlobalSecondaryIndexAction {
+// fromSDKDeleteGSI maps the Delete action of a global secondary index update.
+func fromSDKDeleteGSI(input *ddbtypes.DeleteGlobalSecondaryIndexAction) *types.DeleteGlobalSecondaryIndexAction {
 	if input == nil {
 		return nil
 	}
@@ -167,10 +161,8 @@ func FromSDKDeleteGSI(input *ddbtypes.DeleteGlobalSecondaryIndexAction) *types.D
 	}
 }
 
-// FromSDKUpdateGSI maps the Update action of a global secondary index update.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func FromSDKUpdateGSI(input *ddbtypes.UpdateGlobalSecondaryIndexAction) *types.UpdateGlobalSecondaryIndexAction {
+// fromSDKUpdateGSI maps the Update action of a global secondary index update.
+func fromSDKUpdateGSI(input *ddbtypes.UpdateGlobalSecondaryIndexAction) *types.UpdateGlobalSecondaryIndexAction {
 	if input == nil {
 		return nil
 	}
@@ -189,13 +181,11 @@ func nonEmpty(s string) *string {
 	return aws.String(s)
 }
 
-// FromSDKStringSlice keeps every entry, an empty one too: DynamoDB rejects an empty name an index
+// fromSDKStringSlice keeps every entry, an empty one too: DynamoDB rejects an empty name an index
 // projects (#369), which a nil entry would turn into another error. Raw JSON "NonKeyAttributes":
 // [null] decodes to "" in the SDK's []string; server's raw shape of the request turns it back into
 // a nil entry (applyProjection, #417). An empty list is nil.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func FromSDKStringSlice(in []string) []*string {
+func fromSDKStringSlice(in []string) []*string {
 	if len(in) == 0 {
 		return nil
 	}
@@ -222,11 +212,11 @@ func ToSDKTableDescription(td *types.TableDescription) *ddbtypes.TableDescriptio
 	return &ddbtypes.TableDescription{
 		TableName:                 aws.String(td.TableName),
 		TableStatus:               ddbtypes.TableStatus(td.TableStatus),
-		AttributeDefinitions:      ToSDKAttributeDefinitions(td.AttributeDefinitions),
-		BillingModeSummary:        ToSDKBillingModeSummary(td.BillingModeSummary),
-		ProvisionedThroughput:     ToSDKTableThroughput(td.ProvisionedThroughput),
+		AttributeDefinitions:      toSDKAttributeDefinitions(td.AttributeDefinitions),
+		BillingModeSummary:        toSDKBillingModeSummary(td.BillingModeSummary),
+		ProvisionedThroughput:     toSDKTableThroughput(td.ProvisionedThroughput),
 		DeletionProtectionEnabled: td.DeletionProtectionEnabled,
-		OnDemandThroughput:        ToSDKOnDemandThroughput(td.OnDemandThroughput),
+		OnDemandThroughput:        toSDKOnDemandThroughput(td.OnDemandThroughput),
 		ItemCount:                 aws.Int64(td.ItemCount),
 		KeySchema:                 toSDKKeySchema(td.KeySchema),
 		GlobalSecondaryIndexes:    toSDKGSIs(td.GlobalSecondaryIndexes),
@@ -234,10 +224,8 @@ func ToSDKTableDescription(td *types.TableDescription) *ddbtypes.TableDescriptio
 	}
 }
 
-// ToSDKAttributeDefinitions maps attribute definitions. An empty list is nil.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func ToSDKAttributeDefinitions(in []types.AttributeDefinition) []ddbtypes.AttributeDefinition {
+// toSDKAttributeDefinitions maps attribute definitions. An empty list is nil.
+func toSDKAttributeDefinitions(in []types.AttributeDefinition) []ddbtypes.AttributeDefinition {
 	if len(in) == 0 {
 		return nil
 	}
@@ -253,10 +241,8 @@ func ToSDKAttributeDefinitions(in []types.AttributeDefinition) []ddbtypes.Attrib
 	return out
 }
 
-// ToSDKBillingModeSummary maps a billing mode summary.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func ToSDKBillingModeSummary(in *types.BillingModeSummary) *ddbtypes.BillingModeSummary {
+// toSDKBillingModeSummary maps a billing mode summary.
+func toSDKBillingModeSummary(in *types.BillingModeSummary) *ddbtypes.BillingModeSummary {
 	if in == nil {
 		return nil
 	}
@@ -264,12 +250,10 @@ func ToSDKBillingModeSummary(in *types.BillingModeSummary) *ddbtypes.BillingMode
 	return &ddbtypes.BillingModeSummary{BillingMode: ddbtypes.BillingMode(in.BillingMode)}
 }
 
-// ToSDKTableThroughput maps the table-level capacity, which DynamoDB reports with the
+// toSDKTableThroughput maps the table-level capacity, which DynamoDB reports with the
 // number of decreases made today (always 0: minidyn does not count capacity decreases).
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func ToSDKTableThroughput(in *types.ProvisionedThroughput) *ddbtypes.ProvisionedThroughputDescription {
-	out := ToSDKProvisionedThroughput(in)
+func toSDKTableThroughput(in *types.ProvisionedThroughput) *ddbtypes.ProvisionedThroughputDescription {
+	out := toSDKProvisionedThroughput(in)
 	if out != nil {
 		out.NumberOfDecreasesToday = aws.Int64(0)
 	}
@@ -277,10 +261,8 @@ func ToSDKTableThroughput(in *types.ProvisionedThroughput) *ddbtypes.Provisioned
 	return out
 }
 
-// ToSDKProvisionedThroughput maps provisioned throughput, as an index reports it.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func ToSDKProvisionedThroughput(in *types.ProvisionedThroughput) *ddbtypes.ProvisionedThroughputDescription {
+// toSDKProvisionedThroughput maps provisioned throughput, as an index reports it.
+func toSDKProvisionedThroughput(in *types.ProvisionedThroughput) *ddbtypes.ProvisionedThroughputDescription {
 	if in == nil {
 		return nil
 	}
@@ -291,10 +273,8 @@ func ToSDKProvisionedThroughput(in *types.ProvisionedThroughput) *ddbtypes.Provi
 	}
 }
 
-// ToSDKOnDemandThroughput maps on-demand throughput.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func ToSDKOnDemandThroughput(in *types.OnDemandThroughput) *ddbtypes.OnDemandThroughput {
+// toSDKOnDemandThroughput maps on-demand throughput.
+func toSDKOnDemandThroughput(in *types.OnDemandThroughput) *ddbtypes.OnDemandThroughput {
 	if in == nil {
 		return nil
 	}
@@ -305,16 +285,14 @@ func ToSDKOnDemandThroughput(in *types.OnDemandThroughput) *ddbtypes.OnDemandThr
 	}
 }
 
-// ToSDKProjection maps a projection.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func ToSDKProjection(in *types.Projection) *ddbtypes.Projection {
+// toSDKProjection maps a projection.
+func toSDKProjection(in *types.Projection) *ddbtypes.Projection {
 	if in == nil {
 		return nil
 	}
 
 	return &ddbtypes.Projection{
-		NonKeyAttributes: ToSDKStringSlice(in.NonKeyAttributes),
+		NonKeyAttributes: toSDKStringSlice(in.NonKeyAttributes),
 		ProjectionType:   ddbtypes.ProjectionType(aws.ToString(in.ProjectionType)),
 	}
 }
@@ -350,9 +328,9 @@ func toSDKGSIs(in []types.GlobalSecondaryIndexDescription) []ddbtypes.GlobalSeco
 			KeySchema:             toSDKKeySchema(g.KeySchema),
 			IndexStatus:           ddbtypes.IndexStatus(aws.ToString(g.IndexStatus)),
 			Backfilling:           g.Backfilling,
-			OnDemandThroughput:    ToSDKOnDemandThroughput(g.OnDemandThroughput),
-			ProvisionedThroughput: ToSDKProvisionedThroughput(g.ProvisionedThroughput),
-			Projection:            ToSDKProjection(g.Projection),
+			OnDemandThroughput:    toSDKOnDemandThroughput(g.OnDemandThroughput),
+			ProvisionedThroughput: toSDKProvisionedThroughput(g.ProvisionedThroughput),
+			Projection:            toSDKProjection(g.Projection),
 		}
 	}
 
@@ -372,7 +350,7 @@ func toSDKLSIs(in []types.LocalSecondaryIndexDescription) []ddbtypes.LocalSecond
 			IndexName:  l.IndexName,
 			ItemCount:  aws.Int64(l.ItemCount),
 			KeySchema:  toSDKKeySchema(l.KeySchema),
-			Projection: ToSDKProjection(l.Projection),
+			Projection: toSDKProjection(l.Projection),
 		}
 	}
 

@@ -774,8 +774,8 @@ ADRs for the layers:
     place, sorted by name among the others, as `DELETING`, as Local lists it in
     its own place. No state is kept for the order, so no read or write path
     allocates for it. `TestE2E_IndexOrder` asserts each engine's order.
-- **Gap (#243), in three steps:** the front ends used to run their own
-  pre-check of unused names and values, ReturnValuesOnConditionCheckFailure
+- **Moved to `core` in three steps (#243):** the front ends used to run their
+  own pre-check of unused names and values, ReturnValuesOnConditionCheckFailure
   and ReturnConsumedCapacity before `core`, in an order Local does not use.
   Query and Scan have no pre-check any more (#242): `SearchData` orders every
   check. Step 1 moved PutItem, DeleteItem and GetItem, and step 2 UpdateItem:

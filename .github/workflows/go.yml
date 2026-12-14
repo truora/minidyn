@@ -119,6 +119,9 @@ jobs:
     - name: Vet the glue
       run: GOOS=js GOARCH=wasm go vet ./wasm
 
+    - name: Vet every package with the TinyGo build tag
+      run: go vet -tags=tinygo ./...
+
     - name: Test the glue with the gc toolchain
       run: GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./wasm
 

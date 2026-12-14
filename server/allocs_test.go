@@ -29,8 +29,7 @@ const (
 	allocBatchMax = 20
 )
 
-func allocStr(v string) *AttributeValue { return &AttributeValue{S: aws.String(v)} }
-func allocNum(i int) *AttributeValue    { return &AttributeValue{N: aws.String(strconv.Itoa(i))} }
+func allocNum(i int) *AttributeValue { return &AttributeValue{N: aws.String(strconv.Itoa(i))} }
 
 func allocKey(i int) map[string]*AttributeValue {
 	return map[string]*AttributeValue{"pk": allocStr("p" + strconv.Itoa(i/10)), "sk": allocStr("s" + strconv.Itoa(i%10))}

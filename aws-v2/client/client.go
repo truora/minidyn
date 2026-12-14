@@ -148,7 +148,7 @@ func (fd *Client) GetNativeInterpreter() *interpreter.Native {
 
 // CreateTable creates a new table
 func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.CreateTableOutput, error) {
-	input = orEmpty(input)
+	input = sdkmap.OrEmpty(input)
 
 	desc, err := fd.engine.CreateTable(&frontend.CreateTable{
 		Name:                 aws.ToString(input.TableName),
@@ -169,7 +169,7 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 
 // DeleteTable deletes a table
 func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableInput, opt ...func(*dynamodb.Options)) (*dynamodb.DeleteTableOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.DeleteTableInput) **string { return &in.TableName })
 
 	tableName := aws.ToString(input.TableName)
 
@@ -185,7 +185,7 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 
 // UpdateTable update a table
 func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateTableOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.UpdateTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.UpdateTableInput) **string { return &in.TableName })
 
 	tableName := aws.ToString(input.TableName)
 
@@ -201,7 +201,7 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 
 // DescribeTable returns information about the table
 func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTableInput, ops ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DescribeTableInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.DescribeTableInput) **string { return &in.TableName })
 
 	tableName := aws.ToString(input.TableName)
 
@@ -217,7 +217,7 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 
 // ListTables returns the table names in byte order, one page at a time
 func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInput, opts ...func(*dynamodb.Options)) (*dynamodb.ListTablesOutput, error) {
-	input = orEmpty(input)
+	input = sdkmap.OrEmpty(input)
 
 	names, last, err := fd.engine.ListTables(input.ExclusiveStartTableName, input.Limit)
 	if err != nil {
@@ -229,7 +229,7 @@ func (fd *Client) ListTables(ctx context.Context, input *dynamodb.ListTablesInpu
 
 // PutItem mock response for dynamodb
 func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.PutItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.PutItemInput) **string { return &in.TableName })
 
 	return fd.putItem(input)
 }
@@ -278,7 +278,7 @@ func (fd *Client) putItem(input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput
 
 // DeleteItem mock response for dynamodb
 func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.DeleteItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.DeleteItemInput) **string { return &in.TableName })
 
 	return fd.deleteItem(input)
 }
@@ -312,7 +312,7 @@ func (fd *Client) deleteItem(input *dynamodb.DeleteItemInput) (*dynamodb.DeleteI
 
 // UpdateItem mock response for dynamodb
 func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.UpdateItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.UpdateItemInput) **string { return &in.TableName })
 
 	// the answer is mapped under the client lock: its item may be the stored one
 	var out *dynamodb.UpdateItemOutput
@@ -345,7 +345,7 @@ func updateItemLegacy(input *dynamodb.UpdateItemInput) mtypes.LegacyParameters {
 
 // GetItem mock response for dynamodb
 func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.GetItemInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.GetItemInput) **string { return &in.TableName })
 
 	// the answer is mapped under the client lock: its item may be the stored one
 	var out *dynamodb.GetItemOutput
@@ -391,7 +391,7 @@ func tableRef(name *string) *string {
 
 // Query mock response for dynamodb
 func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.QueryInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.QueryInput) **string { return &in.TableName })
 
 	req := frontend.Search{
 		Request: frontend.Request{
@@ -464,7 +464,7 @@ func scannedCountOverflow(scanned int64) error {
 
 // Scan mock scan operation
 func (fd *Client) Scan(ctx context.Context, input *dynamodb.ScanInput, opt ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
-	input = sdkmap.WithTableARN(orEmpty(input), func(in *dynamodb.ScanInput) **string { return &in.TableName })
+	input = sdkmap.WithTableARN(sdkmap.OrEmpty(input), func(in *dynamodb.ScanInput) **string { return &in.TableName })
 
 	req := frontend.Search{
 		Request: frontend.Request{
@@ -573,7 +573,7 @@ func SetItemCollectionMetrics(client FakeClient, itemCollectionMetrics map[strin
 // predicate selects individual sub-requests to leave unprocessed while the rest are
 // applied.
 func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWriteItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error) {
-	input = orEmpty(input)
+	input = sdkmap.OrEmpty(input)
 
 	req, requests := frontend.NewBatchWrite(input.RequestItems, malformedWriteRequest, string(input.ReturnConsumedCapacity))
 
@@ -641,7 +641,7 @@ func batchWriteRequestKey(req types.WriteRequest) map[string]types.AttributeValu
 // whole call. UnprocessedKeys is produced only by EmulateUnprocessedItems, whose
 // predicate selects individual keys to leave unprocessed while the rest are fetched.
 func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItemInput, opts ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
-	input = orEmpty(input)
+	input = sdkmap.OrEmpty(input)
 
 	// the answer is mapped under the client lock: its items may be the stored ones
 	var out *dynamodb.BatchGetItemOutput
@@ -754,7 +754,7 @@ func malformedWriteRequest(req types.WriteRequest) bool {
 
 // TransactWriteItems mock response for dynamodb
 func (fd *Client) TransactWriteItems(ctx context.Context, input *dynamodb.TransactWriteItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
-	input = orEmpty(input)
+	input = sdkmap.OrEmpty(input)
 
 	consumed, err := fd.engine.TransactWriteItems(&frontend.TransactWrite{
 		Items:                  len(input.TransactItems),
@@ -810,7 +810,7 @@ func transactWriteOp(index int, kind core.TransactItemKind, table *string, item 
 
 // TransactGetItems mock response for dynamodb.
 func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.TransactGetItemsInput, opts ...func(*dynamodb.Options)) (*dynamodb.TransactGetItemsOutput, error) {
-	input = orEmpty(input)
+	input = sdkmap.OrEmpty(input)
 
 	var out *dynamodb.TransactGetItemsOutput
 
@@ -842,14 +842,4 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 	})
 
 	return out, err
-}
-
-// orEmpty returns the empty input for a nil one, as every operation of the SDK
-// client does, so a nil input is answered like an empty request.
-func orEmpty[T any](input *T) *T {
-	if input == nil {
-		return new(T)
-	}
-
-	return input
 }

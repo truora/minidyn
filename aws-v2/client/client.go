@@ -552,7 +552,12 @@ func (fd *Client) collectionMetrics() map[string][]types.ItemCollectionMetrics {
 	return nil
 }
 
-// SetItemCollectionMetrics set the value of the property itemCollectionMetrics
+// SetItemCollectionMetrics sets the ItemCollectionMetrics that every BatchWriteItem that applies
+// answers, whatever the request and the table.
+//
+// Deprecated: DynamoDB answers item collection metrics only when the request sets
+// ReturnItemCollectionMetrics to SIZE, and only for a table with a local secondary index; this knob
+// ignores both, and no other operation answers it. It will be removed in a later release (#481).
 func SetItemCollectionMetrics(client FakeClient, itemCollectionMetrics map[string][]types.ItemCollectionMetrics) {
 	fakeClient, ok := client.(*Client)
 	if !ok {

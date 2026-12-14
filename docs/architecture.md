@@ -1096,7 +1096,8 @@ ADRs for the layers:
     `itemCollectionMetrics` is adapter state, not engine state. It stays in the
     aws-v2 `Client`, as an `atomic.Pointer` that `SetItemCollectionMetrics`
     stores and every `BatchWriteItem` that applied reads, with no lock. It is
-    the one knob that is not a call of the engine.
+    the one knob that is not a call of the engine. It is deprecated, and its
+    removal ends the exception (#481).
 - **Why:** a single lock is simple to reason about. minidyn's goal is
   correctness, not throughput.
 - **Check:** does a new public method take the lock (the engine's) before it

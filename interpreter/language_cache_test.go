@@ -2,6 +2,8 @@ package interpreter
 
 import (
 	"fmt"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -261,4 +263,103 @@ func TestUpdateStoredTargetPaths_skipsRemoveAndDelete(t *testing.T) {
 	require.Equal(t, [][]language.PathElement{{{Kind: language.PathKindMapKey, Key: "a"}}},
 		UpdateStoredTargetPaths("SET a = :v REMOVE b DELETE c :s", nil))
 	require.Empty(t, UpdateStoredTargetPaths("SET = =", nil))
+}
+
+// coldParseRing builds maxParsedExpressions+1 distinct expressions from template. A cache clears
+// itself once it holds maxParsedExpressions entries, so cycling through the ring never finds an
+// expression still cached, and the loop that does it allocates nothing of its own.
+func coldParseRing(template func(tag string) string) []string {
+	ring := make([]string, maxParsedExpressions+1)
+	for i := range ring {
+		ring[i] = template(strconv.Itoa(i))
+	}
+
+	return ring
+}
+
+// clearExpressionCaches empties the four expression caches, so that a benchmark starts cold
+// whatever ran before it, a -count run included. Each cache is cleared under its own lock, never
+// two at once, so no lock order can conflict with parseCondition's.
+func clearExpressionCaches() {
+	clearUnder(&placeholderCache.mu, func() { clear(placeholderCache.m) })
+	clearUnder(&conditionCache.mu, func() { clear(conditionCache.m) })
+	clearUnder(&updateCache.mu, func() { clear(updateCache.m) })
+	clearUnder(&projectionCache.mu, func() { clear(projectionCache.m) })
+}
+
+func clearUnder(mu *sync.Mutex, clearCache func()) {
+	mu.Lock()
+	defer mu.Unlock()
+
+	clearCache()
+}
+
+// coldParseLoop runs parse over ring in the benchmark loop, from empty caches, after check has
+// said that the first expression of the ring parses with no error: a template edited into an
+// error would otherwise measure the error path.
+func coldParseLoop(b *testing.B, ring []string, check func(expr string) bool, parse func(expr string)) {
+	b.Helper()
+
+	if !check(ring[0]) {
+		b.Fatalf("%q does not parse cleanly", ring[0])
+	}
+
+	clearExpressionCaches()
+	b.ReportAllocs()
+
+	i := 0
+	for b.Loop() {
+		parse(ring[i])
+
+		i++
+		if i == len(ring) {
+			i = 0
+		}
+	}
+}
+
+// BenchmarkColdParse measures the uncached cost of parsing and scanning a single-use expression
+// for each expression cache (condition, update, projection, placeholder scan). The expressions are
+// built before the loop, so the allocations reported are the parser's alone.
+func BenchmarkColdParse(b *testing.B) {
+	b.Run("Condition", func(b *testing.B) {
+		ring := coldParseRing(func(tag string) string { return "attribute_exists(#pk" + tag + ") AND #n" + tag + " >= :z" + tag })
+		coldParseLoop(b, ring, func(expr string) bool {
+			pc := parseCondition(expr)
+
+			return len(pc.errs) == 0 && pc.staticErr == "" && pc.operandErr == nil && pc.syntaxDetail == ""
+		}, func(expr string) { parseCondition(expr) })
+	})
+
+	b.Run("Update", func(b *testing.B) {
+		ring := coldParseRing(func(tag string) string {
+			return "SET #n" + tag + " = #n" + tag + " + :one" + tag + ", #st" + tag + " = :st" + tag
+		})
+		coldParseLoop(b, ring, func(expr string) bool {
+			pu := parseUpdate(expr)
+
+			return len(pu.errs) == 0 && pu.staticErr == "" && pu.operandErr == nil && pu.syntaxDetail == "" &&
+				pu.sectionErr == "" && !pu.unsupported
+		}, func(expr string) { parseUpdate(expr) })
+	})
+
+	b.Run("Projection", func(b *testing.B) {
+		ring := coldParseRing(func(tag string) string { return "#st" + tag + ", tags, info.#nm" + tag })
+		coldParseLoop(b, ring, func(expr string) bool {
+			pp := parseProjection(expr)
+
+			return len(pp.errs) == 0 && pp.staticErr == "" && pp.syntaxDetail == ""
+		}, func(expr string) { parseProjection(expr) })
+	})
+
+	b.Run("PlaceholderScan", func(b *testing.B) {
+		ring := coldParseRing(func(tag string) string {
+			return "SET #n" + tag + " = #n" + tag + " + :one" + tag + ", #st" + tag + " = :st" + tag
+		})
+		coldParseLoop(b, ring, func(expr string) bool {
+			scan := exprScan(expr)
+
+			return len(scan.Names) == 2 && len(scan.Values) == 2 && scan.IndexSyntax == "" && scan.IndexRange == ""
+		}, func(expr string) { exprScan(expr) })
+	})
 }

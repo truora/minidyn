@@ -116,6 +116,7 @@ func TestAttributeBytes(t *testing.T) {
 		{"NULL", &types.Item{NULL: new(true)}, 1},
 		{"SS", &types.Item{SS: []*string{new("ab"), new("c"), nil}}, 3},
 		{"NS", &types.Item{NS: []*string{new("10"), new("2.5"), nil}}, 5},
+		{"NS38", &types.Item{NS: []*string{new("12345678901234567890123456789012345678"), new("7")}}, 22},
 		{"BS", &types.Item{BS: [][]byte{{1, 2}, {3}}}, 3},
 		{"L", &types.Item{L: []*types.Item{{S: new("ab")}, {N: new("7")}, {BOOL: new(true)}, nil}}, 5},
 		{"M", &types.Item{M: map[string]*types.Item{"ab": {S: new("c")}, "d": {NULL: new(true)}}}, 5},

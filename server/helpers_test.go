@@ -22,11 +22,6 @@ func requireServerAPIError(t *testing.T, err error, code, message string) {
 	require.Equal(t, message, apiErr.ErrorMessage())
 }
 
-const bogusShapeMessage = "returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]"
-
-const invalidModeMessage = "1 validation error detected: Value 'FOO' at 'returnConsumedCapacity' failed to " +
-	"satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"
-
 func newSegmentTestClient(t *testing.T) *dynamodb.Client {
 	t.Helper()
 
@@ -46,20 +41,6 @@ func newSegmentTestClient(t *testing.T) *dynamodb.Client {
 	return cli
 }
 
-func requireValidation(t *testing.T, err error, message string) {
-	t.Helper()
-
-	var apiErr smithy.APIError
-
-	require.ErrorAs(t, err, &apiErr)
-	require.Equal(t, "ValidationException", apiErr.ErrorCode())
-	require.Contains(t, apiErr.ErrorMessage(), message)
-}
-
-func putTransactItem(table, id string) TransactWriteItem {
-	return TransactWriteItem{Put: &Put{TableName: aws.String(table), Item: idKey(id)}}
-}
-
-func getTransactItem(table, id string) TransactGetItem {
-	return TransactGetItem{Get: &Get{TableName: aws.String(table), Key: idKey(id)}}
+func idKey(id string) map[string]*AttributeValue {
+	return map[string]*AttributeValue{"id": {S: aws.String(id)}}
 }

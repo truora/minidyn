@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,25 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/stretchr/testify/require"
-	"github.com/truora/minidyn/core"
 )
-
-func tokenInput(token string, items ...TransactWriteItem) *TransactWriteItemsInput {
-	return &TransactWriteItemsInput{ClientRequestToken: aws.String(token), TransactItems: items}
-}
-
-func requireIdempotentMismatch(t *testing.T, err error) {
-	t.Helper()
-
-	var mismatch *ddbtypes.IdempotentParameterMismatchException
-
-	require.ErrorAs(t, err, &mismatch)
-	// DynamoDB Local answers it with an empty message (e2e/README.md).
-	require.Equal(t, "", core.CancellationReasonMessage(errors.New(aws.ToString(mismatch.Message))))
-}
 
 // On the wire the mismatch is a 400 with the type, and "message" carries only the D4 detail after an empty DynamoDB text prefix (DynamoDB Local answers the text with no message).
 func TestServerWireClientRequestTokenMismatch(t *testing.T) {

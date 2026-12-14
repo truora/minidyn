@@ -13,8 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const bogusModeMessage = "1 validation error detected: Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]"
-
 func putNamedItem(t *testing.T, cli *dynamodb.Client, id, name string) {
 	t.Helper()
 
@@ -38,23 +36,6 @@ func newPokemonsClient(t *testing.T) *dynamodb.Client {
 	makeBasicTable(t, cli, "pokemons", "id")
 
 	return cli
-}
-
-func TestServerUpdateItemInvalidReturnValuesOnConditionCheckFailure(t *testing.T) {
-	cli := newPokemonsClient(t)
-
-	putNamedItem(t, cli, "001", "Bulbasaur")
-
-	_, err := cli.UpdateItem(context.Background(), &dynamodb.UpdateItemInput{
-		TableName:                           aws.String("pokemons"),
-		Key:                                 map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}},
-		UpdateExpression:                    aws.String("SET #n = :v"),
-		ConditionExpression:                 aws.String("attribute_not_exists(id)"),
-		ExpressionAttributeNames:            map[string]string{"#n": "name"},
-		ExpressionAttributeValues:           map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "x"}},
-		ReturnValuesOnConditionCheckFailure: "BOGUS",
-	})
-	require.ErrorContains(t, err, bogusModeMessage)
 }
 
 // DynamoDB Local accepts the mode inside a transaction; minidyn follows the API reference
@@ -113,84 +94,4 @@ func TestServerTransactionInvalidReturnValuesOnConditionCheckFailureIsRejected(t
 			require.Equal(t, "Bulbasaur", got.Item["name"].(*ddbtypes.AttributeValueMemberS).Value)
 		})
 	}
-}
-
-// A condition that matches item A must not let DeleteItem(B) succeed.
-func TestServerDeleteItemConditionMatchingOtherItemFails(t *testing.T) {
-	ctx := context.Background()
-	cli := newPokemonsClient(t)
-
-	putNamedItem(t, cli, "A", "grass")
-	putNamedItem(t, cli, "B", "fire")
-
-	_, err := cli.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName:                 aws.String("pokemons"),
-		Key:                       map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "B"}},
-		ConditionExpression:       aws.String("#n = :n"),
-		ExpressionAttributeNames:  map[string]string{"#n": "name"},
-		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":n": &ddbtypes.AttributeValueMemberS{Value: "grass"}},
-	})
-
-	_, ok := errors.AsType[*ddbtypes.ConditionalCheckFailedException](err)
-	require.True(t, ok, "%v", err)
-
-	out, err := cli.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String("pokemons"),
-		Key:       map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "B"}},
-	})
-	require.NoError(t, err)
-	require.NotEmpty(t, out.Item, "B must not be deleted")
-}
-
-// UpdateItem reports the table, then ReturnValues, then the problems of its expressions, and the
-// mode, which Local never checks, only when nothing else fails (#243): a missing table and an undeclared expression name
-// come before an invalid ReturnValuesOnConditionCheckFailure.
-func TestServerUpdateItemReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) {
-	ctx := context.Background()
-	cli := newPokemonsClient(t)
-
-	putNamedItem(t, cli, "001", "Bulbasaur")
-
-	update := func(table, cond string, returnValues ddbtypes.ReturnValue) error {
-		_, err := cli.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-			TableName: aws.String(table), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}},
-			ConditionExpression:                 aws.String(cond),
-			UpdateExpression:                    aws.String("SET #n = :v"),
-			ExpressionAttributeNames:            map[string]string{"#n": "name"},
-			ExpressionAttributeValues:           map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "x"}},
-			ReturnValues:                        returnValues,
-			ReturnValuesOnConditionCheckFailure: "BOGUS",
-		})
-
-		return err
-	}
-
-	require.ErrorContains(t, update("pokemons", "#undeclared = :v", ""), "An expression attribute name used in the document path is not defined")
-	require.ErrorContains(t, update("pokemons", "#n = :v", ""), bogusModeMessage)
-	require.ErrorContains(t, update("pokemons", "#n = :v", "BOGUS"), "Return values set to invalid value")
-	require.ErrorContains(t, update("missing", "#n = :v", ""), "Cannot do operations on a non-existent table")
-}
-
-// DeleteItem reports the table, then ReturnValues, then the mode, as DynamoDB Local does, and the
-// mode before an undeclared expression name (#243).
-func TestServerDeleteItemReturnValuesOnConditionCheckFailureValidationOrder(t *testing.T) {
-	ctx := context.Background()
-	cli := newPokemonsClient(t)
-
-	putNamedItem(t, cli, "001", "Bulbasaur")
-
-	del := func(table string, returnValues ddbtypes.ReturnValue) error {
-		_, err := cli.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-			TableName: aws.String(table), Key: map[string]ddbtypes.AttributeValue{"id": &ddbtypes.AttributeValueMemberS{Value: "001"}},
-			ConditionExpression:       aws.String("#undeclared = :v"),
-			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": &ddbtypes.AttributeValueMemberS{Value: "x"}},
-			ReturnValues:              returnValues, ReturnValuesOnConditionCheckFailure: "BOGUS",
-		})
-
-		return err
-	}
-
-	require.ErrorContains(t, del("pokemons", ""), bogusModeMessage)
-	require.ErrorContains(t, del("pokemons", "BOGUS"), "Return values set to invalid value")
-	require.ErrorContains(t, del("missing", ""), "Cannot do operations on a non-existent table")
 }

@@ -55,6 +55,10 @@ func requireAPIErrorStarting(t *testing.T, err error, code, message string) {
 		"want %q, optionally followed by \" | \" and a detail; got %q", message, apiErr.ErrorMessage())
 }
 
+// allocStr is a string AttributeValue. It lives here, with no build tag, because tests built under
+// TinyGo's tag use it too, not only the allocation tests.
+func allocStr(v string) *AttributeValue { return &AttributeValue{S: aws.String(v)} }
+
 func idKey(id string) map[string]*AttributeValue {
 	return map[string]*AttributeValue{"id": {S: aws.String(id)}}
 }

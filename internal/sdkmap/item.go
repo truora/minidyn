@@ -19,12 +19,10 @@ const (
 	EmptyAsMap
 )
 
-// ToSDKItem maps a types.Item to an SDK attribute value. A nil item is nil.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
+// toSDKItem maps a types.Item to an SDK attribute value. A nil item is nil.
 //
 //nolint:gocyclo // mapping all shapes in a single switch for readability
-func ToSDKItem(it *types.Item) ddbtypes.AttributeValue {
+func toSDKItem(it *types.Item) ddbtypes.AttributeValue {
 	if it == nil {
 		return nil
 	}
@@ -39,22 +37,22 @@ func ToSDKItem(it *types.Item) ddbtypes.AttributeValue {
 	case it.N != nil:
 		return &ddbtypes.AttributeValueMemberN{Value: aws.ToString(it.N)}
 	case len(it.NS) != 0:
-		return &ddbtypes.AttributeValueMemberNS{Value: ToSDKStringSlice(it.NS)}
+		return &ddbtypes.AttributeValueMemberNS{Value: toSDKStringSlice(it.NS)}
 	case it.S != nil:
 		return &ddbtypes.AttributeValueMemberS{Value: aws.ToString(it.S)}
 	case len(it.SS) != 0:
-		return &ddbtypes.AttributeValueMemberSS{Value: ToSDKStringSlice(it.SS)}
+		return &ddbtypes.AttributeValueMemberSS{Value: toSDKStringSlice(it.SS)}
 	case it.L != nil:
 		lv := make([]ddbtypes.AttributeValue, len(it.L))
 		for i, v := range it.L {
-			lv[i] = ToSDKItem(v)
+			lv[i] = toSDKItem(v)
 		}
 
 		return &ddbtypes.AttributeValueMemberL{Value: lv}
 	case it.M != nil:
 		mv := make(map[string]ddbtypes.AttributeValue, len(it.M))
 		for k, v := range it.M {
-			mv[k] = ToSDKItem(v)
+			mv[k] = toSDKItem(v)
 		}
 
 		return &ddbtypes.AttributeValueMemberM{Value: mv}
@@ -76,17 +74,15 @@ func ToSDKItemMap(m map[string]*types.Item, empty Empty) map[string]ddbtypes.Att
 
 	out := make(map[string]ddbtypes.AttributeValue, len(m))
 	for k, v := range m {
-		out[k] = ToSDKItem(v)
+		out[k] = toSDKItem(v)
 	}
 
 	return out
 }
 
-// ToSDKStringSlice maps a list of string pointers to strings: a nil entry is "". An empty list is
+// toSDKStringSlice maps a list of string pointers to strings: a nil entry is "". An empty list is
 // nil.
-//
-// Exported for the front ends' legacy tests until #456 step 3.
-func ToSDKStringSlice(in []*string) []string {
+func toSDKStringSlice(in []*string) []string {
 	if len(in) == 0 {
 		return nil
 	}

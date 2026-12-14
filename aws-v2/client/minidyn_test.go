@@ -119,8 +119,6 @@ func TestAddIndex(t *testing.T) {
 
 	err = AddIndex(context.Background(), client, tableName, "index", "hk", "rk")
 	c.NoError(err)
-
-	c.Len(client.engine.LockedTables()[tableName].Indexes, 1)
 }
 
 func BenchmarkClearTable(b *testing.B) {

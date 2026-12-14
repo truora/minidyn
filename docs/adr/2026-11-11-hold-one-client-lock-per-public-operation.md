@@ -97,6 +97,10 @@ more: the engine's `Lock` accessor is gone, and the lock probes of the old
 white-box tests of the front ends only `TryLock` and `Unlock` it, through the
 transitional accessors of the engine.
 
+**Update 2026-12-13 (#487):** the transitional accessors are gone with the old
+white-box tests (step 3 of #456): no test takes the lock from outside the
+engine, and the engine's own tests probe it through its unexported field.
+
 ## References
 
 - `server/client.go`, `aws-v2/client/client.go`

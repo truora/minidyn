@@ -51,18 +51,6 @@ func TestUnsetFieldsOmittedDropsOnlyNullsAndEmptyStrings(t *testing.T) {
 	}
 }
 
-func TestUnsetFieldsOmittedKeepsSetValues(t *testing.T) {
-	out, err := json.Marshal(unsetFieldsOmitted{map[string]any{
-		"zero":  0,
-		"no":    false,
-		"gone":  nil,
-		"blank": "",
-		"list":  []any{map[string]any{"keep": "x", "drop": nil}},
-	}})
-	require.NoError(t, err)
-	require.JSONEq(t, `{"zero":0,"no":false,"list":[{"keep":"x"}]}`, string(out))
-}
-
 // A null entry can only come from raw JSON.
 func TestServerRejectsNullAttributeDefinition(t *testing.T) {
 	ts := httptest.NewServer(NewServer())

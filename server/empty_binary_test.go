@@ -15,7 +15,7 @@ func TestEmptyBinaryKeepsItsTypeOnTheWire(t *testing.T) {
 	t.Parallel()
 
 	require.Equal(t, &ddbtypes.AttributeValueMemberB{Value: []byte{}},
-		sdkmap.ToSDKItem(&types.Item{B: []byte{}}))
+		sdkmap.ToSDKItemMap(map[string]*types.Item{"b": {B: []byte{}}}, sdkmap.EmptyAsNil)["b"])
 
 	raw, err := json.Marshal(mapTypesToAttributeValue(&types.Item{B: []byte{}}))
 	require.NoError(t, err)

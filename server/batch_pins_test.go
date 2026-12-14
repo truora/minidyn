@@ -19,7 +19,7 @@ func pinsClient(t *testing.T) *Client {
 	t.Helper()
 
 	c := NewClient()
-	lockTestTable(t, c, pinsTable)
+	idTable(t, c, pinsTable)
 
 	return c
 }
@@ -93,7 +93,7 @@ func TestBatchEmptyMapIsAnsweredAsBefore(t *testing.T) {
 // BatchWriteItem answers every error with a nil output.
 func TestBatchWriteItemAnswersAnErrorWithNoOutput(t *testing.T) {
 	ctx := context.Background()
-	put := func(id string) WriteRequest { return WriteRequest{PutRequest: &PutRequest{Item: lockTestKey(id)}} }
+	put := func(id string) WriteRequest { return WriteRequest{PutRequest: &PutRequest{Item: idKey(id)}} }
 
 	manyPuts := make([]WriteRequest, 26)
 	for i := range manyPuts {
@@ -173,12 +173,12 @@ func TestBatchGetItemAnswersByTheNameOfTheTable(t *testing.T) {
 	c := pinsClient(t)
 
 	for _, id := range []string{"a", "c"} {
-		_, err := c.PutItem(ctx, &PutItemInput{TableName: aws.String(pinsTable), Item: lockTestKey(id)})
+		_, err := c.PutItem(ctx, &PutItemInput{TableName: aws.String(pinsTable), Item: idKey(id)})
 		require.NoError(t, err)
 	}
 
 	out, err := c.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: map[string]KeysAndAttributes{
-		pinsTable: {Keys: []map[string]*AttributeValue{lockTestKey("zz")}},
+		pinsTable: {Keys: []map[string]*AttributeValue{idKey("zz")}},
 	}})
 	require.NoError(t, err)
 	require.Equal(t, map[string][]map[string]*AttributeValue{pinsTable: {}}, out.Responses)
@@ -188,13 +188,13 @@ func TestBatchGetItemAnswersByTheNameOfTheTable(t *testing.T) {
 
 	arn := "arn:aws:dynamodb:us-east-1:000000000000:table/" + pinsTable
 	request := map[string]KeysAndAttributes{
-		pinsTable: {Keys: []map[string]*AttributeValue{lockTestKey("a")}, ConsistentRead: aws.Bool(true)},
-		arn:       {Keys: []map[string]*AttributeValue{lockTestKey("c"), lockTestKey("zz")}, ProjectionExpression: aws.String("id")},
+		pinsTable: {Keys: []map[string]*AttributeValue{idKey("a")}, ConsistentRead: aws.Bool(true)},
+		arn:       {Keys: []map[string]*AttributeValue{idKey("c"), idKey("zz")}, ProjectionExpression: aws.String("id")},
 	}
 
 	out, err = c.BatchGetItem(ctx, &BatchGetItemInput{RequestItems: request})
 	require.NoError(t, err)
-	require.Equal(t, map[string][]map[string]*AttributeValue{pinsTable: {lockTestKey("c"), lockTestKey("a")}}, out.Responses)
+	require.Equal(t, map[string][]map[string]*AttributeValue{pinsTable: {idKey("c"), idKey("a")}}, out.Responses)
 
 	var seen []int
 
@@ -209,7 +209,7 @@ func TestBatchGetItemAnswersByTheNameOfTheTable(t *testing.T) {
 	require.Equal(t, []int{0, 1, 2}, seen, "the keys of the entries of a table named twice are counted as one list")
 	require.Equal(t, map[string][]map[string]*AttributeValue{pinsTable: {}}, out.Responses)
 	require.Equal(t, map[string]KeysAndAttributes{pinsTable: {
-		Keys:                 []map[string]*AttributeValue{lockTestKey("c"), lockTestKey("a")},
+		Keys:                 []map[string]*AttributeValue{idKey("c"), idKey("a")},
 		ProjectionExpression: aws.String("id"),
 	}}, out.UnprocessedKeys)
 	require.Len(t, out.ConsumedCapacity, 1)
@@ -223,7 +223,7 @@ func TestBatchWriteItemAnswersTheUnprocessedRequestsByName(t *testing.T) {
 	c := pinsClient(t)
 
 	arn := "arn:aws:dynamodb:us-east-1:000000000000:table/" + pinsTable
-	put := func(id string) WriteRequest { return WriteRequest{PutRequest: &PutRequest{Item: lockTestKey(id)}} }
+	put := func(id string) WriteRequest { return WriteRequest{PutRequest: &PutRequest{Item: idKey(id)}} }
 
 	var seen []int
 
@@ -245,7 +245,7 @@ func TestBatchWriteItemAnswersTheUnprocessedRequestsByName(t *testing.T) {
 	require.Equal(t, []int{0, 1, 2}, seen)
 
 	for id, stored := range map[string]bool{"a": false, "b": true, "c": false} {
-		got, err := c.GetItem(context.Background(), &GetItemInput{TableName: aws.String(pinsTable), Key: lockTestKey(id)})
+		got, err := c.GetItem(context.Background(), &GetItemInput{TableName: aws.String(pinsTable), Key: idKey(id)})
 		require.NoError(t, err)
 		require.Equal(t, stored, len(got.Item) > 0, id)
 	}
@@ -263,7 +263,7 @@ func TestBatchWriteItemMatcherSeesTheKeyOfADelete(t *testing.T) {
 		return true
 	})
 
-	remove := WriteRequest{DeleteRequest: &DeleteRequest{Key: lockTestKey("a")}}
+	remove := WriteRequest{DeleteRequest: &DeleteRequest{Key: idKey("a")}}
 
 	out, err := c.BatchWriteItem(context.Background(), &BatchWriteItemInput{
 		RequestItems: map[string][]WriteRequest{pinsTable: {remove}},

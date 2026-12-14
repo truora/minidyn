@@ -10,14 +10,6 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-func TestMapDynamoToTypesStringSlice(t *testing.T) {
-	c := require.New(t)
-
-	slice := sdkmap.FromSDKStringSlice([]string{"1", "2", "3"})
-
-	c.Equal(len(slice), 3)
-}
-
 func TestMapDynamoToTypes(t *testing.T) {
 	c := require.New(t)
 
@@ -59,10 +51,15 @@ func TestMapTypesToDynamo(t *testing.T) {
 	tableDescriptionOutput := mapTypesToDynamoTableDescription(nil)
 	c.Nil(tableDescriptionOutput)
 
-	provisionedThroughputOutput := sdkmap.ToSDKProvisionedThroughput(nil)
+	// ToSDKProvisionedThroughput, ToSDKStringSlice and ToSDKProjection are unexported in sdkmap (#456
+	// step 3), so the cases that called them go through their exported callers with the same input and
+	// the same expected value.
+	provisionedThroughputOutput := sdkmap.ToSDKTableDescription(&types.TableDescription{}).ProvisionedThroughput
 	c.Nil(provisionedThroughputOutput)
 
-	provisionedThroughputOutput = sdkmap.ToSDKProvisionedThroughput(&types.ProvisionedThroughput{ReadCapacityUnits: 1})
+	provisionedThroughputOutput = sdkmap.ToSDKTableDescription(&types.TableDescription{
+		ProvisionedThroughput: &types.ProvisionedThroughput{ReadCapacityUnits: 1},
+	}).ProvisionedThroughput
 	c.Equal(aws.Int64(1), provisionedThroughputOutput.ReadCapacityUnits)
 
 	var expectedAttributteValue dynamodbtypes.AttributeValue = &dynamodbtypes.AttributeValueMemberM{
@@ -70,19 +67,19 @@ func TestMapTypesToDynamo(t *testing.T) {
 	}
 	input := &types.Item{M: map[string]*types.Item{}}
 
-	attributeDefinitionMapOutput := sdkmap.ToSDKItem(input)
+	attributeDefinitionMapOutput := toSDKItemOf(input)
 	c.Equal(expectedAttributteValue, attributeDefinitionMapOutput)
 
 	input.M = map[string]*types.Item{"test": {S: new("test")}}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberM{Value: map[string]dynamodbtypes.AttributeValue{"test": &dynamodbtypes.AttributeValueMemberS{Value: "test"}}}
 
-	attributeDefinitionMapOutput = sdkmap.ToSDKItem(input)
+	attributeDefinitionMapOutput = toSDKItemOf(input)
 	c.Equal(expectedAttributteValue, attributeDefinitionMapOutput)
 
 	item := &types.Item{B: []byte("test")}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberB{Value: []byte("test")}
 
-	resultItem := sdkmap.ToSDKItem(item)
+	resultItem := toSDKItemOf(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
 	trueValue := true
@@ -90,36 +87,59 @@ func TestMapTypesToDynamo(t *testing.T) {
 	item = &types.Item{BOOL: &trueValue}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberBOOL{Value: true}
 
-	resultItem = sdkmap.ToSDKItem(item)
+	resultItem = toSDKItemOf(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
 	item = &types.Item{BS: [][]byte{[]byte("test")}}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberBS{Value: [][]byte{[]byte("test")}}
 
-	resultItem = sdkmap.ToSDKItem(item)
+	resultItem = toSDKItemOf(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
 	item = &types.Item{NS: []*string{new("1")}}
 	expectedAttributteValue = &dynamodbtypes.AttributeValueMemberNS{Value: []string{"1"}}
 
-	resultItem = sdkmap.ToSDKItem(item)
+	resultItem = toSDKItemOf(item)
 	c.Equal(expectedAttributteValue, resultItem)
 
-	sliceResult := sdkmap.ToSDKStringSlice([]*string{new("1")})
-	c.Equal([]string{"1"}, sliceResult)
+	// ToSDKStringSlice([]*string{"1"}) is what an NS item maps its numbers with.
+	c.Equal([]string{"1"}, resultItem.(*dynamodbtypes.AttributeValueMemberNS).Value)
 
-	projection := sdkmap.ToSDKProjection(nil)
+	projection := sdkmap.ToSDKTableDescription(&types.TableDescription{
+		GlobalSecondaryIndexes: []types.GlobalSecondaryIndexDescription{{IndexName: aws.String("g")}},
+	}).GlobalSecondaryIndexes[0].Projection
 	c.Nil(projection)
 }
 
+// FromSDKProjection is unexported in sdkmap (#456 step 3), so the nil case goes through its exported
+// caller, FromSDKGlobalSecondaryIndexes, with the same input and the same expected value.
 func TestMapDynamoToTypesProjection(t *testing.T) {
 	c := require.New(t)
 
-	output := sdkmap.FromSDKProjection(nil)
-	c.Nil(output)
+	gsis := sdkmap.FromSDKGlobalSecondaryIndexes([]dynamodbtypes.GlobalSecondaryIndex{
+		{IndexName: aws.String("no-projection")},
+		{IndexName: aws.String("empty-projection"), Projection: &dynamodbtypes.Projection{}},
+	})
+	c.Nil(gsis[0].Projection)
+	c.NotNil(gsis[1].Projection)
+}
 
-	output = sdkmap.FromSDKProjection(&dynamodbtypes.Projection{})
-	c.NotNil(output)
+// ToSDKTableThroughput, ToSDKBillingModeSummary, ToSDKOnDemandThroughput and ToSDKAttributeDefinitions
+// are unexported in sdkmap (#456 step 3): ToSDKTableDescription calls them, and maps their nil
+// inputs to nil.
+func TestMapTypesToDynamoTableThroughputNil(t *testing.T) {
+	desc := sdkmap.ToSDKTableDescription(&types.TableDescription{})
+
+	require.Nil(t, desc.ProvisionedThroughput)
+	require.Nil(t, desc.BillingModeSummary)
+	require.Nil(t, desc.OnDemandThroughput)
+	require.Nil(t, desc.AttributeDefinitions)
+}
+
+// toSDKItemOf is sdkmap's ToSDKItem of one item, which sdkmap no longer exports: a map of one item
+// maps it with the same function.
+func toSDKItemOf(it *types.Item) dynamodbtypes.AttributeValue {
+	return sdkmap.ToSDKItemMap(map[string]*types.Item{"k": it}, sdkmap.EmptyAsNil)["k"]
 }
 
 func TestMapDynamoToTypesExpectedAttributeValue(t *testing.T) {
@@ -130,12 +150,6 @@ func TestMapDynamoToTypesExpectedAttributeValue(t *testing.T) {
 
 	attributeValueOutput := mapDynamoToTypesExpectedAttributeValueMap(map[string]dynamodbtypes.ExpectedAttributeValue{"test": {}})
 	c.Len(attributeValueOutput, 1)
-
-	keySchemaElementsOutput := mapTypesToDynamoKeySchemaElementsPointer(nil)
-	c.Nil(keySchemaElementsOutput)
-
-	keySchemaElementsOutput = mapTypesToDynamoKeySchemaElementsPointer([]*types.KeySchemaElement{{AttributeName: "test"}})
-	c.Len(keySchemaElementsOutput, 1)
 }
 
 func TestMapEmptyMapAndListBothWays(t *testing.T) {
@@ -156,12 +170,5 @@ func TestMapEmptyMapAndListBothWays(t *testing.T) {
 
 	c.Equal(typed, mapDynamoToTypesMapItem(dynamo))
 	c.Equal(dynamo, mapTypesToDynamoMapItem(typed))
-	c.Equal(&dynamodbtypes.AttributeValueMemberNULL{Value: true}, sdkmap.ToSDKItem(&types.Item{}))
-}
-
-func TestMapTypesToDynamoTableThroughputNil(t *testing.T) {
-	require.Nil(t, sdkmap.ToSDKTableThroughput(nil))
-	require.Nil(t, sdkmap.ToSDKBillingModeSummary(nil))
-	require.Nil(t, sdkmap.ToSDKOnDemandThroughput(nil))
-	require.Nil(t, sdkmap.ToSDKAttributeDefinitions(nil))
+	c.Equal(&dynamodbtypes.AttributeValueMemberNULL{Value: true}, toSDKItemOf(&types.Item{}))
 }

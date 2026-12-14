@@ -839,6 +839,74 @@ func orphans(pkgFiles, serverFiles []*ast.File, path, field string) []string {
 	return out
 }
 
+// notCalledFromOutside lists the exported functions of pkgFiles that no file of callers calls
+// directly as pkg.Name: one that is reached only from inside the package, or only from tests, does
+// not need to be exported.
+func notCalledFromOutside(pkgFiles, callers []*ast.File, path string) []string {
+	funcs := exportedFuncs(pkgFiles)
+	called := pkgCalls(callers, funcs, path, "")
+
+	var out []string
+
+	for fn := range funcs {
+		if !called[fn] {
+			out = append(out, fn)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// Every exported function of internal/sdkmap is called directly by the production code of a front
+// end or of the engine, so the package exports nothing only its own tests need (those go through
+// export_test.go).
+func TestEverySDKMapExportIsCalledFromOutside(t *testing.T) {
+	got := notCalledFromOutside(
+		parseDir(t, repoRoot+"/internal/sdkmap"),
+		slices.Concat(
+			parseDir(t, repoRoot+"/server"),
+			parseDir(t, repoRoot+"/aws-v2/client"),
+			parseDir(t, repoRoot+"/internal/frontend"),
+		),
+		sdkmapPath,
+	)
+
+	require.Empty(t, got, "these internal/sdkmap functions are exported, and no other package calls them")
+}
+
+// The positive control of the check above: a function only another sdkmap function calls is
+// reported, as is one only a test file calls.
+func TestNotCalledFromOutsideFindsAnExportOnlyThePackageUses(t *testing.T) {
+	sdkmap := writeFiles(t, map[string]string{
+		"a.go": `package sdkmap
+
+func Called() { Inner() }
+func Inner()  {}
+func TestOnly() {}
+`,
+	})
+
+	server := writeFiles(t, map[string]string{
+		"s.go": `package server
+
+import "github.com/truora/minidyn/internal/sdkmap"
+
+func f() { sdkmap.Called() }
+`,
+		"s_test.go": `package server
+
+import "github.com/truora/minidyn/internal/sdkmap"
+
+func g() { sdkmap.TestOnly() }
+`,
+	})
+
+	require.Equal(t, []string{"Inner", "TestOnly"},
+		notCalledFromOutside(parseDir(t, sdkmap), parseDir(t, server), sdkmapPath))
+}
+
 // An exported method of an unexported type, such as one that satisfies an interface of core, is
 // not a name a front end can call, so it is not one of the package's exports. A generic type is
 // told by its name, whatever its type parameters: a method of Cache[K, V] is a method of an
@@ -1024,17 +1092,6 @@ func TestAWSV2CallsNothingInTheEngineThatServerDoesNot(t *testing.T) {
 	}
 }
 
-// testOnlyEngineMethods are the transitional accessors of the engine that no production code of
-// server reaches, each with the reason it stays: only the white-box tests of the front ends call
-// them, until the PR that removes them (see accessors.go). A listed name that server reaches, or
-// that the engine no longer has, fails the test, so the list cannot go stale.
-var testOnlyEngineMethods = map[string]string{
-	"TryLock":      "transitional accessor: only the lock tests of the front ends call it",
-	"Tokens":       "transitional accessor: only the token tests read it since the transactions moved",
-	"LockedTables": "transitional accessor: only tests read it since the batches moved",
-	"Unlock":       "transitional accessor: only the lock probes of the front ends call it, after TryLock",
-}
-
 // unexpectedOrphans compares the orphans with the allowlists: unlisted are the orphans that no list
 // allows, stale the allowed names that are not orphans, because the code reaches them now or the
 // package no longer has them.
@@ -1067,11 +1124,11 @@ func unexpectedOrphans(got []string, allowed ...map[string]string) (unlisted, st
 }
 
 // Every exported function and method of internal/frontend is reachable from server, but for the
-// interpreter knobs that only aws-v2/client uses and the transitional accessors that only tests use.
+// interpreter knobs that only aws-v2/client uses.
 func TestEveryEngineFunctionIsReachableFromServer(t *testing.T) {
 	got := orphans(parseDir(t, repoRoot+"/internal/frontend"), parseDir(t, repoRoot+"/server"), frontendPath, "engine")
 
-	unlisted, stale := unexpectedOrphans(got, awsOnlyEngineMethods, testOnlyEngineMethods)
+	unlisted, stale := unexpectedOrphans(got, awsOnlyEngineMethods)
 
 	require.Empty(t, unlisted, "these internal/frontend functions are exported and server never reaches them")
 	require.Empty(t, stale, "server reaches these now, or the engine no longer has them: remove them from the lists")

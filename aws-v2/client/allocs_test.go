@@ -471,13 +471,14 @@ func TestAllocationsDoNotGrow(t *testing.T) {
 	}
 }
 
-// TestAllocationsOfAReadAreBelowAWrite pins the order of the operations, which does not depend on
-// the platform: a read allocates less than the write of the same item, and an update (it parses
-// and evaluates two expressions) allocates more than a put.
-func TestAllocationsOfAReadAreBelowAWrite(t *testing.T) {
+// TestAllocationsOfAnUpdateAreAboveAPut pins an order of the operations that does not depend on
+// the platform: an update (it parses and evaluates two expressions) allocates more than a put of
+// the same item. A read no longer allocates less than a put since numbers are sized without
+// allocating (#443); the golden file pins each count.
+func TestAllocationsOfAnUpdateAreAboveAPut(t *testing.T) {
 	byName := map[string]float64{}
 
-	for _, name := range []string{"GetItem", "PutItem", "UpdateItem"} {
+	for _, name := range []string{"PutItem", "UpdateItem"} {
 		found := false
 
 		for _, op := range allocOps {
@@ -490,6 +491,5 @@ func TestAllocationsOfAReadAreBelowAWrite(t *testing.T) {
 		require.True(t, found, "allocOps has no operation named %s", name)
 	}
 
-	require.Less(t, byName["GetItem"], byName["PutItem"])
 	require.Less(t, byName["PutItem"], byName["UpdateItem"])
 }

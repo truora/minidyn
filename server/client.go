@@ -20,7 +20,7 @@ type Client struct {
 
 // NewClient creates a new in-memory DynamoDB-compatible client used by the HTTP server.
 func NewClient() *Client {
-	return &Client{engine: frontend.New(frontend.Options{Empty: sdkmap.EmptyAsNil})}
+	return &Client{engine: frontend.New()}
 }
 
 func (c *Client) setFailureCondition(err error) {

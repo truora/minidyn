@@ -555,7 +555,7 @@ type Client struct {
 	engine *frontend.Engine
 }
 
-func (c *Client) set()   { c.engine = frontend.New(frontend.Options{}) }
+func (c *Client) set()   { c.engine = frontend.New() }
 func (c *Client) call()  { c.engine.Reset() }
 func (c *Client) value() { f := c.engine.Reset; f() }
 func (c *Client) local() { e := c.engine; e.Reset() }
@@ -585,10 +585,10 @@ type Client struct {
 	engine *frontend.Engine
 }
 
-func NewClient() *Client        { return &Client{engine: frontend.New(frontend.Options{})} }
-func (c *Client) set()          { c.engine = frontend.New(frontend.Options{}) }
-func (c *Client) local()        { e := frontend.New(frontend.Options{}); e.Reset() }
-func (c *Client) chained()      { frontend.New(frontend.Options{}).Reset() }
+func NewClient() *Client        { return &Client{engine: frontend.New()} }
+func (c *Client) set()          { c.engine = frontend.New() }
+func (c *Client) local()        { e := frontend.New(); e.Reset() }
+func (c *Client) chained()      { frontend.New().Reset() }
 `,
 	})
 

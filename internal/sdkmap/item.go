@@ -7,12 +7,12 @@ import (
 	"github.com/truora/minidyn/types"
 )
 
-// Empty says what an empty, non-nil map of items becomes in the SDK's shape. The two front ends
-// answer differently today and a caller can see it, so each one asks for its own.
+// Empty says what an empty, non-nil map of items becomes in the SDK's shape. aws-v2/client keeps
+// it on its success paths, where a caller can see it; the error mappers make it nil.
 type Empty int
 
 const (
-	// EmptyAsNil maps an empty map to nil, as server does.
+	// EmptyAsNil maps an empty map to nil, as the error mappers of this package do.
 	EmptyAsNil Empty = iota
 	// EmptyAsMap maps an empty, non-nil map to an empty, non-nil map, as aws-v2/client does. A nil
 	// map is nil in both.

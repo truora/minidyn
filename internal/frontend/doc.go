@@ -7,8 +7,7 @@
 // (the AWS SDK's or the JSON API's) into them, calls the engine, and maps the answer back. The
 // engine returns finished SDK errors: it calls sdkmap.MapKnownError and sdkmap.MapConditionCheckError
 // at the points where the front ends mapped errors before, so a front end passes an error through
-// unchanged. Which shape an empty map of items takes in such an error is an Options value of the
-// engine, since the two front ends show it differently.
+// unchanged.
 //
 // DynamoDB behavior (a validation, an order of checks, an error text, a limit) stays in core. The
 // engine only decides the order in which a front end's state is consulted (D13 of

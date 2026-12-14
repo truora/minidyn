@@ -15,7 +15,6 @@ import (
 
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
-	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
@@ -145,7 +144,7 @@ func requireIdempotentMismatch(t *testing.T, err error) {
 func tokenEngine(t *testing.T) (*Engine, *fixedClock) {
 	t.Helper()
 
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	clock := &fixedClock{now: time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)}
 	e.SetClientRequestTokenClock(clock.Now)
 
@@ -195,7 +194,7 @@ func TestTransactWriteChecksTheCountAndTheTokenBeforeMappingAnything(t *testing.
 	for _, tt := range tests {
 		for scope, armed := range failureScopes {
 			t.Run(tt.name+" "+scope, func(t *testing.T) {
-				e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+				e := pokemonsEngine(t)
 				armed.arm(e)
 
 				loads := 0
@@ -213,14 +212,14 @@ func TestTransactWriteChecksTheCountAndTheTokenBeforeMappingAnything(t *testing.
 
 	for name, token := range map[string]string{"AtLimit": strings.Repeat("x", 36), "AccentsAtLimit": strings.Repeat("é", 36), "OneCharacter": "x"} {
 		t.Run(name+" is accepted", func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			require.NoError(t, write(e, many(1), withToken(token)).err)
 		})
 	}
 
 	t.Run("HundredItemsAreAccepted", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		require.NoError(t, write(e, many(100), nil).err)
 	})
@@ -233,14 +232,14 @@ func TestTransactWriteEmulatedFailure(t *testing.T) {
 	shape := []core.TransactWriteOp{tput(0, "pokemons", "1"), tdelete(0, "pokemons", "1")}
 
 	t.Run("the shape is rejected when no failure is armed", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		requireError(t, write(e, shape, nil).err, "ValidationException", twoOpsMessage)
 	})
 
 	for scope, armed := range failureScopes {
 		t.Run(scope+" beats the shape, the mode and the numbers", func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			bad := tput(0, "pokemons", "1")
 			bad.Item["n"] = &types.Item{N: new("abc")}
@@ -255,7 +254,7 @@ func TestTransactWriteEmulatedFailure(t *testing.T) {
 	}
 
 	t.Run("a global failure maps nothing", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		e.SetFailure(errEmulated)
 
 		out := write(e, shape, nil)
@@ -277,7 +276,7 @@ func TestTransactWriteEmulatedFailure(t *testing.T) {
 
 		for name, ops := range tests {
 			t.Run(name, func(t *testing.T) {
-				e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+				e := pokemonsEngine(t)
 				_, err := e.CreateTable(createRequest("others"))
 				require.NoError(t, err)
 
@@ -290,7 +289,7 @@ func TestTransactWriteEmulatedFailure(t *testing.T) {
 	})
 
 	t.Run("a table failure of another table is not the answer", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		e.SetTableFailure("others", "", errEmulated)
 
 		out := write(e, []core.TransactWriteOp{tput(0, "pokemons", "1")}, nil)
@@ -300,14 +299,14 @@ func TestTransactWriteEmulatedFailure(t *testing.T) {
 	})
 
 	t.Run("an operation with no table name is skipped", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		e.SetTableFailure("", "", errEmulated)
 
 		require.ErrorContains(t, write(e, []core.TransactWriteOp{tput(0, "", "1")}, nil).err, "Invalid table/index name")
 	})
 
 	t.Run("a failure of the table of a later item beats the missing table before it", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		ops := []core.TransactWriteOp{tput(0, "missing", "1"), tput(1, "later", "2")}
 
 		require.ErrorContains(t, write(e, ops, nil).err, missingTableText, "without the failure, the missing table answers")
@@ -317,7 +316,7 @@ func TestTransactWriteEmulatedFailure(t *testing.T) {
 	})
 
 	t.Run("load runs once", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		e.SetTableFailure("others", "", errEmulated)
 
 		out := write(e, []core.TransactWriteOp{tput(0, "others", "1")}, nil)
@@ -360,7 +359,7 @@ func TestTransactWriteShape(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			req := &TransactWrite{Items: tt.req.items}
 			_, err := e.TransactWriteItems(req, func() []core.TransactWriteOp { return tt.req.ops })
@@ -376,21 +375,21 @@ func TestTransactWriteShape(t *testing.T) {
 // (#448): after the writes and the conditions, which are rewound, and a replay is rejected by it too.
 func TestTransactWriteInvalidModeComesLast(t *testing.T) {
 	t.Run("a transaction that applies is rewound", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		requireError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1")}, withMode("FOO")).err, "ValidationException", "returnConsumedCapacity")
 		require.False(t, stored(t, e, "pokemons", "1"))
 	})
 
 	t.Run("a later missing table is the answer", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		require.ErrorContains(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1"), tput(1, "later", "2")}, withMode("FOO")).err, missingTableText)
 		require.False(t, stored(t, e, "pokemons", "1"))
 	})
 
 	t.Run("a cancelled transaction is the answer", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		requireCanceled(t, write(e, []core.TransactWriteOp{tcheck(0, "pokemons", "9", there)}, withMode("FOO")).err,
 			[]string{"ConditionalCheckFailed"}, []string{"The conditional request failed."})
@@ -421,7 +420,7 @@ func TestTransactWriteInvalidModeComesLast(t *testing.T) {
 	})
 
 	t.Run("with a mode that bills, a missing table later is the answer and nothing panics", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		require.NotPanics(t, func() {
 			require.ErrorContains(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1"), tput(1, "later", "2")}, withMode("TOTAL")).err, missingTableText)
@@ -512,7 +511,7 @@ func TestTransactWriteTokenIsBoundToTheTableReferencesAsWritten(t *testing.T) {
 	requireIdempotentMismatch(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "2")}, withToken("tok-arn")).err)
 
 	t.Run("the engine names the tables in place, after the token", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		ops := []core.TransactWriteOp{tput(0, arnOfPokemons, "1")}
 
 		_, err := e.TransactWriteItems(&TransactWrite{Items: 1}, func() []core.TransactWriteOp { return ops })
@@ -522,14 +521,14 @@ func TestTransactWriteTokenIsBoundToTheTableReferencesAsWritten(t *testing.T) {
 	})
 
 	t.Run("an ARN of a missing table is a missing table", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		require.ErrorContains(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1"), tput(1, arnOfNoSuch, "2")}, nil).err, missingTableText)
 		require.False(t, stored(t, e, "pokemons", "1"))
 	})
 
 	t.Run("the capacity names the table by its name", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 
 		out := write(e, []core.TransactWriteOp{tput(0, arnOfPokemons, "1")}, withMode("TOTAL"))
 
@@ -692,7 +691,7 @@ func TestTransactWriteReplayBillsReads(t *testing.T) {
 // The capacity of a transaction that applies: each write by the larger of the item before and after, a
 // delete by the item it removes, a ConditionCheck by its key.
 func TestTransactWriteBillsTheCapacityAsked(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	put := core.TransactWriteOp{Index: 0, Kind: core.TransactItemPut, Table: "pokemons", Item: map[string]*types.Item{"id": str("big"), "name": str(strings.Repeat("x", 20000))}}
 
 	out := write(e, []core.TransactWriteOp{put}, withMode("TOTAL"))
@@ -748,7 +747,7 @@ func TestTransactWriteBillsEachKindOfWriteByTheLargerItem(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			require.NoError(t, write(e, []core.TransactWriteOp{putWith("a", tt.seed)}, nil).err)
 
@@ -766,7 +765,7 @@ func TestTransactWriteBillsEachKindOfWriteByTheLargerItem(t *testing.T) {
 func TestTransactWriteUpdateOperandsSizeLimit(t *testing.T) {
 	const updateSize = "Item size to update has exceeded the maximum allowed size"
 
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	update := func(n int) core.TransactWriteOp {
 		op := tupdate(0, "1", "attribute_exists(zzz)")
 		op.UpdateExpression, op.Values = new("SET n = :v"), map[string]*types.Item{":v": str(strings.Repeat("x", n))}
@@ -864,7 +863,7 @@ func TestTransactWriteReportsEveryFailingItem(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			for _, id := range []string{"a", "b"} {
 				_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: idKey(id)})
@@ -887,7 +886,7 @@ func TestTransactWriteReportsEveryFailingItem(t *testing.T) {
 // The reason of a failed condition says what failed by the kind of the item, and carries the item
 // stored only for ALL_OLD, on the failed index only.
 func TestTransactWriteCancellationReasons(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("existing", "old")})
 	require.NoError(t, err)
@@ -920,7 +919,10 @@ func TestTransactWriteCancellationReasons(t *testing.T) {
 
 		require.Nil(t, canceled.CancellationReasons[0].Item)
 		require.Nil(t, canceled.CancellationReasons[2].Item)
-		require.Equal(t, &ddbtypes.AttributeValueMemberS{Value: "old"}, canceled.CancellationReasons[1].Item["name"])
+		require.Equal(t, map[string]ddbtypes.AttributeValue{
+			"id":   &ddbtypes.AttributeValueMemberS{Value: "existing"},
+			"name": &ddbtypes.AttributeValueMemberS{Value: "old"},
+		}, canceled.CancellationReasons[1].Item, "the stored item, mapped as it is")
 		require.False(t, stored(t, e, "pokemons", "001"))
 	})
 
@@ -933,25 +935,11 @@ func TestTransactWriteCancellationReasons(t *testing.T) {
 		missing.ReturnValuesOnConditionCheckFailure = "ALL_OLD"
 
 		canceled = requireCanceled(t, write(e, []core.TransactWriteOp{missing}, nil).err, []string{"ConditionalCheckFailed"}, []string{"The conditional request failed."})
-		require.Empty(t, canceled.CancellationReasons[0].Item)
+		require.Nil(t, canceled.CancellationReasons[0].Item, "a missing item is nil, not an empty map")
 	})
 
 	t.Run("a ConditionCheck on a missing item passes attribute_not_exists", func(t *testing.T) {
 		require.NoError(t, write(e, []core.TransactWriteOp{tcheck(0, "pokemons", "404", notThere)}, nil).err)
-	})
-
-	t.Run("the item of a reason is shaped by the Empty option", func(t *testing.T) {
-		for _, empty := range []sdkmap.Empty{sdkmap.EmptyAsNil, sdkmap.EmptyAsMap} {
-			e := pokemonsEngine(t, empty)
-			_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("existing", "old")})
-			require.NoError(t, err)
-
-			check := tcheck(0, "pokemons", "existing", notThere)
-			check.ReturnValuesOnConditionCheckFailure = "ALL_OLD"
-
-			canceled := requireCanceled(t, write(e, []core.TransactWriteOp{check}, nil).err, []string{"ConditionalCheckFailed"}, []string{"The conditional request failed."})
-			require.Equal(t, &ddbtypes.AttributeValueMemberS{Value: "old"}, canceled.CancellationReasons[0].Item["name"])
-		}
 	})
 }
 
@@ -991,7 +979,7 @@ func TestTransactWriteJudgesARepeatedItemInsideTheTransaction(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			if tt.existing {
 				_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: map[string]*types.Item{"id": str("a"), "type": str("grass")}})
@@ -1023,7 +1011,7 @@ func TestTransactWriteRewindsWhatItReached(t *testing.T) {
 
 	for name, ops := range tests {
 		t.Run(name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 			_, err := e.CreateTable(createRequest("others"))
 			require.NoError(t, err)
 
@@ -1080,7 +1068,7 @@ func TestTransactWriteLooksTablesUpInTheItemsTurn(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			require.ErrorContains(t, write(e, tt.ops, nil).err, tt.want)
 			require.False(t, stored(t, e, "pokemons", "1"))
@@ -1106,7 +1094,7 @@ func TestTransactWriteConditionCheckWithoutExpression(t *testing.T) {
 	withValues := check(0, func(op *core.TransactWriteOp) { op.Values = map[string]*types.Item{":v": str("x")} })
 
 	run := func(ops ...core.TransactWriteOp) error {
-		return write(pokemonsEngine(t, sdkmap.EmptyAsNil), ops, nil).err
+		return write(pokemonsEngine(t), ops, nil).err
 	}
 
 	require.ErrorContains(t, run(alone), text("1"))
@@ -1119,7 +1107,7 @@ func TestTransactWriteConditionCheckWithoutExpression(t *testing.T) {
 	require.ErrorContains(t, run(tput(0, "pokemons", "2"), second), text("2"))
 
 	// the Put of item 1 was rewound: the item is not there afterwards
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	require.ErrorContains(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "2"), second}, nil).err, text("2"))
 	require.False(t, stored(t, e, "pokemons", "2"))
@@ -1149,7 +1137,7 @@ func TestTransactWriteUnusedNamesInTheItemsTurn(t *testing.T) {
 			mut(req)
 		}
 
-		_, err := pokemonsEngine(t, sdkmap.EmptyAsNil).TransactWriteItems(req, func() []core.TransactWriteOp { return ops })
+		_, err := pokemonsEngine(t).TransactWriteItems(req, func() []core.TransactWriteOp { return ops })
 
 		return err
 	}
@@ -1240,7 +1228,7 @@ func TestTransactWriteInvalidKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 			check := tcheck(0, "pokemons", "1", there)
 			check.Item = tt.key
 
@@ -1249,7 +1237,7 @@ func TestTransactWriteInvalidKeys(t *testing.T) {
 	}
 
 	t.Run("WrongType is a cancelled item", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		check := tcheck(0, "pokemons", "1", there)
 		check.Item = map[string]*types.Item{"id": number("1")}
 
@@ -1260,7 +1248,7 @@ func TestTransactWriteInvalidKeys(t *testing.T) {
 // The text of a registered native matcher or updater is a Go function's, with no 4096-byte limit: a
 // transaction that uses one over it succeeds (#449).
 func TestTransactWriteNativeExpressionsOverTheSizeLimit(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	e.ActivateNativeInterpreter()
 
 	matcher := strings.Repeat("x", interpreter.ExpressionSizeLimit+1)
@@ -1284,7 +1272,7 @@ func TestTransactWriteNativeExpressionsOverTheSizeLimit(t *testing.T) {
 // The transaction takes the client lock (D7), and load, which the engine calls under it, is front-end
 // code that does not take it.
 func TestTransactWriteTakesTheClientLockAndLoadsUnderIt(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	e.mu.Lock()
 
@@ -1332,7 +1320,7 @@ func TestTransactWriteTakesTheClientLockAndLoadsUnderIt(t *testing.T) {
 // A transaction that cancels on a failed condition judges each item against the same table the others
 // write, so concurrent transactions must not interleave: run with -race.
 func TestConcurrentTransactionsDoNotRace(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	var wg sync.WaitGroup
 
@@ -1405,7 +1393,7 @@ func readAll(e *Engine, entries []TransactGetEntry, mut func(*TransactGet)) read
 func seeded(t *testing.T) *Engine {
 	t.Helper()
 
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("001", "Bulbasaur")})
 	require.NoError(t, err)
@@ -1751,7 +1739,7 @@ func TestTransactGetReadsAndBills(t *testing.T) {
 // The items done reads can be the stored ones, so it reads them under the lock: a writer that updates the
 // item meanwhile must not race with it. Run with -race.
 func TestTransactGetAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: map[string]*types.Item{"id": str("1"), "hp": str("0")}})
 	require.NoError(t, err)
@@ -1792,7 +1780,7 @@ func TestTransactGetAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
 
 // A Delete's condition reads its attribute names and values like any other write's.
 func TestTransactWriteDeleteConditionUsesNamesAndValues(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("1", "Bulbasaur")})
 	require.NoError(t, err)

@@ -915,8 +915,8 @@ ADRs for the layers:
     registered, which drives the `Match` fallback. `Language` returns it for an
     attribute type it cannot evaluate.
   - The engine turns a `types.Error` into the SDK error with
-    `sdkmap.MapKnownError`, with the `Empty` option of its front end; the front
-    ends have no mapping of errors of their own left.
+    `sdkmap.MapKnownError`, the same for both front ends; the front ends have
+    no mapping of errors of their own left.
   - Build a failed condition with `core.ConditionalCheckFailed`. With
     `ReturnValuesOnConditionCheckFailure=ALL_OLD` it attaches a copy of the
     existing item, and nothing when the item is missing. `Put`, `Update`,

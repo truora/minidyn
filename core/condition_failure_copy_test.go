@@ -87,7 +87,7 @@ func TestConditionalCheckFailedRule(t *testing.T) {
 	got.Item["id"].S = new("mutated")
 	require.Equal(t, "025", *stored["id"].S, "the returned item must be a copy")
 
-	require.Nil(t, ConditionalCheckFailed(new("ALL_OLD"), map[string]*types.Item{}).Item, "an empty item has nothing to return")
+	require.Nil(t, ConditionalCheckFailed(new("ALL_OLD"), map[string]*types.Item{}).Item, "an empty item has nothing to return: the error mappers of internal/sdkmap rely on it")
 	require.Nil(t, ConditionalCheckFailed(new("ALL_OLD"), nil).Item)
 	require.Nil(t, ConditionalCheckFailed(new("NONE"), stored).Item)
 	require.Nil(t, ConditionalCheckFailed(nil, stored).Item)

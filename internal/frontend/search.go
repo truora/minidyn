@@ -3,6 +3,7 @@ package frontend
 import (
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -76,7 +77,7 @@ func (e *Engine) search(req *Search, scan bool, load func() core.QueryInput, don
 	}
 
 	// After the Limit of a Query and the index, which Local looks at first (#242).
-	if presentErr := e.mapKnownError(table.ValidateSearchPresent(core.SearchPresent{
+	if presentErr := sdkmap.MapKnownError(table.ValidateSearchPresent(core.SearchPresent{
 		Scan: scan, Limit: req.Limit, LimitSet: req.LimitSet, Index: req.Index,
 		NamesEmpty: req.NamesEmpty, ValuesEmpty: req.ValuesEmpty, Sent: req.ExpressionSent,
 	})); presentErr != nil {
@@ -89,11 +90,11 @@ func (e *Engine) search(req *Search, scan bool, load func() core.QueryInput, don
 
 	res, err := table.SearchData(in)
 	if err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	if modeErr != nil {
-		return e.mapKnownError(modeErr)
+		return sdkmap.MapKnownError(modeErr)
 	}
 
 	page := SearchResult{Items: res.Items, LastEvaluatedKey: res.LastEvaluatedKey, ScannedCount: res.ScannedCount}

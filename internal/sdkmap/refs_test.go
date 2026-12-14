@@ -115,3 +115,17 @@ func TestBreakdown(t *testing.T) {
 	require.Equal(t, map[string]float64{"g1": 1, "g2": 2}, gsi)
 	require.Equal(t, map[string]float64{"l1": 3}, lsi)
 }
+
+func TestOrEmpty(t *testing.T) {
+	t.Parallel()
+
+	// a nil request is the empty one, a new value each time
+	empty := sdkmap.OrEmpty[request](nil)
+	require.NotNil(t, empty)
+	require.Equal(t, request{}, *empty)
+	require.NotSame(t, empty, sdkmap.OrEmpty[request](nil))
+
+	// a request that is there is returned as it is, not copied
+	in := &request{TableName: aws.String("orders")}
+	require.Same(t, in, sdkmap.OrEmpty(in))
+}

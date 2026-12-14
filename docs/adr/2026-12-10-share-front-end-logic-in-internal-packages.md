@@ -300,6 +300,13 @@ Step 3 of #456 removed the accessors with the tests that needed them. A front
 end keeps no unexported copy of `failureErrFor`, `getTable` or
 `checkTableName`, and no wrapper of the error mappers of `sdkmap`.
 
+**Update 2026-12-14 (#494):** `orEmpty`, listed in the Decision among what
+`aws-v2/client` keeps at its boundary, moved to `sdkmap.OrEmpty`. `server`
+calls it too, so a Go program that calls `server.Client` with a nil request
+gets the answer to the empty request, as from `aws-v2/client` and the client of
+the SDK, instead of a panic. Over HTTP the request was always decoded into a
+value, so nothing changes there.
+
 ## References
 
 - `internal/sdkmap` — the shared mappers

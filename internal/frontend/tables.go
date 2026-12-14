@@ -23,8 +23,7 @@ type CreateTable struct {
 
 // CreateTable creates a table and returns its description. A table whose name is taken is the SDK's
 // ResourceInUseException. req and req.Primary must not be nil, which every caller guarantees: both
-// front ends build them from the request, which aws-v2/client passes through orEmpty and server
-// decoded.
+// front ends build them from the request, which they pass through sdkmap.OrEmpty.
 func (e *Engine) CreateTable(req *CreateTable) (*types.TableDescription, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -82,7 +81,7 @@ func (e *Engine) CreateTable(req *CreateTable) (*types.TableDescription, error) 
 // description. When the table rejects the update, the description comes back next to the error; an
 // error that is found before that (a failure, an invalid or an unknown name) has no description. in
 // must not be nil, which every caller guarantees: both front ends build it from the request, which
-// aws-v2/client passes through orEmpty and server decoded.
+// they pass through sdkmap.OrEmpty.
 func (e *Engine) UpdateTable(name *string, in *types.UpdateTableInput) (*types.TableDescription, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

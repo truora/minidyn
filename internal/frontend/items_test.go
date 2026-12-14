@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/truora/minidyn/core"
-	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
@@ -41,10 +40,10 @@ func pokemon(id, name string) map[string]*types.Item {
 }
 
 // pokemonsEngine is an engine with the table pokemons, keyed by the string id.
-func pokemonsEngine(t *testing.T, empty sdkmap.Empty) *Engine {
+func pokemonsEngine(t *testing.T) *Engine {
 	t.Helper()
 
-	e := New(Options{Empty: empty})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("pokemons"))
 	require.NoError(t, err)
@@ -135,7 +134,7 @@ func get(e *Engine, table string, key map[string]*types.Item, mut func(*GetItem)
 func ignore(Result) {}
 
 func TestPutItemStoresTheItemAndReturnsTheOldOneWhenAsked(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	run := func(id, name string, rv *string) outcome {
 		res, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon(id, name), ReturnValues: rv})
@@ -163,7 +162,7 @@ func TestPutItemStoresTheItemAndReturnsTheOldOneWhenAsked(t *testing.T) {
 }
 
 func TestPutItemTheTableAnswersErrorsWithTheCodeAndTheText(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: map[string]*types.Item{"name": str("x")}})
 	requireError(t, err, "ValidationException", "One of the required keys was not given a value | field: id")
@@ -180,7 +179,7 @@ func TestPutItemTheTableAnswersErrorsWithTheCodeAndTheText(t *testing.T) {
 func TestSingleItemOperationsCheckInOrderAndMapLast(t *testing.T) {
 	var loaded atomic.Int32
 
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	runs := map[string]func(request Request) error{
 		"PutItem": func(r Request) error {
@@ -224,7 +223,7 @@ func TestSingleItemOperationsCheckInOrderAndMapLast(t *testing.T) {
 // A failure armed for a table is the failure of that table only, and one armed for an index does not
 // fail an operation on the table.
 func TestSingleItemOperationsFailWithTheFailureOfTheirTable(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	_, err := e.CreateTable(createRequest("other"))
 	require.NoError(t, err)
 
@@ -255,7 +254,7 @@ func TestSingleItemOperationsFailWithTheFailureOfTheirTable(t *testing.T) {
 // A names or a values map that is sent as {} next to an expression is an error, the names first;
 // next to no expression it is not (#336).
 func TestEmptyMapsNextToAnExpressionAreRejectedBeforeTheTable(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	empty := map[string]string{}
 	emptyValues := map[string]*types.Item{}
@@ -327,7 +326,7 @@ func TestEmptyMapsNextToAnExpressionAreRejectedBeforeTheTable(t *testing.T) {
 // the table, or that the table rejects, never calls it. aws-v2 builds its empty PutItemOutput for a
 // table error from what its own load function saw.
 func TestDoneRunsOnlyWhenTheOperationSucceeds(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsMap)
+	e := pokemonsEngine(t)
 
 	noKey := map[string]*types.Item{"name": str("x")}
 
@@ -369,7 +368,7 @@ func TestDoneRunsOnlyWhenTheOperationSucceeds(t *testing.T) {
 }
 
 func TestDeleteItemRemovesTheItemAndReturnsItWhenAsked(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("025", "Pikachu")})
 	require.NoError(t, err)
@@ -393,7 +392,7 @@ func TestDeleteItemRemovesTheItemAndReturnsItWhenAsked(t *testing.T) {
 }
 
 func TestGetItemReadsTheItemAndProjectsIt(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("025", "Pikachu")})
 	require.NoError(t, err)
@@ -426,7 +425,7 @@ func TestGetItemReadsTheItemAndProjectsIt(t *testing.T) {
 
 // DynamoDB checks the projection of a GetItem before the key.
 func TestGetItemChecksTheProjectionBeforeTheKey(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	projection := func(expr string) func(*GetItem) {
 		return func(r *GetItem) { r.Projection, r.ExpressionSent = new(expr), true }
@@ -452,7 +451,7 @@ func TestGetItemChecksTheProjectionBeforeTheKey(t *testing.T) {
 // Names with no projection are reported before the table is looked up (#243), and the legacy
 // AttributesToGet before the table too, but after the name of the table (#156).
 func TestGetItemReportsNamesAndLegacyParametersBeforeTheTable(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := get(e, "missing", idKey("1"), func(r *GetItem) { r.Names = map[string]string{"#n": "name"} })
 	requireError(t, err, "ValidationException", namesWithoutExpressionMessage)
@@ -471,7 +470,7 @@ func TestGetItemReportsNamesAndLegacyParametersBeforeTheTable(t *testing.T) {
 }
 
 func TestUpdateItemUpdatesTheItemAndReturnsTheValuesAsked(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	run := func(id, name string, rv string) outcome {
 		res, err := update(e, types.UpdateItemInput{
@@ -499,7 +498,7 @@ func TestUpdateItemUpdatesTheItemAndReturnsTheValuesAsked(t *testing.T) {
 // An invalid ReturnValues has the text PutItem and DeleteItem use, and DynamoDB reports it before
 // the key and the expressions, but after the table.
 func TestUpdateItemInvalidReturnValuesComeBeforeTheKeyAndTheExpressions(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	values := map[string]*types.Item{":v": str("x")}
 
@@ -532,7 +531,7 @@ func TestUpdateItemInvalidReturnValuesComeBeforeTheKeyAndTheExpressions(t *testi
 // An UpdateItem with a Key and no UpdateExpression creates the key-only item or leaves the stored
 // one as it is, honors ReturnValues, and bills the write (#438).
 func TestUpdateItemWithoutAnUpdateExpression(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	res, err := update(e, types.UpdateItemInput{
 		TableName: new("pokemons"), Key: idKey("1"), ReturnValues: new("ALL_NEW"), ReturnConsumedCapacity: new("TOTAL"),
@@ -563,7 +562,7 @@ func TestUpdateItemValidatesTheUpdateExpressionBeforeTheCondition(t *testing.T) 
 		undeclared     = "Invalid UpdateExpression: An expression attribute name used in the document path is not defined; attribute name: #un"
 	)
 
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	x := str("x")
 	values := map[string]*types.Item{":v": x, ":c": x}
@@ -606,7 +605,7 @@ func TestUpdateItemValidatesTheUpdateExpressionBeforeTheCondition(t *testing.T) 
 // A list index is a literal: a placeholder between the brackets is a syntax error that names the
 // token, before the placeholders are checked (#164, #267).
 func TestUpdateItemRejectsAPlaceholderListIndex(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := update(e, types.UpdateItemInput{
 		TableName: new("pokemons"), Key: idKey("a"), UpdateExpression: "SET l[:i] = :v",
@@ -618,7 +617,7 @@ func TestUpdateItemRejectsAPlaceholderListIndex(t *testing.T) {
 // minidyn rejects the legacy, non-expression parameters instead of ignoring them (#156), where
 // DynamoDB Local reports the mixed-parameter error.
 func TestLegacyParametersAreRejectedWhereLocalReportsThem(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("alice", "first")})
 	require.NoError(t, err)
@@ -759,7 +758,7 @@ func TestConditionFailuresCarryTheStoredItemOnlyForAllOld(t *testing.T) {
 	for name, op := range ops {
 		t.Run(name, func(t *testing.T) {
 			seeded := func() *Engine {
-				e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+				e := pokemonsEngine(t)
 				_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("001", "Bulbasaur")})
 				require.NoError(t, err)
 
@@ -768,53 +767,21 @@ func TestConditionFailuresCarryTheStoredItemOnlyForAllOld(t *testing.T) {
 
 			ccf, ok := errors.AsType[*ddbtypes.ConditionalCheckFailedException](op(seeded(), new("ALL_OLD"), failing))
 			require.True(t, ok)
-			require.Equal(t, "Bulbasaur", ccf.Item["name"].(*ddbtypes.AttributeValueMemberS).Value)
+			require.Equal(t, map[string]ddbtypes.AttributeValue{
+				"id":   &ddbtypes.AttributeValueMemberS{Value: "001"},
+				"name": &ddbtypes.AttributeValueMemberS{Value: "Bulbasaur"},
+			}, ccf.Item, "the stored item, mapped as it is")
 			require.Contains(t, *ccf.Message, "The conditional request failed")
 
 			for _, rvoccf := range []*string{nil, new("NONE")} {
 				ccf, ok = errors.AsType[*ddbtypes.ConditionalCheckFailedException](op(seeded(), rvoccf, failing))
 				require.True(t, ok)
-				require.Empty(t, ccf.Item)
+				require.Nil(t, ccf.Item)
 			}
 
-			ccf, ok = errors.AsType[*ddbtypes.ConditionalCheckFailedException](op(pokemonsEngine(t, sdkmap.EmptyAsNil), new("ALL_OLD"), missing))
+			ccf, ok = errors.AsType[*ddbtypes.ConditionalCheckFailedException](op(pokemonsEngine(t), new("ALL_OLD"), missing))
 			require.True(t, ok)
 			require.Nil(t, ccf.Item, "a missing item has nothing to return")
-		})
-	}
-}
-
-// The Empty option is what the item of a ConditionalCheckFailedException becomes when it is empty. The
-// item of an error that carries one is the same for both options, and a missing item, which core
-// never turns into an empty map, is nil for both.
-func TestTheEmptyOptionShapesTheItemOfAConditionFailure(t *testing.T) {
-	for name, empty := range map[string]sdkmap.Empty{"EmptyAsNil": sdkmap.EmptyAsNil, "EmptyAsMap": sdkmap.EmptyAsMap} {
-		t.Run(name, func(t *testing.T) {
-			e := pokemonsEngine(t, empty)
-
-			_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("001", "Bulbasaur")})
-			require.NoError(t, err)
-
-			_, err = del(e, types.DeleteItemInput{
-				TableName: new("pokemons"), Key: idKey("001"),
-				ConditionExpression: new("attribute_not_exists(id)"), ReturnValuesOnConditionCheckFailure: new("ALL_OLD"),
-			})
-
-			ccf, ok := errors.AsType[*ddbtypes.ConditionalCheckFailedException](err)
-			require.True(t, ok)
-			require.Equal(t, map[string]ddbtypes.AttributeValue{
-				"id":   &ddbtypes.AttributeValueMemberS{Value: "001"},
-				"name": &ddbtypes.AttributeValueMemberS{Value: "Bulbasaur"},
-			}, ccf.Item, "the item the error carries is mapped as it is")
-
-			_, err = put(e, types.PutItemInput{
-				TableName: new("pokemons"), Item: pokemon("002", "Impostor"),
-				ConditionExpression: new("attribute_exists(id)"), ReturnValuesOnConditionCheckFailure: new("ALL_OLD"),
-			})
-
-			ccf, ok = errors.AsType[*ddbtypes.ConditionalCheckFailedException](err)
-			require.True(t, ok)
-			require.Nil(t, ccf.Item)
 		})
 	}
 }
@@ -822,7 +789,7 @@ func TestTheEmptyOptionShapesTheItemOfAConditionFailure(t *testing.T) {
 // The text DynamoDB gives an invalid ReturnValuesOnConditionCheckFailure, which PutItem and
 // DeleteItem report.
 func TestInvalidReturnValuesOnConditionCheckFailure(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: idKey("001"), ReturnValuesOnConditionCheckFailure: new("BOGUS")})
 	requireError(t, err, "ValidationException", rvoccfMessage)
@@ -835,7 +802,7 @@ func TestInvalidReturnValuesOnConditionCheckFailure(t *testing.T) {
 // registered after the table was created takes effect, and a table the interpreter is activated for
 // later takes it too.
 func TestTheNativeInterpreterRunsTheConditionsAndUpdatesOfSingleItemOperations(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("001", "Bulbasaur")})
 	require.NoError(t, err)
@@ -891,7 +858,7 @@ func TestTheNativeInterpreterRunsTheConditionsAndUpdatesOfSingleItemOperations(t
 // writes, the item a delete removes, the stored item a read returns whatever its projection (#243),
 // and an invalid mode is an error that comes where DynamoDB Local reports it.
 func TestSingleItemOperationsBillTheCapacityAsked(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	big := idKey("big")
 	big["blob"] = &types.Item{S: new(string(make([]byte, 1500)))}
@@ -1042,7 +1009,7 @@ func TestSingleItemOperationsTakeTheClientLock(t *testing.T) {
 
 	for name, operation := range operations {
 		t.Run(name+" waits", func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			e.mu.Lock()
 
@@ -1077,7 +1044,7 @@ func TestSingleItemOperationsTakeTheClientLock(t *testing.T) {
 // load, key and done are front-end code that the engine runs under the client lock (D7): done maps an
 // item that can be the stored one, and the mapping must not race with a writer.
 func TestLoadAndDoneRunUnderTheClientLock(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	seen := map[string]bool{}
 
@@ -1123,7 +1090,7 @@ func TestLoadAndDoneRunUnderTheClientLock(t *testing.T) {
 // A GetItem that reads the item it answers in done, while an UpdateItem rewrites it, is the case that
 // failed when the answer was mapped after the lock was released. Run with -race.
 func TestAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	in := types.PutItemInput{TableName: new("pokemons"), Item: map[string]*types.Item{"id": str("1"), "hp": str("0")}}
 	require.NoError(t, e.PutItem(putRequest(&in), func() types.PutItemInput { return in }, ignore))
@@ -1207,21 +1174,21 @@ func TestUpdateItemBillsTheLargerOfTheItemBeforeAndAfter(t *testing.T) {
 	}
 
 	t.Run("big to small is billed as the big one", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		seed(e, big)
 
 		require.InDelta(t, 20, bill(e, "x"), 0, "the item before")
 	})
 
 	t.Run("small to big is billed as the big one", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		seed(e, "x")
 
 		require.InDelta(t, 20, bill(e, big), 0, "the item after")
 	})
 
 	t.Run("small to small is one unit", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		seed(e, "x")
 
 		require.InDelta(t, 1, bill(e, "y"), 0)

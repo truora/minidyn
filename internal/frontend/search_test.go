@@ -15,7 +15,6 @@ import (
 
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
-	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/interpreter"
 	"github.com/truora/minidyn/types"
 )
@@ -157,10 +156,10 @@ func idsOf(page []map[string]*types.Item) []string {
 // ordersEngine is an engine with the table orders: customer (hash) and sk (range), a global index
 // by_status on status, and a local index by_total on total (a number). It holds the orders of alice
 // (order#1 to order#4, shipped and pending by turns, 10 to 40 in total) and the order#1 of bob.
-func ordersEngine(t *testing.T, empty sdkmap.Empty) *Engine {
+func ordersEngine(t *testing.T) *Engine {
 	t.Helper()
 
-	e := New(Options{Empty: empty})
+	e := New()
 
 	attr := func(name, kind string) *types.AttributeDefinition {
 		return &types.AttributeDefinition{AttributeName: &name, AttributeType: &kind}
@@ -213,7 +212,7 @@ func alice() searchCase {
 }
 
 func TestQueryReadsThePageOfAKeyConditionAndScanReadsTheTable(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	out, err := runQuery(e, alice())
 	require.NoError(t, err)
@@ -240,7 +239,7 @@ func TestQueryReadsThePageOfAKeyConditionAndScanReadsTheTable(t *testing.T) {
 }
 
 func TestQueryOrdersByTheSortKeyAndScanIndexForwardReversesIt(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	c := alice()
 	c.backwards = true
@@ -260,7 +259,7 @@ func TestQueryOrdersByTheSortKeyAndScanIndexForwardReversesIt(t *testing.T) {
 }
 
 func TestQueryAndScanPaginateWithLimitAndTheLastEvaluatedKey(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	page := func(c searchCase, scan bool) ([]string, int) {
 		var ids []string
@@ -322,7 +321,7 @@ func TestQueryAndScanPaginateWithLimitAndTheLastEvaluatedKey(t *testing.T) {
 }
 
 func TestAFilterAndALimitCountTheItemsReadAndTheItemsKept(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	c := alice()
 	c.filter = new("#s = :s")
@@ -363,7 +362,7 @@ func TestAFilterAndALimitCountTheItemsReadAndTheItemsKept(t *testing.T) {
 }
 
 func TestSelectAndProjectionsShapeThePage(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	c := alice()
 	c.projection = new("#s, sk")
@@ -436,7 +435,7 @@ func TestSelectAndProjectionsShapeThePage(t *testing.T) {
 }
 
 func TestQueryAndScanUseTheIndexesOfTheTable(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	// a global index, in the order of its own key
 	out, err := runQuery(e, searchCase{
@@ -548,7 +547,7 @@ func TestQueryAndScanUseTheIndexesOfTheTable(t *testing.T) {
 }
 
 func TestAParallelScanReadsOneSegmentAndTheSegmentsAreDisjoint(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	for i := range 8 {
 		_, err := put(e, types.PutItemInput{TableName: new("orders"), Item: map[string]*types.Item{
@@ -662,7 +661,7 @@ func TestQueryAndScanRequestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 
 	// the same request errors, from a table with no item and from one with an item (#242)
 	for _, withItem := range []bool{false, true} {
-		e := New(Options{})
+		e := New()
 
 		_, err := e.CreateTable(&CreateTable{
 			Name: "full", Primary: &types.CreateTableInput{KeySchema: []*types.KeySchemaElement{{AttributeName: "customer", KeyType: "HASH"}}},
@@ -705,7 +704,7 @@ func TestQueryAndScanRequestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 // when it fails before the table is read: the emulated failure, the name of the table, the table, the
 // Limit of a Query, the index, the maps that were sent as {}, and then core's checks, which map.
 func TestSearchChecksInTheOrderOfDynamoDBLocal(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	for _, scan := range []bool{false, true} {
 		name := map[bool]string{false: "Query", true: "Scan"}[scan]
@@ -779,7 +778,7 @@ func TestSearchChecksInTheOrderOfDynamoDBLocal(t *testing.T) {
 }
 
 func TestANullTableNameIsNotAnEmptyOne(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	out, err := runQuery(e, searchCase{nilTable: true})
 	requireError(t, err, "ValidationException", "Value null at 'tableName' failed to satisfy constraint: Member must not be null")
@@ -800,7 +799,7 @@ func TestSearchFailsWithTheEmulatedFailureOfItsTableOrIndex(t *testing.T) {
 		}
 
 		t.Run(fmt.Sprintf("scan=%v", scan), func(t *testing.T) {
-			e := ordersEngine(t, sdkmap.EmptyAsNil)
+			e := ordersEngine(t)
 
 			run := func(index string) (searchOutcome, error) {
 				c := c
@@ -878,7 +877,7 @@ func TestSearchFailsWithTheEmulatedFailureOfItsTableOrIndex(t *testing.T) {
 func readCapacityEngine(t *testing.T, items bool) *Engine {
 	t.Helper()
 
-	e := New(Options{})
+	e := New()
 
 	attr := func(name string) *types.AttributeDefinition {
 		return &types.AttributeDefinition{AttributeName: new(name), AttributeType: new("S")}
@@ -1070,7 +1069,7 @@ func TestSearchBillsOnlyTheModeAsked(t *testing.T) {
 }
 
 func TestSearchRunsTheFilterAndKeyConditionOfTheNativeInterpreter(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 	e.ActivateNativeInterpreter()
 
 	native := e.Native()
@@ -1102,7 +1101,7 @@ func TestQueryAndScanTakeTheClientLock(t *testing.T) {
 
 	for name, operation := range operations {
 		t.Run(name+" waits", func(t *testing.T) {
-			e := ordersEngine(t, sdkmap.EmptyAsNil)
+			e := ordersEngine(t)
 
 			e.mu.Lock()
 
@@ -1137,7 +1136,7 @@ func TestQueryAndScanTakeTheClientLock(t *testing.T) {
 // load and done are front-end code that the engine runs under the client lock (D7): done maps items
 // that can be the stored ones.
 func TestSearchLoadAndDoneRunUnderTheClientLock(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	seen := map[string]bool{}
 	held := func(where string) {
@@ -1164,7 +1163,7 @@ func TestSearchLoadAndDoneRunUnderTheClientLock(t *testing.T) {
 // A Scan does not check a Limit of its own before load: core's check comes after it, even for a
 // Search that carries one (#242).
 func TestScanLeavesALimitOfZeroToCore(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	c := searchCase{table: "orders", limit: new(int64(0))}
 	req := c.request(true)
@@ -1180,7 +1179,7 @@ func TestScanLeavesALimitOfZeroToCore(t *testing.T) {
 
 // load runs once, and done at most once, whatever the page.
 func TestSearchCallsLoadOnceAndDoneOnceOnSuccess(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	for _, scan := range []bool{false, true} {
 		loads, dones := 0, 0
@@ -1210,7 +1209,7 @@ func TestSearchCallsLoadOnceAndDoneOnceOnSuccess(t *testing.T) {
 // copy-on-write, so it passes without the lock too. TestSearchLoadAndDoneRunUnderTheClientLock is the
 // pin; the lock in done guards against a future core that returns the stored items. Run with -race.
 func TestAnswerMappedInDoneDoesNotRaceAWriterOfASearch(t *testing.T) {
-	e := ordersEngine(t, sdkmap.EmptyAsNil)
+	e := ordersEngine(t)
 
 	const rounds = 300
 

@@ -203,15 +203,15 @@ func (e *Engine) BatchWriteItem(req *BatchWrite, unprocessed func(table string, 
 	}
 
 	if req.ListsErr != nil {
-		return nil, e.mapKnownError(req.ListsErr)
+		return nil, sdkmap.MapKnownError(req.ListsErr)
 	}
 
 	if req.Malformed {
-		return nil, e.mapKnownError(core.BatchWriteShapeError(req.MalformedTable, req.MalformedIndex))
+		return nil, sdkmap.MapKnownError(core.BatchWriteShapeError(req.MalformedTable, req.MalformedIndex))
 	}
 
 	if req.Requests > BatchWriteLimit {
-		return nil, e.mapKnownError(core.TooManyItemsError("BatchWriteItem", req.Requests, BatchWriteLimit))
+		return nil, sdkmap.MapKnownError(core.TooManyItemsError("BatchWriteItem", req.Requests, BatchWriteLimit))
 	}
 
 	slices.SortFunc(req.Tables, func(a, b BatchWriteTable) int { return cmp.Compare(a.Table, b.Table) })
@@ -232,7 +232,7 @@ func (e *Engine) BatchWriteItem(req *BatchWrite, unprocessed func(table string, 
 	if modeErr != nil {
 		req.Rejected = true
 
-		return nil, e.mapKnownError(modeErr)
+		return nil, sdkmap.MapKnownError(modeErr)
 	}
 
 	var acc *capacity.WriteAccumulator
@@ -295,7 +295,7 @@ func (e *Engine) validateBatchWrite(tables []BatchWriteTable) error {
 	}
 
 	if err := core.ValidateBatchWrite(lookup, requests); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	return nil
@@ -336,7 +336,7 @@ func (e *Engine) applyBatchWrite(t *BatchWriteTable, unprocessed func(table stri
 		}
 
 		if err != nil {
-			return e.mapKnownError(err)
+			return sdkmap.MapKnownError(err)
 		}
 
 		if mode != capacity.ModeNone {
@@ -392,12 +392,12 @@ func (e *Engine) BatchGetItem(req *BatchGet, unprocessed func(table string, i in
 	slices.SortFunc(entries, func(a, b core.BatchGetEntry) int { return cmp.Compare(a.Table, b.Table) })
 
 	if err := core.ValidateBatchGetNamesNeedProjection(entries); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	for i := range entries {
 		if err := core.ValidateLegacyParameters(types.LegacyParameters{AttributesToGet: entries[i].AttributesToGet}); err != nil {
-			return e.mapKnownError(err)
+			return sdkmap.MapKnownError(err)
 		}
 	}
 
@@ -419,11 +419,11 @@ func (e *Engine) BatchGetItem(req *BatchGet, unprocessed func(table string, i in
 	// projection of each entry) and reads the items of an entry as its projection passes.
 	lookup := func(ref string) (*core.Table, error) { return e.getTable(core.TableNameOf(ref)) }
 	if err := core.ReadBatchGet(entries, lookup); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	if modeErr != nil {
-		return e.mapKnownError(modeErr)
+		return sdkmap.MapKnownError(modeErr)
 	}
 
 	var units map[string]float64
@@ -512,7 +512,7 @@ func (e *Engine) validateBatchGetKeys(entries []core.BatchGetEntry) error {
 	}
 
 	if err := core.ValidateBatchGetKeys(requests); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	if !named {
@@ -530,7 +530,7 @@ func (e *Engine) validateBatchGetKeys(entries []core.BatchGetEntry) error {
 	}
 
 	if err := core.ValidateBatchGetKeys(merged); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	return nil

@@ -57,7 +57,7 @@ type Client struct {
 
 // NewClient initializes dynamodb client with a mock
 func NewClient() *Client {
-	return &Client{engine: frontend.New(frontend.Options{Empty: sdkmap.EmptyAsMap})}
+	return &Client{engine: frontend.New()}
 }
 
 // ActivateDebug it activates the debug mode

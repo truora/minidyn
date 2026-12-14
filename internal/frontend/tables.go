@@ -4,6 +4,7 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -34,7 +35,7 @@ func (e *Engine) CreateTable(req *CreateTable) (*types.TableDescription, error) 
 
 	// the name is the first thing DynamoDB checks of the request, and an ARN is no name here
 	if err := core.ValidateTableName(req.Name); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	if _, ok := e.tables[req.Name]; ok {
@@ -47,11 +48,11 @@ func (e *Engine) CreateTable(req *CreateTable) (*types.TableDescription, error) 
 
 	// DynamoDB reads the shape of the key schema before the attribute definitions
 	if err := table.ValidateCreateKeySchema(req.Primary.KeySchema); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	if err := table.SetCreateAttributeDefinitions(req.AttributeDefinitions); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	table.BillingMode = req.BillingMode
@@ -61,15 +62,15 @@ func (e *Engine) CreateTable(req *CreateTable) (*types.TableDescription, error) 
 	table.IndexActivationDelay = e.indexActivationDelay
 
 	if err := table.CreatePrimaryIndex(req.Primary); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	if err := table.AddIndexes(req.GSIs, req.LSIs); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	if err := table.ValidateCreate(req.Primary); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	e.tables[req.Name] = table
@@ -103,7 +104,7 @@ func (e *Engine) UpdateTable(name *string, in *types.UpdateTableInput) (*types.T
 
 	desc, err := table.UpdateTable(tableName, in)
 
-	return desc, e.mapKnownError(err)
+	return desc, sdkmap.MapKnownError(err)
 }
 
 // DeleteTable removes a table and its data, and returns its description.
@@ -127,7 +128,7 @@ func (e *Engine) DeleteTable(name *string) (*types.TableDescription, error) {
 	}
 
 	if err := table.CheckDeletable(); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	desc := table.Description(tableName)
@@ -174,7 +175,7 @@ func (e *Engine) ListTables(exclusiveStart *string, limit *int32) ([]string, *st
 
 	names, last, err := core.ListTableNames(e.tables, exclusiveStart, limit)
 	if err != nil {
-		return nil, nil, e.mapKnownError(err)
+		return nil, nil, sdkmap.MapKnownError(err)
 	}
 
 	return names, last, nil

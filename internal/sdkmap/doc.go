@@ -10,7 +10,8 @@
 // client. That is why the mappers of whole requests (CreateTable, UpdateTable, which take
 // *dynamodb.X) stay in aws-v2/client.
 //
-// Where the two front ends showed a different result to their callers, a function takes an Empty
-// that says which one to give; where the difference was only internal, the package uses the form
-// server had. See docs/adr/2026-12-10-share-front-end-logic-in-internal-packages.md.
+// Only ToSDKItemMap takes an Empty, because aws-v2/client keeps an empty map on its success paths,
+// where a caller sees it; the error mappers give nil for both front ends. Where the two front ends
+// differed only internally, the package uses the form server had. See
+// docs/adr/2026-12-10-share-front-end-logic-in-internal-packages.md.
 package sdkmap

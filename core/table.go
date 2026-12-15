@@ -550,11 +550,11 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 		seen := make(map[string]struct{}, len(keys))
 
 		for i, key := range keys {
-			if err := validateKeyValues(key, "table", name, "index", strconv.Itoa(i)); err != nil {
+			id, err := checkBatchGetKey(key, "table", name, "index", strconv.Itoa(i))
+			if err != nil {
 				return err
 			}
 
-			id := rawKeyID(key)
 			if _, duplicate := seen[id]; duplicate {
 				return validationError(msgBatchDuplicateKeys, "table", name, "index", strconv.Itoa(i))
 			}
@@ -572,14 +572,40 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 	return validateTableReferences(names)
 }
 
+// checkBatchGetKey validates the values of a key of a BatchGetItem (validateKeyValues) and
+// returns its rawKeyID, for the duplicate check. Both walk the attribute names in order, sorted
+// once.
+func checkBatchGetKey(key map[string]*types.Item, detail ...string) (string, error) {
+	var buf [4]string
+
+	names := sortedNames(buf[:0], key)
+
+	if err := validateKeyValues(key, names, detail...); err != nil {
+		return "", err
+	}
+
+	return rawKeyIDOf(key, names), nil
+}
+
+// sortedNames appends the attribute names of key to dst, sorted.
+func sortedNames(dst []string, key map[string]*types.Item) []string {
+	for name := range key {
+		dst = append(dst, name)
+	}
+
+	slices.Sort(dst)
+
+	return dst
+}
+
 // validateKeyValues rejects the first invalid value of a key of a BatchGetItem, by attribute
 // name: a number DynamoDB cannot store, with the error a number gets anywhere else
 // (ErrInvalidNumber, ErrNumberPrecision, ErrNumberOverflow or ErrNumberUnderflow), or any other
 // problem the value walker finds, like an empty set (#294); a null Binary Set member of any
 // attribute comes before all of them (#281), and an empty attribute name, top-level or nested,
-// before that (#344). A nil value is left to the checks
-// that come after. detail locates the key in the request.
-func validateKeyValues(key map[string]*types.Item, detail ...string) error {
+// before that (#344). A nil value is left to the checks that come after. names are the attribute
+// names of key, sorted; detail locates the key in the request.
+func validateKeyValues(key map[string]*types.Item, names []string, detail ...string) error {
 	// an empty attribute name, at any depth, comes before every other check of the key (#344)
 	if err := validateItemNames(key); err != nil {
 		return err
@@ -590,13 +616,13 @@ func validateKeyValues(key map[string]*types.Item, detail ...string) error {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(key)) {
+	for _, name := range names {
 		value := key[name]
 		if value == nil {
 			continue
 		}
 
-		err := types.ValidateItemMap(map[string]*types.Item{name: value})
+		err := types.ValidateItemEntry(name, value)
 		if err == nil {
 			continue
 		}
@@ -2606,17 +2632,12 @@ func (t *Table) appendEquality(dst []byte, input QueryInput, attr string) ([]byt
 		return nil, false
 	}
 
-	goVal, ok := getGoValue(val, t.AttributesDef[attr])
-	if !ok {
+	out, ok, err := appendKeyValue(dst, attr, t.AttributesDef[attr], val)
+	if !ok || err != nil {
 		return nil, false
 	}
 
-	dst, err := appendKeyPart(dst, attr, t.AttributesDef[attr], goVal)
-	if err != nil {
-		return nil, false
-	}
-
-	return dst, true
+	return out, true
 }
 
 // keysWithPrefix returns the contiguous run of sorted keys that start with prefix.

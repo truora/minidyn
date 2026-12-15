@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -41,19 +39,34 @@ func ValidateItemAttributeValue(av *Item) error {
 	return nil
 }
 
-// ValidateNullBinarySetMembers returns the error of the first null member of a Binary Set in
-// any value of m, nested ones included, or nil. It is the pre-pass of ValidateItemMap, for a
-// caller that walks the attributes one by one.
+// ValidateNullBinarySetMembers returns the error of the null member of a Binary Set in the
+// lowest-named value of m that has one, nested ones included, or nil. It is the pre-pass of
+// ValidateItemMap, for a caller that walks the attributes one by one with ValidateItemEntry.
 func ValidateNullBinarySetMembers(m map[string]*Item) error {
-	for _, name := range slices.Sorted(maps.Keys(m)) {
-		if ve := nilBinaryMember(m[name]); ve != nil {
+	if _, ve := lowestNilBinaryMember(m); ve != nil {
+		return ve
+	}
+
+	return nil
+}
+
+// ValidateItemEntry is ValidateItemMap for the one-entry map name: v, without building the map.
+func ValidateItemEntry(name string, v *Item) error {
+	if v != nil {
+		if ve := nilBinaryMember(v); ve != nil {
 			ve.prependKey(name)
 
 			return ve
 		}
 	}
 
-	return nil
+	// a nil *ValueError must be a nil error, not an error holding nil
+	ve := entryError(name, v)
+	if ve == nil {
+		return nil
+	}
+
+	return ve
 }
 
 // ValidateItemMap runs ValidateItemAttributeValue on every value in m, naming each attribute in

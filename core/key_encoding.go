@@ -33,20 +33,23 @@ const (
 	numberExpBias = 1 << 15
 )
 
-// appendKeyPart appends the encoding of one key attribute value of attribute type typ.
-// The attribute name field is only used to report an invalid number.
-func appendKeyPart(dst []byte, field, typ string, val any) ([]byte, error) {
-	switch v := val.(type) {
-	case []byte:
-		return appendEscaped(dst, v), nil
-	case string:
-		if typ == "N" {
-			return appendNumber(dst, field, v)
-		}
+// appendKeyValue appends the encoding of val as a key value of attribute type typ, when val
+// holds a value of that type: S, N or B. ok is false otherwise. The attribute name field is only
+// used to report an invalid number.
+func appendKeyValue(dst []byte, field, typ string, val *types.Item) (out []byte, ok bool, err error) {
+	switch {
+	case val == nil:
+		return dst, false, nil
+	case typ == "S" && val.S != nil:
+		return appendEscaped(dst, *val.S), true, nil
+	case typ == "N" && val.N != nil:
+		out, err = appendNumber(dst, field, *val.N)
 
-		return appendEscaped(dst, v), nil
+		return out, true, err
+	case typ == "B" && val.B != nil:
+		return appendEscaped(dst, val.B), true, nil
 	default:
-		return appendEscaped(dst, fmt.Sprintf("%v", v)), nil
+		return dst, false, nil
 	}
 }
 
@@ -111,14 +114,56 @@ func appendNumber(dst []byte, field, s string) ([]byte, error) {
 // several kinds included: each present field adds its tag and its payload in a fixed order.
 // Sets and lists keep the order they were sent in.
 func rawKeyID(key map[string]*types.Item) string {
-	b := make([]byte, 0, 32)
+	var buf [4]string
 
-	for _, name := range slices.Sorted(maps.Keys(key)) {
+	return rawKeyIDOf(key, sortedNames(buf[:0], key))
+}
+
+// rawKeyIDOf is rawKeyID for a key whose attribute names are sorted already.
+func rawKeyIDOf(key map[string]*types.Item, names []string) string {
+	// A valid key holds only S, N and B values: their encoding needs no recursion, so the buffer
+	// stays on the stack and the ID string is the one allocation.
+	var stack [64]byte
+
+	if b, ok := appendRawScalarKey(stack[:0], key, names); ok {
+		return string(b)
+	}
+
+	return string(appendRawKey(make([]byte, 0, 32), key, names))
+}
+
+// appendRawKey appends the raw encoding of key, whose attribute names are names.
+func appendRawKey(b []byte, key map[string]*types.Item, names []string) []byte {
+	for _, name := range names {
 		b = appendPart(b, name)
 		b = appendRawItem(b, key[name])
 	}
 
-	return string(b)
+	return b
+}
+
+// appendRawScalarKey is appendRawKey for a key whose values hold only S, N and B, the bytes
+// appendRawItem writes for them; it returns false for any other key.
+func appendRawScalarKey(b []byte, key map[string]*types.Item, names []string) ([]byte, bool) {
+	for _, name := range names {
+		item := key[name]
+		if item == nil || item.BOOL != nil || item.NULL != nil || item.SS != nil || item.NS != nil ||
+			item.BS != nil || item.L != nil || item.M != nil {
+			return nil, false
+		}
+
+		b = appendPart(b, name)
+		b = appendRawString(b, 'S', item.S)
+		b = appendRawString(b, 'N', item.N)
+
+		if item.B != nil {
+			b = appendPart(append(b, 'B'), item.B)
+		}
+
+		b = append(b, ';')
+	}
+
+	return b, true
 }
 
 func appendPart[T ~string | ~[]byte](b []byte, s T) []byte {

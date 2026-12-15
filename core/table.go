@@ -4417,12 +4417,20 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 
 	item = copyItem(item)
 
+	t.removeItem(key)
+
+	return deleteReturnAttributes(input.ReturnValues, item), nil
+}
+
+// removeItem removes the item stored under key, which exists, from the data, the sorted keys and
+// every index.
+func (t *Table) removeItem(key string) {
 	t.recordUndo(key, false)
 	delete(t.Data, key)
 
 	pos := sort.SearchStrings(t.SortedKeys, key)
 	if pos == len(t.SortedKeys) {
-		return deleteReturnAttributes(input.ReturnValues, item), nil
+		return
 	}
 
 	copy(t.SortedKeys[pos:], t.SortedKeys[pos+1:])
@@ -4432,8 +4440,44 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 	for _, index := range t.Indexes {
 		index.delete(key)
 	}
+}
 
-	return deleteReturnAttributes(input.ReturnValues, item), nil
+// PutValidated writes the Put of a batch write whose requests ValidateBatchWrite accepted (D8):
+// it stores what Put stores, a copy of the item in canonical form with its index keys, without
+// the checks validatedPutKey has made. Do not call it for an item that has not passed them.
+func (t *Table) PutValidated(item map[string]*types.Item) error {
+	key, err := t.primaryKeyOf(item)
+	if err != nil {
+		return err
+	}
+
+	stored := copyItem(item)
+	canonicalizeTopLevelNumbers(stored)
+
+	indexKeys, err := t.checkedIndexKeysOf(stored)
+	if err != nil {
+		return err
+	}
+
+	t.writeItem(key, stored, indexKeys)
+
+	return nil
+}
+
+// DeleteValidated removes the item under the key of a Delete of a batch write whose requests
+// ValidateBatchWrite accepted (D8), as Delete does, without the checks CheckedKeyOf has made. A
+// key with no item is not an error. Do not call it for a key that has not passed them.
+func (t *Table) DeleteValidated(keyItem map[string]*types.Item) error {
+	key, err := t.primaryKeyOf(keyItem)
+	if err != nil {
+		return err
+	}
+
+	if _, ok := t.Data[key]; ok {
+		t.removeItem(key)
+	}
+
+	return nil
 }
 
 func deleteReturnAttributes(rv *string, old map[string]*types.Item) map[string]*types.Item {

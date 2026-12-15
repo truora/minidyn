@@ -4,10 +4,10 @@
 amd64-go1.27 BatchGetItem 316
 amd64-go1.27 BatchGetItemFirstEntryFails 70
 amd64-go1.27 BatchGetItemUnprocessed 233
-amd64-go1.27 BatchWriteItem 316
+amd64-go1.27 BatchWriteItem 315
 amd64-go1.27 BatchWriteItemDuplicate 123
 amd64-go1.27 BatchWriteItemFirstEntryFails 104
-amd64-go1.27 BatchWriteItemUnprocessed 283
+amd64-go1.27 BatchWriteItemUnprocessed 282
 amd64-go1.27 DeleteItem 25
 amd64-go1.27 DeleteItemConditionFailed 23
 amd64-go1.27 GetItem 16
@@ -37,10 +37,10 @@ amd64-go1.27 UpdateItemConditionFailed 28
 arm64-go1.27 BatchGetItem 316
 arm64-go1.27 BatchGetItemFirstEntryFails 70
 arm64-go1.27 BatchGetItemUnprocessed 233
-arm64-go1.27 BatchWriteItem 316
+arm64-go1.27 BatchWriteItem 315
 arm64-go1.27 BatchWriteItemDuplicate 123
 arm64-go1.27 BatchWriteItemFirstEntryFails 104
-arm64-go1.27 BatchWriteItemUnprocessed 283
+arm64-go1.27 BatchWriteItemUnprocessed 282
 arm64-go1.27 DeleteItem 25
 arm64-go1.27 DeleteItemConditionFailed 23
 arm64-go1.27 GetItem 16

@@ -328,11 +328,12 @@ func (e *Engine) applyBatchWrite(t *BatchWriteTable, unprocessed func(table stri
 			target.Snapshot(e.tableOrNil)
 		}
 
+		// validateBatchWrite checked every request, so it is written without its checks again.
 		var err error
 		if r.Put != nil {
-			_, err = table.Put(&types.PutItemInput{TableName: &name, Item: r.Put})
+			err = table.PutValidated(r.Put)
 		} else {
-			_, err = table.Delete(&types.DeleteItemInput{TableName: &name, Key: r.Delete})
+			err = table.DeleteValidated(r.Delete)
 		}
 
 		if err != nil {

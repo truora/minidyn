@@ -347,8 +347,10 @@ func checkProjectionParserErrors(t *testing.T, p *Parser) {
 func conditionOrUpdateKind(input string) SyntaxKind {
 	// The first word ends at any white space: "SET\na = :v" is an update too.
 	words := strings.Fields(input)
-	if len(words) > 0 && updateClauses[strings.ToUpper(words[0])] {
-		return UpdateSyntax
+	if len(words) > 0 {
+		if _, ok := updateClause(words[0]); ok {
+			return UpdateSyntax
+		}
 	}
 
 	return ConditionSyntax

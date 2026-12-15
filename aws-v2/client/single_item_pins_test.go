@@ -121,8 +121,8 @@ func TestSingleItemOperationsReadAMissingTableNameAsEmpty(t *testing.T) {
 }
 
 // An item that is not there is an empty, non-nil map in the output of GetItem, and a nil one for a
-// write that returns nothing. The cause is copyItem, which this client maps every item through: it
-// copies a nil map into an empty one.
+// write that returns nothing. The cause is itemOrEmpty, which GetItem and TransactGetItems map
+// their item through: it turns a nil map into an empty one.
 func TestItemOutputsKeepAnEmptyMap(t *testing.T) {
 	ctx := context.Background()
 	client := NewClient()

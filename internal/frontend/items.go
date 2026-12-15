@@ -3,6 +3,7 @@ package frontend
 import (
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -68,7 +69,7 @@ func (e *Engine) checkRequest(req *Request, maps bool) error {
 		return nil
 	}
 
-	return e.mapKnownError(core.ValidateEmptyAttributeMaps(req.NamesEmpty, req.ValuesEmpty, req.ExpressionSent))
+	return sdkmap.MapKnownError(core.ValidateEmptyAttributeMaps(req.NamesEmpty, req.ValuesEmpty, req.ExpressionSent))
 }
 
 // prepareWrite is the start of every write: the capacity mode, the checks of the request and the
@@ -137,7 +138,7 @@ func (e *Engine) PutItem(req *Request, load func() types.PutItemInput, done func
 	// an error of core.Table.Put always comes with a nil item
 	item, err := table.Put(&in)
 	if err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	done(Result{Item: item, Consumed: capacity.ForItemWrite(mode, table, nameOf(req.Table), in.Item, before, in.Item)})
@@ -167,7 +168,7 @@ func (e *Engine) DeleteItem(req *Request, load func() types.DeleteItemInput, don
 
 	item, err := table.Delete(&in)
 	if err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	done(Result{Item: item, Consumed: capacity.ForItemWrite(mode, table, nameOf(req.Table), in.Key, stored, nil)})
@@ -197,7 +198,7 @@ func (e *Engine) UpdateItem(req *Request, load func() types.UpdateItemInput, don
 
 	item, err := table.Update(&in)
 	if err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	var after map[string]*types.Item
@@ -228,12 +229,12 @@ func (e *Engine) GetItem(req *GetItem, key func() map[string]*types.Item, done f
 	// DynamoDB reports the legacy parameters after the format of the table name and before the
 	// table is looked up (#156).
 	if err := core.ValidateLegacyParameters(types.LegacyParameters{AttributesToGet: req.AttributesToGet}); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	// Names with no projection to use them are reported before the table is looked up (#243).
 	if err := core.ValidateReadNamesNeedProjection(req.Projection, req.Names); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	name := nameOf(req.Table)
@@ -247,11 +248,11 @@ func (e *Engine) GetItem(req *GetItem, key func() map[string]*types.Item, done f
 
 	read, err := table.GetItem(itemKey, req.Projection, req.Names)
 	if err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	if modeErr != nil {
-		return e.mapKnownError(modeErr)
+		return sdkmap.MapKnownError(modeErr)
 	}
 
 	res := Result{Item: read.Projected}

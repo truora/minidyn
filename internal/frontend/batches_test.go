@@ -13,7 +13,6 @@ import (
 
 	"github.com/truora/minidyn/capacity"
 	"github.com/truora/minidyn/core"
-	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -65,7 +64,7 @@ func locked(e *Engine) bool {
 }
 
 func TestBatchWriteItemAppliesPutsAndDeletes(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	req, load := batchOf(map[string][]core.WriteRequest{"pokemons": {putOf("1"), putOf("2")}})
 	consumed, err := e.BatchWriteItem(req, nil, load)
@@ -148,7 +147,7 @@ func TestNewBatchWriteReadsTheRequestAsTheRequestWroteIt(t *testing.T) {
 }
 
 func TestBatchWriteItemChecksTheListsThenTheShapeThenTheCountBeforeTheFailureOrLoad(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	e.SetFailure(errEmulated)
 
 	loads := 0
@@ -176,7 +175,7 @@ func TestBatchWriteItemChecksTheListsThenTheShapeThenTheCountBeforeTheFailureOrL
 }
 
 func TestBatchWriteItemFailsBeforeItMapsAnything(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
 
@@ -217,7 +216,7 @@ func TestBatchWriteItemFailsBeforeItMapsAnything(t *testing.T) {
 }
 
 func TestBatchWriteItemValidatesTheWholeBatchBeforeItWritesAny(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	req, load := batchOf(map[string][]core.WriteRequest{
 		"pokemons": {putOf("1"), {Put: map[string]*types.Item{"name": str("no key")}}},
@@ -236,7 +235,7 @@ func TestBatchWriteItemValidatesTheWholeBatchBeforeItWritesAny(t *testing.T) {
 // The predicate decides what is left out only of a batch that is valid: a request it would leave out is
 // validated first, and the batch fails as it does with no predicate armed.
 func TestBatchWriteItemValidatesTheRequestsThePredicateWouldLeaveOut(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	arm(e)
 
 	req, load := batchOf(map[string][]core.WriteRequest{
@@ -252,7 +251,7 @@ func TestBatchWriteItemValidatesTheRequestsThePredicateWouldLeaveOut(t *testing.
 }
 
 func TestBatchGetItemValidatesTheKeysThePredicateWouldLeaveOut(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	seed(t, e, "1")
 	arm(e)
 
@@ -270,7 +269,7 @@ func TestBatchGetItemValidatesTheKeysThePredicateWouldLeaveOut(t *testing.T) {
 }
 
 func TestBatchWriteItemRejectsAnInvalidModeOnlyAfterTheRequestsPass(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	req, load := batchOf(map[string][]core.WriteRequest{"pokemons": {putOf("1")}})
 	req.ReturnConsumedCapacity = "SOME"
@@ -294,7 +293,7 @@ type tableCall struct {
 }
 
 func TestBatchWriteItemAppliesTheTablesSortedByNameAndAsksTheUnprocessedByName(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
 
@@ -328,7 +327,7 @@ func TestBatchWriteItemAppliesTheTablesSortedByNameAndAsksTheUnprocessedByName(t
 // A table named by its name and by its ARN is one list, the requests of the ARN first (they sort first),
 // and the predicate counts over it.
 func TestBatchWriteItemAsksTheUnprocessedOverTheMergedListOfATable(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	arm(e)
 
 	req, load := batchOf(map[string][]core.WriteRequest{
@@ -354,7 +353,7 @@ func TestBatchWriteItemAsksTheUnprocessedOverTheMergedListOfATable(t *testing.T)
 }
 
 func TestBatchWriteItemNeverAsksTheUnprocessedWhenNoPredicateIsArmed(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	req, load := batchOf(map[string][]core.WriteRequest{"pokemons": {putOf("1")}})
 
@@ -373,7 +372,7 @@ func TestBatchWriteItemNeverAsksTheUnprocessedWhenNoPredicateIsArmed(t *testing.
 }
 
 func TestBatchWriteItemBillsWhatItAppliedAndNotTheUnprocessed(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	arm(e)
 
 	req, load := batchOf(map[string][]core.WriteRequest{"pokemons": {putOf("1"), putOf("2"), putOf("3")}})
@@ -388,7 +387,7 @@ func TestBatchWriteItemBillsWhatItAppliedAndNotTheUnprocessed(t *testing.T) {
 }
 
 func TestBatchWriteItemBillsTheIndexesOfTheTableInIndexesMode(t *testing.T) {
-	e := New(Options{Empty: sdkmap.EmptyAsNil})
+	e := New()
 	_, err := e.CreateTable(createWithIndex("orders"))
 	require.NoError(t, err)
 
@@ -408,7 +407,7 @@ func TestBatchWriteItemBillsTheIndexesOfTheTableInIndexesMode(t *testing.T) {
 }
 
 func TestBatchWriteItemRunsItsHooksUnderTheClientLock(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	arm(e)
 
 	req, mapAll := batchOf(map[string][]core.WriteRequest{"pokemons": {putOf("1")}})
@@ -446,7 +445,7 @@ func TestBatchOperationsTakeTheClientLock(t *testing.T) {
 
 	for name, operation := range operations {
 		t.Run(name+" waits", func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			e.mu.Lock()
 
@@ -559,7 +558,7 @@ func seed(t *testing.T, e *Engine, ids ...string) {
 }
 
 func TestBatchGetItemReadsTheKeysAndLeavesOutTheUnprocessedOnes(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	seed(t, e, "1", "2", "3")
 	arm(e)
 
@@ -594,7 +593,7 @@ func TestBatchGetItemReadsTheKeysAndLeavesOutTheUnprocessedOnes(t *testing.T) {
 }
 
 func TestBatchGetItemNeverAsksTheUnprocessedWhenNoPredicateIsArmed(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	seed(t, e, "1")
 
 	load, keys := getRequest(map[string][]string{"pokemons": {"1"}})
@@ -605,7 +604,7 @@ func TestBatchGetItemNeverAsksTheUnprocessedWhenNoPredicateIsArmed(t *testing.T)
 }
 
 func TestBatchGetItemCountsTheKeysOfATableNamedTwiceAcrossItsEntries(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	seed(t, e, "1", "2", "3")
 	arm(e)
 
@@ -629,7 +628,7 @@ func TestBatchGetItemCountsTheKeysOfATableNamedTwiceAcrossItsEntries(t *testing.
 // An entry stores the index of its own keys that the emulation leaves out, not the one that counts across
 // the entries of its table: the front end reads it against the keys of that entry.
 func TestBatchGetItemStoresTheUnprocessedIndexOfTheKeysOfEachEntry(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	seed(t, e, "1", "2", "3")
 	arm(e)
 
@@ -646,7 +645,7 @@ func TestBatchGetItemStoresTheUnprocessedIndexOfTheKeysOfEachEntry(t *testing.T)
 }
 
 func TestBatchGetItemChecksTheDuplicatesOfATableNamedTwice(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	load, keys := getRequest(map[string][]string{"pokemons": {"1"}, arnOfPokemons: {"1"}})
 
@@ -659,7 +658,7 @@ func TestBatchGetItemChecksTheDuplicatesOfATableNamedTwice(t *testing.T) {
 // The order of the checks of a BatchGetItem (D13): the names sent with no projection, the legacy
 // AttributesToGet, the emulated failure, and only then the keys.
 func TestBatchGetItemChecksInOrderAndMapsTheKeysLast(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	e.SetFailure(errEmulated)
 
 	run := func(entry core.BatchGetEntry) (int, error) {
@@ -702,7 +701,7 @@ func TestBatchGetItemChecksInOrderAndMapsTheKeysLast(t *testing.T) {
 }
 
 func TestBatchGetItemFailsBeforeItMapsTheKeys(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	e.SetTableFailure("pokemons", "", errEmulated)
 
 	load, _ := getRequest(map[string][]string{"pokemons": {"1"}})
@@ -731,7 +730,7 @@ func TestBatchGetItemFailureOfTheLeastTableNameWins(t *testing.T) {
 	}
 
 	t.Run("a name and an ARN that name different tables", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		e.SetTableFailure("orders", "", errOrders)
 		e.SetTableFailure("pokemons", "", errPokemons)
 
@@ -739,7 +738,7 @@ func TestBatchGetItemFailureOfTheLeastTableNameWins(t *testing.T) {
 	})
 
 	t.Run("the ARN sorts first and its name is not the least", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		e.SetTableFailure("zeta", "", errZeta)
 		e.SetTableFailure("pokemons", "", errPokemons)
 
@@ -748,7 +747,7 @@ func TestBatchGetItemFailureOfTheLeastTableNameWins(t *testing.T) {
 	})
 
 	t.Run("only the table of the batch counts", func(t *testing.T) {
-		e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+		e := pokemonsEngine(t)
 		e.SetTableFailure("orders", "", errOrders)
 		e.SetTableFailure("zeta", "", errZeta)
 
@@ -757,7 +756,7 @@ func TestBatchGetItemFailureOfTheLeastTableNameWins(t *testing.T) {
 }
 
 func TestBatchGetItemRejectsAnInvalidModeOnlyAfterTheRead(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	arm(e)
 
 	const invalidMode = "Value 'SOME' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"
@@ -791,7 +790,7 @@ func TestBatchGetItemRejectsAnInvalidModeOnlyAfterTheRead(t *testing.T) {
 // A read is billed by the stored item, by its consistency, whatever the projection (#282), and the
 // reads of a table named twice add up under its name.
 func TestBatchGetItemBillsTheStoredItemByItsConsistency(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	// about 5 KB: two 4 KB blocks, one for an eventually consistent read
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("1", strings.Repeat("x", 5000))})
@@ -837,7 +836,7 @@ func TestBatchGetItemBillsTheStoredItemByItsConsistency(t *testing.T) {
 }
 
 func TestBatchGetItemRunsItsHooksUnderTheClientLock(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 	arm(e)
 
 	load, keys := getRequest(map[string][]string{"pokemons": {"1"}})
@@ -874,7 +873,7 @@ func TestBatchGetItemRunsItsHooksUnderTheClientLock(t *testing.T) {
 // The items done reads can be the ones the table stores, so it reads them under the lock: a writer that
 // updates the item meanwhile must not race with it. Run with -race.
 func TestBatchGetAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: map[string]*types.Item{"id": str("1"), "hp": str("0")}})
 	require.NoError(t, err)
@@ -924,7 +923,7 @@ func TestBatchGetAnswerMappedInDoneDoesNotRaceAWriter(t *testing.T) {
 
 // The text of a BatchGetItem that asks for no key of a table, asserted whole.
 func TestBatchGetItemWithNoKeysForATableAnswersTheExactTextOfDynamoDBLocal(t *testing.T) {
-	e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+	e := pokemonsEngine(t)
 
 	load, keys := getRequest(map[string][]string{"pokemons": {}})
 

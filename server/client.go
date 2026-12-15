@@ -20,7 +20,7 @@ type Client struct {
 
 // NewClient creates a new in-memory DynamoDB-compatible client used by the HTTP server.
 func NewClient() *Client {
-	return &Client{engine: frontend.New(frontend.Options{Empty: sdkmap.EmptyAsNil})}
+	return &Client{engine: frontend.New()}
 }
 
 func (c *Client) setFailureCondition(err error) {
@@ -68,6 +68,8 @@ func (c *Client) setIndexActivationDelay(delay time.Duration) {
 
 // CreateTable creates a new table in the in-memory engine.
 func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*CreateTableOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	primary := &types.CreateTableInput{
 		KeySchema:                 sdkmap.FromSDKKeySchema(input.KeySchema),
 		ProvisionedThroughput:     sdkmap.FromSDKProvisionedThroughput(input.ProvisionedThroughput),
@@ -96,6 +98,8 @@ func (c *Client) CreateTable(ctx context.Context, input *CreateTableInput) (*Cre
 
 // UpdateTable applies metadata changes, including GSI updates.
 func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*UpdateTableOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *UpdateTableInput) **string { return &in.TableName })
 
 	updates := sdkmap.FromSDKGlobalSecondaryIndexUpdates(input.GlobalSecondaryIndexUpdates)
@@ -119,6 +123,8 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 
 // DeleteTable removes a table and its data.
 func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*DeleteTableOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *DeleteTableInput) **string { return &in.TableName })
 
 	desc, err := c.engine.DeleteTable(input.TableName)
@@ -131,6 +137,8 @@ func (c *Client) DeleteTable(ctx context.Context, input *DeleteTableInput) (*Del
 
 // DescribeTable returns table metadata.
 func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (*DescribeTableOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *DescribeTableInput) **string { return &in.TableName })
 
 	desc, err := c.engine.DescribeTable(input.TableName)
@@ -143,6 +151,8 @@ func (c *Client) DescribeTable(ctx context.Context, input *DescribeTableInput) (
 
 // ListTables returns the table names in byte order, one page at a time.
 func (c *Client) ListTables(ctx context.Context, input *ListTablesInput) (*ListTablesOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	names, last, err := c.engine.ListTables(input.ExclusiveStartTableName, input.Limit)
 	if err != nil {
 		return nil, err
@@ -168,6 +178,8 @@ func (c *Client) Reset() {
 
 // PutItem inserts or replaces an item.
 func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *PutItemInput) **string { return &in.TableName })
 
 	return c.putItem(input)
@@ -217,6 +229,8 @@ func (c *Client) putItem(input *PutItemInput) (*PutItemOutput, error) {
 
 // DeleteItem removes an item and optionally returns old values.
 func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*DeleteItemOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *DeleteItemInput) **string { return &in.TableName })
 
 	return c.deleteItem(input)
@@ -262,6 +276,8 @@ func (c *Client) deleteItem(input *DeleteItemInput) (*DeleteItemOutput, error) {
 
 // UpdateItem modifies attributes of an item using an update expression.
 func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*UpdateItemOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *UpdateItemInput) **string { return &in.TableName })
 
 	// the answer is mapped under the client lock: its item may be the stored one
@@ -303,6 +319,8 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 
 // GetItem returns a single item by key.
 func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *GetItemInput) **string { return &in.TableName })
 
 	// the answer is mapped under the client lock: its item may be the stored one
@@ -335,6 +353,8 @@ func (c *Client) GetItem(ctx context.Context, input *GetItemInput) (*GetItemOutp
 
 // Query searches items by key condition and optional filter.
 func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *QueryInput) **string { return &in.TableName })
 
 	req := frontend.Search{
@@ -403,6 +423,8 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 
 // Scan iterates items (optionally filtered) and returns a page of results.
 func (c *Client) Scan(ctx context.Context, input *ScanInput) (*ScanOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	input = sdkmap.WithTableARN(input, func(in *ScanInput) **string { return &in.TableName })
 
 	req := frontend.Search{
@@ -485,6 +507,8 @@ func batchWriteRequestKey(req WriteRequest) map[string]*AttributeValue {
 // predicate selects individual sub-requests to leave unprocessed while the rest are
 // applied.
 func (c *Client) BatchWriteItem(ctx context.Context, input *BatchWriteItemInput) (*BatchWriteItemOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	req, requests := frontend.NewBatchWrite(input.RequestItems, malformedWriteRequest, string(input.ReturnConsumedCapacity))
 
 	// the predicate runs under the client lock, and only when a matcher is armed
@@ -526,6 +550,8 @@ func mapWriteRequest(req WriteRequest) core.WriteRequest {
 // UnprocessedKeys is produced only by EmulateUnprocessedItems, whose predicate selects
 // individual keys to leave unprocessed while the rest are fetched.
 func (c *Client) BatchGetItem(ctx context.Context, input *BatchGetItemInput) (*BatchGetItemOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	// the answer is mapped under the client lock: its items may be the stored ones
 	var out *BatchGetItemOutput
 
@@ -632,6 +658,8 @@ func answerBatchGetEntry(out *BatchGetItemOutput, entry *core.BatchGetEntry, req
 // TransactWriteItems executes a set of Put, Update, Delete, and ConditionCheck operations atomically.
 // If any operation fails the entire transaction is rolled back with an undo log of the items it wrote (core.Undo).
 func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteItemsInput) (*TransactWriteItemsOutput, error) {
+	input = sdkmap.OrEmpty(input)
+
 	consumed, err := c.engine.TransactWriteItems(&frontend.TransactWrite{
 		Items:                  len(input.TransactItems),
 		ItemsNull:              input.TransactItems == nil,
@@ -686,10 +714,7 @@ func transactWriteOp(index int, kind core.TransactItemKind, table *string, item 
 
 // TransactGetItems atomically retrieves multiple items from one or more tables.
 func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsInput) (*TransactGetItemsOutput, error) {
-	// a nil input is an empty request, as in the client of the SDK
-	if input == nil {
-		input = &TransactGetItemsInput{}
-	}
+	input = sdkmap.OrEmpty(input)
 
 	var out *TransactGetItemsOutput
 

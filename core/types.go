@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/truora/minidyn/types"
 )
@@ -233,4 +234,53 @@ func getGoComplexValue(val *types.Item, typ string) (any, bool) {
 	}
 
 	return nil, false
+}
+
+// canonicalizeTopLevelNumbers rewrites, in item, each top-level number and number set whose text
+// is not the form DynamoDB stores (1.0 is 1, 007 is 7), as DynamoDB and DynamoDB Local do on a
+// write. A changed attribute is a new value: item is a copy whose values may be the request's.
+// Numbers in lists and maps keep the text they were sent with, as in DynamoDB Local.
+func canonicalizeTopLevelNumbers(item map[string]*types.Item) {
+	for name, value := range item {
+		switch {
+		case value == nil:
+		case value.N != nil:
+			if text, ok := types.NormalizeNumber(*value.N); ok && text != *value.N {
+				item[name] = &types.Item{N: new(text)}
+			}
+		case value.NS != nil:
+			if ns, changed := canonicalNumberSet(value.NS); changed {
+				item[name] = &types.Item{NS: ns}
+			}
+		}
+	}
+}
+
+// canonicalNumberSet is ns with each member in canonical form, and whether any changed. ns is
+// returned as it is when none did.
+func canonicalNumberSet(ns []*string) ([]*string, bool) {
+	var out []*string
+
+	for i, member := range ns {
+		if member == nil {
+			continue
+		}
+
+		text, ok := types.NormalizeNumber(*member)
+		if !ok || text == *member {
+			continue
+		}
+
+		if out == nil {
+			out = slices.Clone(ns)
+		}
+
+		out[i] = new(text)
+	}
+
+	if out == nil {
+		return ns, false
+	}
+
+	return out, true
 }

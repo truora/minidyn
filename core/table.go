@@ -550,11 +550,11 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 		seen := make(map[string]struct{}, len(keys))
 
 		for i, key := range keys {
-			if err := validateKeyValues(key, "table", name, "index", strconv.Itoa(i)); err != nil {
+			id, err := checkBatchGetKey(key, "table", name, "index", strconv.Itoa(i))
+			if err != nil {
 				return err
 			}
 
-			id := rawKeyID(key)
 			if _, duplicate := seen[id]; duplicate {
 				return validationError(msgBatchDuplicateKeys, "table", name, "index", strconv.Itoa(i))
 			}
@@ -572,14 +572,43 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 	return validateTableReferences(names)
 }
 
+// checkBatchGetKey validates the values of a key of a BatchGetItem (validateKeyValues) and
+// returns its rawKeyID, for the duplicate check. Both walk the attribute names in order, sorted
+// once.
+func checkBatchGetKey(key map[string]*types.Item, detail ...string) (string, error) {
+	var buf [4]string
+
+	names := sortedNames(buf[:0], key)
+
+	// A key the fast path accepts passes validateKeyValues (#504).
+	if _, ok := itemIsPlainlyValid(key); !ok {
+		if err := validateKeyValues(key, names, detail...); err != nil {
+			return "", err
+		}
+	}
+
+	return rawKeyIDOf(key, names), nil
+}
+
+// sortedNames appends the attribute names of key to dst, sorted.
+func sortedNames(dst []string, key map[string]*types.Item) []string {
+	for name := range key {
+		dst = append(dst, name)
+	}
+
+	slices.Sort(dst)
+
+	return dst
+}
+
 // validateKeyValues rejects the first invalid value of a key of a BatchGetItem, by attribute
 // name: a number DynamoDB cannot store, with the error a number gets anywhere else
 // (ErrInvalidNumber, ErrNumberPrecision, ErrNumberOverflow or ErrNumberUnderflow), or any other
 // problem the value walker finds, like an empty set (#294); a null Binary Set member of any
 // attribute comes before all of them (#281), and an empty attribute name, top-level or nested,
-// before that (#344). A nil value is left to the checks
-// that come after. detail locates the key in the request.
-func validateKeyValues(key map[string]*types.Item, detail ...string) error {
+// before that (#344). A nil value is left to the checks that come after. names are the attribute
+// names of key, sorted; detail locates the key in the request.
+func validateKeyValues(key map[string]*types.Item, names []string, detail ...string) error {
 	// an empty attribute name, at any depth, comes before every other check of the key (#344)
 	if err := validateItemNames(key); err != nil {
 		return err
@@ -590,13 +619,13 @@ func validateKeyValues(key map[string]*types.Item, detail ...string) error {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(key)) {
+	for _, name := range names {
 		value := key[name]
 		if value == nil {
 			continue
 		}
 
-		err := types.ValidateItemMap(map[string]*types.Item{name: value})
+		err := types.ValidateItemEntry(name, value)
 		if err == nil {
 			continue
 		}
@@ -2606,17 +2635,12 @@ func (t *Table) appendEquality(dst []byte, input QueryInput, attr string) ([]byt
 		return nil, false
 	}
 
-	goVal, ok := getGoValue(val, t.AttributesDef[attr])
-	if !ok {
+	out, ok, err := appendKeyValue(dst, attr, t.AttributesDef[attr], val)
+	if !ok || err != nil {
 		return nil, false
 	}
 
-	dst, err := appendKeyPart(dst, attr, t.AttributesDef[attr], goVal)
-	if err != nil {
-		return nil, false
-	}
-
-	return dst, true
+	return out, true
 }
 
 // keysWithPrefix returns the contiguous run of sorted keys that start with prefix.
@@ -2673,10 +2697,15 @@ func (t *Table) getMatchedItemAndCount(input *QueryInput, pk string, idx *index)
 		return nil, nil, lastMatchExpressionType, false, err
 	}
 
-	fullCopy := copyItem(storedItem)
+	// keyItem is what the search keeps of the item it read. getLastKey builds a new key from it,
+	// so it is the stored item, unless the read report keeps it, which holds a copy.
+	keyItem := storedItem
+	if readKeepsStored(input, idx) {
+		keyItem = copyItem(storedItem)
+	}
 
 	if !ok || !matched {
-		return fullCopy, fullCopy, lastMatchExpressionType, false, nil
+		return nil, keyItem, lastMatchExpressionType, false, nil
 	}
 
 	baseItem := storedItem
@@ -2690,14 +2719,19 @@ func (t *Table) getMatchedItemAndCount(input *QueryInput, pk string, idx *index)
 			return nil, nil, lastMatchExpressionType, false, err
 		}
 
-		return projected, fullCopy, lastMatchExpressionType, true, nil
+		return projected, keyItem, lastMatchExpressionType, true, nil
 	}
 
 	if idx != nil {
-		return baseItem, fullCopy, lastMatchExpressionType, true, nil
+		return baseItem, keyItem, lastMatchExpressionType, true, nil
 	}
 
-	return fullCopy, fullCopy, lastMatchExpressionType, true, nil
+	// a matched table item is handed out, so it is a copy: the one keyItem holds, if any
+	if !readKeepsStored(input, idx) {
+		return copyItem(storedItem), keyItem, lastMatchExpressionType, true, nil
+	}
+
+	return keyItem, keyItem, lastMatchExpressionType, true, nil
 }
 
 func shouldReturnNextKey(item map[string]*types.Item, count, scanned, limit, keysSize int64) bool {
@@ -2894,7 +2928,18 @@ type readTrace struct {
 	fetched []map[string]*types.Item
 }
 
-// add records one item read. stored is the whole stored item.
+// readKeepsStored tells whether the read report of a search keeps the item it read as it is: a
+// table read keeps it in ReadItems, and an index read that fetches from the table keeps it in
+// FetchedItems. getMatchedItemAndCount copies the item exactly then.
+func readKeepsStored(input *QueryInput, idx *index) bool {
+	if !input.TrackRead {
+		return false
+	}
+
+	return idx == nil || (!input.Scan && idx.fetchesFromTable(*input))
+}
+
+// add records one item read. stored is the whole stored item, a copy when readKeepsStored.
 func (r *readTrace) add(input *QueryInput, idx *index, stored map[string]*types.Item) {
 	if idx == nil {
 		r.items = append(r.items, stored)
@@ -2906,7 +2951,7 @@ func (r *readTrace) add(input *QueryInput, idx *index, stored map[string]*types.
 	// the whole table items instead.
 	r.items = append(r.items, idx.ProjectItem(stored))
 
-	if !input.Scan && idx.fetchesFromTable(*input) {
+	if readKeepsStored(input, idx) {
 		r.fetched = append(r.fetched, stored)
 	}
 }
@@ -3580,15 +3625,9 @@ func validateWriteItemValues(op WriteValues) error {
 		}
 	}
 
-	if err := validateItemValues(op.Item); err != nil {
-		return err
-	}
-
 	// An item over 400 KB is an error of the whole request, not a cancellation (#320).
-	if op.Put {
-		if err := validateItemSize(op.Item); err != nil {
-			return err
-		}
+	if err := validatePutItem(op.Item, op.Put); err != nil {
+		return err
 	}
 
 	// An Update whose SET and ADD operands are over 400 KB fails the whole request (#343), unless
@@ -3617,15 +3656,9 @@ func validateBatchValues(names []string, requests map[string][]WriteRequest) err
 				return validationError(msgBatchWriteNullValue)
 			}
 
-			if err := validateItemValues(values); err != nil {
-				return err
-			}
-
 			// Each put is sized after its numbers, before the keys of any request (#320).
-			if req.Put != nil {
-				if err := validateItemSize(req.Put); err != nil {
-					return err
-				}
+			if err := validatePutItem(values, req.Put != nil); err != nil {
+				return err
 			}
 		}
 	}
@@ -3761,7 +3794,7 @@ func (t *Table) validateWriteRequests(requests []WriteRequest) error {
 // the same order, and returns the storage key of the item. It changes nothing, so a batch can
 // reject an invalid request before it applies any (D8).
 func (t *Table) validatedPutKey(item map[string]*types.Item) (string, error) {
-	if err := validateItemValues(item); err != nil {
+	if err := validatePutItem(item, false); err != nil {
 		return "", err
 	}
 
@@ -3784,8 +3817,11 @@ func (t *Table) validatedPutKey(item map[string]*types.Item) (string, error) {
 // CheckedKeyOf runs the checks a key gets before it is read or deleted and returns its storage
 // key: its values, that it holds exactly the primary key attributes, and that none is missing.
 func (t *Table) CheckedKeyOf(key map[string]*types.Item) (string, error) {
-	if err := validateItemValues(key); err != nil {
-		return "", err
+	// A key the fast path accepts passes validateItemValues (#504).
+	if _, ok := itemIsPlainlyValid(key); !ok {
+		if err := validateItemValues(key); err != nil {
+			return "", err
+		}
 	}
 
 	if err := t.checkPrimaryKeyShape(key); err != nil {
@@ -3902,14 +3938,8 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	// DynamoDB reports the numbers of the item first, then its size (#320), the values of its key
 	// attributes and a key attribute it lacks, and only then RVOCCF, the keys of the placeholders
 	// and the numbers of the condition values (#243).
-	if err := validateItemValues(input.Item); err != nil {
+	if err := validatePutItem(input.Item, sizeItem); err != nil {
 		return nil, err
-	}
-
-	if sizeItem {
-		if err := validateItemSize(input.Item); err != nil {
-			return nil, err
-		}
 	}
 
 	if err := t.checkItemKeyValues(input.Item); err != nil {
@@ -3957,6 +3987,7 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	}
 
 	item := copyItem(input.Item)
+	canonicalizeTopLevelNumbers(item)
 
 	// support conditional writes
 	if input.ConditionExpression != nil {
@@ -4220,6 +4251,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	if !ok {
 		// types creates a new item when the item does not exists
 		item = copyItem(input.Key)
+		canonicalizeTopLevelNumbers(item)
 	}
 
 	// An item the update creates has no old item to return.
@@ -4289,9 +4321,8 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 
 	t.writeItem(key, item, indexKeys)
 
-	newItem := copyItem(item)
-
-	return buildUpdateItemReturnAttributes(input.ReturnValues, writtenPaths, oldItem, newItem), nil
+	// the attributes returned are built from the stored item as copies
+	return buildUpdateItemReturnAttributes(input.ReturnValues, writtenPaths, oldItem, item), nil
 }
 
 // Delete deletes an item in the table based on the input

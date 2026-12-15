@@ -23,7 +23,7 @@ func (c *fixedClock) Now() time.Time { return c.now }
 type plainInterpreter struct{ interpreter.Interpreter }
 
 func TestNewEngineIsEmpty(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	names, last, err := e.ListTables(nil, nil)
 	require.NoError(t, err)
@@ -78,7 +78,7 @@ func TestEveryOperationTakesTheClientLock(t *testing.T) {
 			t.Run(failure+"/"+name, func(t *testing.T) {
 				t.Parallel()
 
-				e := New(Options{})
+				e := New()
 
 				_, err := e.CreateTable(createRequest("orders"))
 				require.NoError(t, err)
@@ -124,7 +124,7 @@ func TestEveryOperationTakesTheClientLock(t *testing.T) {
 }
 
 func TestGlobalFailureFailsListTablesButNotTheTableOperations(t *testing.T) {
-	e := New(Options{})
+	e := New()
 	e.SetFailure(errEmulated)
 
 	require.Equal(t, errEmulated, e.failureErrFor("orders", ""))
@@ -146,7 +146,7 @@ func TestGlobalFailureFailsListTablesButNotTheTableOperations(t *testing.T) {
 }
 
 func TestTableFailureFailsTheTableOperationsOfThatTableOnly(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -178,7 +178,7 @@ func TestTableFailureFailsTheTableOperationsOfThatTableOnly(t *testing.T) {
 }
 
 func TestFailureErrForResolvesGlobalThenIndexThenTable(t *testing.T) {
-	e := New(Options{})
+	e := New()
 	errTable := errors.New("table")
 	errIndex := errors.New("index")
 
@@ -204,7 +204,7 @@ func TestFailureErrForResolvesGlobalThenIndexThenTable(t *testing.T) {
 }
 
 func TestUnprocessedMatchersAreStoredAsTheyCame(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, ok := e.UnprocessedMatcher("orders")
 	require.False(t, ok)
@@ -241,7 +241,7 @@ func TestUnprocessedMatchersAreStoredAsTheyCame(t *testing.T) {
 }
 
 func TestClientRequestTokenClockMovesTheLedger(t *testing.T) {
-	e := New(Options{})
+	e := New()
 	clock := &fixedClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
 
 	e.SetClientRequestTokenClock(clock.Now)
@@ -271,7 +271,7 @@ func TestClientRequestTokenClockMovesTheLedger(t *testing.T) {
 }
 
 func TestIndexActivationDelayReachesTheTablesThatExistAndThoseCreatedLater(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("before"))
 	require.NoError(t, err)
@@ -289,7 +289,7 @@ func TestIndexActivationDelayReachesTheTablesThatExistAndThoseCreatedLater(t *te
 }
 
 func TestInterpreterKnobs(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("before"))
 	require.NoError(t, err)
@@ -316,7 +316,7 @@ func TestInterpreterKnobs(t *testing.T) {
 }
 
 func TestSetNativeInterpreterReplacesTheOneOfEveryTable(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("before"))
 	require.NoError(t, err)
@@ -339,7 +339,7 @@ func TestSetNativeInterpreterReplacesTheOneOfEveryTable(t *testing.T) {
 }
 
 func TestCreateTableTakesTheNativeFlagOfTheEngine(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("before"))
 	require.NoError(t, err)
@@ -359,7 +359,7 @@ func TestCreateTableTakesTheNativeFlagOfTheEngine(t *testing.T) {
 }
 
 func TestGetTable(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)

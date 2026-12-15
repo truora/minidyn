@@ -64,11 +64,11 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 	defer e.mu.Unlock()
 
 	if err := core.ValidateTransactWriteCount(req.Items, req.ItemsNull); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	if err := core.ValidateClientRequestToken(req.Token); err != nil {
-		return nil, e.mapKnownError(err)
+		return nil, sdkmap.MapKnownError(err)
 	}
 
 	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
@@ -87,7 +87,7 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 	// reported after the token lookup (core.IsInItemTurn, #243).
 	valuesErr := core.ValidateWriteValues(e.writeValues(req.Items, ops))
 	if valuesErr != nil && !core.IsInItemTurn(valuesErr) {
-		return nil, e.mapKnownError(valuesErr)
+		return nil, sdkmap.MapKnownError(valuesErr)
 	}
 
 	var fingerprint core.Fingerprint
@@ -103,19 +103,19 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 
 	replay, tokenErr := e.tokens.Check(req.Token, fingerprint)
 	if tokenErr != nil {
-		return nil, e.mapKnownError(tokenErr)
+		return nil, sdkmap.MapKnownError(tokenErr)
 	}
 
 	if replay {
 		if modeErr != nil {
-			return nil, e.mapKnownError(modeErr)
+			return nil, sdkmap.MapKnownError(modeErr)
 		}
 
 		return e.replayConsumed(mode, ops), nil
 	}
 
 	if valuesErr != nil {
-		return nil, e.mapKnownError(valuesErr)
+		return nil, sdkmap.MapKnownError(valuesErr)
 	}
 
 	if checkErr := e.checkTransactReturnValues(ops); checkErr != nil {
@@ -133,11 +133,11 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 	// A transaction that does not apply is rolled back, whatever stopped it.
 	cancel, execErr := core.ApplyTransactWrite(len(ops), &transactRun{e: e, ops: ops}, undo)
 	if execErr == nil && cancel.Failed() {
-		execErr = sdkmap.TransactionCanceled(&cancel, e.empty)
+		execErr = sdkmap.TransactionCanceled(&cancel)
 	}
 
 	if execErr == nil && modeErr != nil {
-		execErr = e.mapKnownError(modeErr)
+		execErr = sdkmap.MapKnownError(modeErr)
 	}
 
 	if execErr != nil {
@@ -266,7 +266,7 @@ func (e *Engine) checkTransactReturnValues(ops []core.TransactWriteOp) error {
 	for i := range ops {
 		err := core.ValidateTransactItemReturnValuesOnConditionCheckFailure(ops[i].Index, shapeNames[ops[i].Kind], &ops[i].ReturnValuesOnConditionCheckFailure)
 		if err != nil {
-			return e.mapKnownError(err)
+			return sdkmap.MapKnownError(err)
 		}
 	}
 
@@ -360,7 +360,7 @@ func (r *transactRun) Target(i int, table *core.Table) (string, bool) {
 }
 
 func (r *transactRun) Duplicate(i int, table *core.Table) error {
-	return r.e.mapKnownError(table.DuplicateTransactItemError(r.ops[i].Item))
+	return sdkmap.MapKnownError(table.DuplicateTransactItemError(r.ops[i].Item))
 }
 
 // Apply runs item i. The keys of its names and values were checked in the item's turn of the walk
@@ -427,12 +427,12 @@ func (r *transactRun) conditionCheck(i int, table *core.Table) (core.Cancellatio
 
 	// A condition that is missing, which a raw request can send, comes after the table and the key.
 	if requiredErr := core.RequireConditionCheckExpression(op.Index, op.ConditionExpression); requiredErr != nil {
-		return core.CancellationReason{}, false, r.e.mapKnownError(requiredErr)
+		return core.CancellationReason{}, false, sdkmap.MapKnownError(requiredErr)
 	}
 
 	matched, err := table.MatchConditionCheck(derefString(op.ConditionExpression), op.Names, op.Values, read.Stored)
 	if err != nil {
-		return core.CancellationReason{}, false, sdkmap.MapConditionCheckError(err, r.e.empty)
+		return core.CancellationReason{}, false, sdkmap.MapConditionCheckError(err)
 	}
 
 	if !matched {
@@ -451,7 +451,7 @@ func (r *transactRun) failure(kind core.TransactItemKind, err error) (core.Cance
 		return reason, true, nil
 	}
 
-	return core.CancellationReason{}, false, r.e.mapKnownError(err)
+	return core.CancellationReason{}, false, sdkmap.MapKnownError(err)
 }
 
 // stringPointers is the names of an expression as a DeleteItemInput holds them.
@@ -526,7 +526,7 @@ func (e *Engine) TransactGetItems(req *TransactGet, load func() []TransactGetEnt
 	defer e.mu.Unlock()
 
 	if err := core.ValidateTransactGetCount(req.Items); err != nil {
-		return e.mapKnownError(err)
+		return sdkmap.MapKnownError(err)
 	}
 
 	entries := load()
@@ -564,7 +564,7 @@ func (e *Engine) TransactGetItems(req *TransactGet, load func() []TransactGetEnt
 
 		read, err := e.tables[entry.Table].ReadChecked(entry.Key, entry.checked)
 		if err != nil {
-			return e.mapKnownError(err)
+			return sdkmap.MapKnownError(err)
 		}
 
 		entry.Item = read.Projected
@@ -581,7 +581,7 @@ func (e *Engine) TransactGetItems(req *TransactGet, load func() []TransactGetEnt
 	}
 
 	if modeErr != nil {
-		return e.mapKnownError(modeErr)
+		return sdkmap.MapKnownError(modeErr)
 	}
 
 	done(entries, capacity.ConsumedByTable(mode, unitsByTable))
@@ -616,7 +616,7 @@ func (e *Engine) checkTransactGet(entries []TransactGetEntry, key func(i int) ma
 	for i := range entries {
 		entry := &entries[i]
 		if entry.NoGet {
-			return e.mapKnownError(core.TransactGetNoGetError(i)), nil
+			return sdkmap.MapKnownError(core.TransactGetNoGetError(i)), nil
 		}
 
 		table, err := e.getTable(entry.Table)
@@ -629,13 +629,13 @@ func (e *Engine) checkTransactGet(entries []TransactGetEntry, key func(i int) ma
 		// the projection (#140), its syntax (a projection sent as "" included) and undeclared names,
 		// then a name no expression uses, which comes before the key of the item, as in DynamoDB
 		// Local (#181).
-		if emptyErr := e.mapKnownError(core.ValidateEmptyAttributeMaps(core.EmptyMap(entry.Names), false, entry.Projection != nil)); emptyErr != nil {
+		if emptyErr := sdkmap.MapKnownError(core.ValidateEmptyAttributeMaps(core.EmptyMap(entry.Names), false, entry.Projection != nil)); emptyErr != nil {
 			return nil, emptyErr
 		}
 
 		checked, err := core.ValidateReadProjection(entry.Projection, entry.Names)
 		if err != nil {
-			return nil, e.mapKnownError(err)
+			return nil, sdkmap.MapKnownError(err)
 		}
 
 		entry.checked = checked
@@ -650,13 +650,13 @@ func (e *Engine) checkTransactGet(entries []TransactGetEntry, key func(i int) ma
 				return nil, sdkmap.TransactionCanceledMessage(message)
 			}
 
-			return nil, e.mapKnownError(err)
+			return nil, sdkmap.MapKnownError(err)
 		}
 
 		id := entry.Table + "|" + keyText
 
 		if _, exists := seenKeys[id]; exists {
-			return nil, e.mapKnownError(table.DuplicateTransactItemError(entry.Key))
+			return nil, sdkmap.MapKnownError(table.DuplicateTransactItemError(entry.Key))
 		}
 
 		seenKeys[id] = struct{}{}

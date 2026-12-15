@@ -14,8 +14,8 @@ import (
 // failures armed for the table, the lookup, the capacity and the names in the answer, goes by the
 // name of the table, as DynamoDB Local answers. What is not the ARN of a table is left as it is, for
 // the check of the name to report. input is not changed: a request that names its table by ARN is
-// copied. input must not be nil, which every caller guarantees: aws-v2/client passes it through
-// orEmpty, and server passes the request it decoded.
+// copied. input must not be nil, which every caller guarantees: both front ends pass it through
+// OrEmpty first.
 func WithTableARN[T any](input *T, table func(*T) **string) *T {
 	name := aws.ToString(*table(input))
 
@@ -81,4 +81,14 @@ func BatchGetKey[V, K any](requestItems map[string]V, arn bool, table string, i 
 	var none K
 
 	return none
+}
+
+// OrEmpty returns the empty request for a nil one, as every operation of the client of the SDK
+// does, so that both front ends answer a nil request as the empty one.
+func OrEmpty[T any](input *T) *T {
+	if input == nil {
+		return new(T)
+	}
+
+	return input
 }

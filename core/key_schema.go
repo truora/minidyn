@@ -159,7 +159,10 @@ func (ks keySchema) hashAttrs() []string {
 // schema order, followed by the range key attributes. A key attribute the item lacks is
 // errMissingField, so a global index leaves the item out (see GetKey).
 func (ks keySchema) getKeyValue(attrs map[string]string, item map[string]*types.Item) (string, error) {
-	key, err := ks.appendKeyParts(make([]byte, 0, 32), attrs, item, ks.hashAttrs())
+	// most keys fit the buffer, which stays on the stack: the key string is the one allocation
+	var buf [64]byte
+
+	key, err := ks.appendKeyParts(buf[:0], attrs, item, ks.hashAttrs())
 	if err != nil {
 		return "", err
 	}
@@ -176,18 +179,32 @@ func (ks keySchema) getKeyValue(attrs map[string]string, item map[string]*types.
 // the whole hash part, the range part, or a leading run of the key (see Table.keyPrefix).
 func (ks keySchema) appendKeyParts(dst []byte, attrs map[string]string, item map[string]*types.Item, names []string) ([]byte, error) {
 	for _, name := range names {
-		val, err := ks.keyAttrValue(attrs, item, name)
-		if err != nil {
-			return nil, err
-		}
+		var err error
 
-		dst, err = appendKeyPart(dst, name, attrs[name], val)
+		dst, err = ks.appendKeyAttr(dst, attrs, item, name)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	return dst, nil
+}
+
+// appendKeyAttr appends the encoding of the key attribute name of item: an S, N or B value of
+// its declared type. Anything else is keyAttrValue's error. A key attribute can't be declared
+// with another type (CreateTable rejects it), so a value that keyAttrValue accepts here is an
+// invalid one too.
+func (ks keySchema) appendKeyAttr(dst []byte, attrs map[string]string, item map[string]*types.Item, name string) ([]byte, error) {
+	out, ok, err := appendKeyValue(dst, name, attrs[name], item[name])
+	if ok {
+		return out, err
+	}
+
+	if _, err := ks.keyAttrValue(attrs, item, name); err != nil {
+		return nil, err
+	}
+
+	return nil, fmt.Errorf("%w%s", ErrInvalidAtrributeValue, types.Detail("field", name))
 }
 
 // describe is the key schema as DescribeTable lists it: one element per attribute, the HASH ones

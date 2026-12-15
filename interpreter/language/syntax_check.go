@@ -28,7 +28,9 @@ const (
 // about, and it is the one place that words the error: the parser still builds the tree of a text
 // that passes.
 func CheckSyntax(kind SyntaxKind, input string) string {
-	c := &syntaxChecker{input: input, toks: lexSyntax(input)}
+	var buf [syntaxTokensOnStack]syntaxToken
+
+	c := syntaxChecker{input: input, toks: lexSyntax(buf[:0], input)}
 
 	switch kind {
 	case UpdateSyntax:
@@ -39,7 +41,9 @@ func CheckSyntax(kind SyntaxKind, input string) string {
 		c.condition()
 	}
 
-	return c.detail
+	// The copy is what keeps buf on the stack: escape analysis sees the checker as one value, so
+	// returning a field of it would return buf too. It allocates only when there is an error.
+	return strings.Clone(c.detail)
 }
 
 // RedundantParentheses is what CheckSyntax returns, in place of the detail of a token, for a
@@ -76,12 +80,14 @@ var syntaxKeywords = map[string]bool{
 	"SET": true, "REMOVE": true, "ADD": true, "DELETE": true,
 }
 
-// lexSyntax splits input into the tokens of DynamoDB Local's lexer, which differ from the
+// syntaxTokensOnStack is how many tokens CheckSyntax lexes into a buffer on its stack; a longer
+// text grows the slice on the heap.
+const syntaxTokensOnStack = 32
+
+// lexSyntax appends to toks the tokens of DynamoDB Local's lexer, which differ from the
 // interpreter's in the details that its error texts show: a number is its own token, so 12ab is 12
 // and ab, and an underscore does not start a name.
-func lexSyntax(input string) []syntaxToken {
-	var toks []syntaxToken
-
+func lexSyntax(toks []syntaxToken, input string) []syntaxToken {
 	for i := 0; i < len(input); {
 		if isSyntaxSpace(input[i]) {
 			i++
@@ -105,7 +111,7 @@ func lexSyntaxToken(input string, start int) (kind syntaxTokenKind, end int) {
 	case isLetter(ch):
 		end = skipWordChars(input, start+1)
 
-		if syntaxKeywords[strings.ToUpper(input[start:end])] {
+		if keyword, _ := lookupFold(syntaxKeywords, input[start:end]); keyword {
 			return synKeyword, end
 		}
 
@@ -376,19 +382,24 @@ func (c *syntaxChecker) projection() {
 	}
 }
 
-var updateClauses = map[string]bool{"SET": true, "REMOVE": true, "ADD": true, "DELETE": true}
-
 func (c *syntaxChecker) update() {
 	for {
 		t := c.cur()
-		if t.kind != synKeyword || !updateClauses[strings.ToUpper(t.text)] {
+		if t.kind != synKeyword {
+			c.fail()
+
+			return
+		}
+
+		clause, ok := updateClause(t.text)
+		if !ok {
 			c.fail()
 
 			return
 		}
 
 		c.next()
-		c.actions(strings.ToUpper(t.text))
+		c.actions(clause)
 
 		if c.failed() {
 			return

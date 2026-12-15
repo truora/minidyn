@@ -54,7 +54,7 @@ func mapDynamoToTypesStringMap(input map[string]string) map[string]*string {
 		return nil
 	}
 
-	output := map[string]*string{}
+	output := make(map[string]*string, len(input))
 
 	// An empty value is kept: a name of 0 bytes is invalid (#344), not absent.
 	for key, value := range input {
@@ -113,7 +113,7 @@ func mapDynamoToTypesMapItem(input map[string]dynamodbtypes.AttributeValue) map[
 		return nil
 	}
 
-	output := map[string]*types.Item{}
+	output := make(map[string]*types.Item, len(input))
 
 	for key, item := range input {
 		output[key] = mapDynamoToTypesItem(item)
@@ -127,7 +127,7 @@ func mapDynamoToTypesSliceItem(input []dynamodbtypes.AttributeValue) []*types.It
 		return nil
 	}
 
-	output := []*types.Item{}
+	output := make([]*types.Item, 0, len(input))
 
 	for _, item := range input {
 		output = append(output, mapDynamoToTypesItem(item))
@@ -214,7 +214,7 @@ func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
 func mapDynamoToTypesAttributeDefinitionMapOrList(item dynamodbtypes.AttributeValue) *types.Item {
 	itemL, ok := item.(*dynamodbtypes.AttributeValueMemberL)
 	if ok {
-		output := []*types.Item{}
+		output := make([]*types.Item, 0, len(itemL.Value))
 
 		for _, itemLValue := range itemL.Value {
 			output = append(output, mapDynamoToTypesItem(itemLValue))
@@ -225,7 +225,7 @@ func mapDynamoToTypesAttributeDefinitionMapOrList(item dynamodbtypes.AttributeVa
 
 	itemM, ok := item.(*dynamodbtypes.AttributeValueMemberM)
 	if ok {
-		output := map[string]*types.Item{}
+		output := make(map[string]*types.Item, len(itemM.Value))
 
 		for key, itemMValue := range itemM.Value {
 			output[key] = mapDynamoToTypesItem(itemMValue)
@@ -274,7 +274,7 @@ func mapDynamoToTypesExpectedAttributeValueMap(input map[string]dynamodbtypes.Ex
 		return nil
 	}
 
-	output := map[string]*types.ExpectedAttributeValue{}
+	output := make(map[string]*types.ExpectedAttributeValue, len(input))
 
 	for key, item := range input {
 		output[key] = mapDynamoToTypesExpectedAttributeValue(item)
@@ -377,7 +377,7 @@ func mapTypesToDynamoMapItem(input map[string]*types.Item) map[string]dynamodbty
 }
 
 func mapTypesToDynamoSliceMapItem(input []map[string]*types.Item) []map[string]dynamodbtypes.AttributeValue {
-	output := []map[string]dynamodbtypes.AttributeValue{}
+	output := make([]map[string]dynamodbtypes.AttributeValue, 0, len(input))
 
 	for _, item := range input {
 		output = append(output, mapTypesToDynamoMapItem(item))
@@ -387,7 +387,7 @@ func mapTypesToDynamoSliceMapItem(input []map[string]*types.Item) []map[string]d
 }
 
 func toStringSlice(slice []string) []*string {
-	output := []*string{}
+	output := make([]*string, 0, len(slice))
 
 	for _, item := range slice {
 		newItem := item

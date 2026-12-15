@@ -8,8 +8,21 @@ queries should cost about the same at every size.
 ```bash
 go test ./benchmarks -run '^$' -bench . -benchmem                 # everything
 go test ./benchmarks -run '^$' -bench 'Ops/Query' -benchmem       # a subset
+go test ./benchmarks -run '^$' -bench 'SingleUse' -benchmem       # cold / uncached expressions
 MINIDYN_BENCH_SCALING=1 go test ./benchmarks -run TestScaling -v  # scaling check
+go test ./interpreter -run '^$' -bench '^BenchmarkColdParse$' -benchmem  # parsing alone
 ```
+
+`BenchmarkOps` reuses the same expression text across iterations (measuring steady-state cost
+with warm expression caches). `BenchmarkSingleUse` generates a distinct expression on every call
+(at 100 items) so every operation pays the full cold / uncached parse and validation cost. Each
+call builds its own placeholder names and expression text, which adds about 3 to 9 allocations
+per operation: they cancel out in a before-and-after comparison of a change, but not when you set
+`BenchmarkSingleUse` beside `BenchmarkOps`.
+
+`BenchmarkColdParse`, in `interpreter`, parses a new condition, update and projection, and scans
+a new expression for its placeholders, on every iteration. Its expressions are built before the
+loop and the caches cleared, so it reports the parser's allocations alone.
 
 ## Comparing a change
 

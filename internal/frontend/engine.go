@@ -9,19 +9,10 @@ import (
 	"github.com/truora/minidyn/interpreter"
 )
 
-// Options configure an Engine.
-type Options struct {
-	// Empty is what the empty, non-nil map of items an error carries becomes in the SDK's shape:
-	// nil for server, an empty map for aws-v2/client (see sdkmap.Empty).
-	Empty sdkmap.Empty
-}
-
 // Engine is the state of one in-memory DynamoDB and the operations that run over it, for a front end
 // to map its requests into. Every exported method takes the client lock itself, but
 // UnprocessedMatcher, which a front end calls from the function a batch runs under the lock.
 type Engine struct {
-	empty sdkmap.Empty
-
 	// mu is the client lock: one per Engine, held for a whole public operation (D7).
 	mu     sync.Mutex
 	tables map[string]*core.Table
@@ -44,9 +35,8 @@ type Engine struct {
 }
 
 // New creates an engine with no tables, the wall clock and no emulated failure.
-func New(opts Options) *Engine {
+func New() *Engine {
 	return &Engine{
-		empty:               opts.Empty,
 		tables:              map[string]*core.Table{},
 		nativeInterpreter:   interpreter.NewNativeInterpreter(),
 		langInterpreter:     &interpreter.Language{},
@@ -229,15 +219,10 @@ func (e *Engine) Native() *interpreter.Native {
 func (e *Engine) getTable(name string) (*core.Table, error) {
 	table, ok := e.tables[name]
 	if !ok {
-		return nil, e.mapKnownError(core.TableNotFoundError(name))
+		return nil, sdkmap.MapKnownError(core.TableNotFoundError(name))
 	}
 
 	return table, nil
-}
-
-// mapKnownError is sdkmap.MapKnownError with the Empty of this engine.
-func (e *Engine) mapKnownError(err error) error {
-	return sdkmap.MapKnownError(err, e.empty)
 }
 
 // checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the first
@@ -246,7 +231,7 @@ func (e *Engine) mapKnownError(err error) error {
 // sdkmap.WithTableARN (#348), so this check rejects only a malformed ARN, as DynamoDB Local does. A
 // null name, which only raw JSON sends, is not the same as an empty one (#417).
 func (e *Engine) checkTableName(name *string) error {
-	return e.mapKnownError(core.ValidateTableReferenceOf(name))
+	return sdkmap.MapKnownError(core.ValidateTableReferenceOf(name))
 }
 
 // nameOf is the text a request's table name holds, "" for a null one.

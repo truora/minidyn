@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/truora/minidyn/core"
-	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -32,7 +31,7 @@ func TestTransactWriteFailureComesBeforeEachProblemOfTheItems(t *testing.T) {
 	for name, ops := range tests {
 		for scope, armed := range failureScopes {
 			t.Run(name+" "+scope, func(t *testing.T) {
-				e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+				e := pokemonsEngine(t)
 				armed.arm(e)
 
 				out := write(e, ops, nil)
@@ -92,7 +91,7 @@ func TestTransactWriteReturnsTheItemOfAFailedConditionOnlyOnAllOld(t *testing.T)
 
 	for name, op := range map[string]core.TransactWriteOp{"Put": putOp, "Update": update, "Delete": del} {
 		t.Run(name, func(t *testing.T) {
-			e := pokemonsEngine(t, sdkmap.EmptyAsNil)
+			e := pokemonsEngine(t)
 
 			_, err := put(e, types.PutItemInput{TableName: new("pokemons"), Item: pokemon("existing", "old")})
 			require.NoError(t, err)

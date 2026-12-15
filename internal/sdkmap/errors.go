@@ -12,9 +12,9 @@ import (
 )
 
 // MapKnownError maps an error of core to the error the SDK returns for it. An error that is not a
-// types.Error is returned as it is; nil is nil. empty is what the item an error carries becomes
-// when it is empty.
-func MapKnownError(err error, empty Empty) error {
+// types.Error is returned as it is; nil is nil. The item a ConditionalCheckFailedException carries is
+// nil when it is empty; core never puts an empty map in one, so neither front end can see it.
+func MapKnownError(err error) error {
 	intErr, ok := errors.AsType[types.Error](err)
 	if !ok {
 		return err
@@ -27,7 +27,7 @@ func MapKnownError(err error, empty Empty) error {
 		}
 
 		if conditionalErr, ok := errors.AsType[*types.ConditionalCheckFailedException](err); ok {
-			checkErr.Item = ToSDKItemMap(conditionalErr.Item, empty)
+			checkErr.Item = ToSDKItemMap(conditionalErr.Item, EmptyAsNil)
 		}
 
 		return checkErr
@@ -43,13 +43,13 @@ func MapKnownError(err error, empty Empty) error {
 // MapConditionCheckError is the error of evaluating a ConditionCheck's condition. One that has a
 // type already (a validation error of core) is mapped as the rest of the front end maps them, so its
 // text has the code once; an interpreter error has none and is a ValidationException.
-func MapConditionCheckError(err error, empty Empty) error {
+func MapConditionCheckError(err error) error {
 	if err == nil {
 		return nil
 	}
 
 	if _, ok := errors.AsType[types.Error](err); ok {
-		return MapKnownError(err, empty)
+		return MapKnownError(err)
 	}
 
 	return &smithy.GenericAPIError{Code: "ValidationException", Message: err.Error()}
@@ -61,9 +61,9 @@ func TransactionCanceledMessage(message string) error {
 	return &ddbtypes.TransactionCanceledException{Message: aws.String(message)}
 }
 
-// TransactionCanceled is the TransactionCanceledException for the items that failed. empty is
-// what the item of a reason becomes when it is empty. cancel must not be nil.
-func TransactionCanceled(cancel *core.TransactCancellation, empty Empty) error {
+// TransactionCanceled is the TransactionCanceledException for the items that failed. The item of a
+// reason is nil when it is empty, as in MapKnownError. cancel must not be nil.
+func TransactionCanceled(cancel *core.TransactCancellation) error {
 	reasons := cancel.Reasons()
 	out := make([]ddbtypes.CancellationReason, len(reasons))
 
@@ -74,9 +74,7 @@ func TransactionCanceled(cancel *core.TransactCancellation, empty Empty) error {
 			out[i].Message = aws.String(r.Message)
 		}
 
-		if r.Item != nil {
-			out[i].Item = ToSDKItemMap(r.Item, empty)
-		}
+		out[i].Item = ToSDKItemMap(r.Item, EmptyAsNil)
 	}
 
 	return &ddbtypes.TransactionCanceledException{

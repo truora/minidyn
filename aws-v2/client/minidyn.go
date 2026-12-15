@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"errors"
-	"maps"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -265,9 +264,12 @@ func generateAddTableInput(tableName, hashKey, rangeKey string) *dynamodb.Create
 	return input
 }
 
-func copyItem(item map[string]types.AttributeValue) map[string]types.AttributeValue {
-	copy := map[string]types.AttributeValue{}
-	maps.Copy(copy, item)
+// itemOrEmpty is item, a map the mapper has just built, or an empty map when there is no item:
+// GetItem and TransactGetItems return a missing item as an empty map.
+func itemOrEmpty(item map[string]types.AttributeValue) map[string]types.AttributeValue {
+	if item == nil {
+		return map[string]types.AttributeValue{}
+	}
 
-	return copy
+	return item
 }

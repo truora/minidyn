@@ -54,7 +54,7 @@ func TestMapValuesKeepEmptyKeepsAnEmptyMapForValidation(t *testing.T) {
 
 // The other direction: a nil item stays nil and an empty one stays an empty non-nil map. It is
 // not what makes a missing item an empty map: GetItem and TransactGetItems wrap the item in
-// copyItem, which always allocates a map.
+// itemOrEmpty, which turns nil into an empty map.
 func TestMapTypesToDynamoMapItemKeepsAnEmptyMap(t *testing.T) {
 	require.Nil(t, mapTypesToDynamoMapItem(nil))
 

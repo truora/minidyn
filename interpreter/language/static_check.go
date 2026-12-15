@@ -1,7 +1,5 @@
 package language
 
-import "strings"
-
 // StaticError returns the first problem of a parsed expression that DynamoDB reports without
 // reading an item, worded as DynamoDB words it (without the "Invalid <X>Expression: " prefix,
 // which depends on the expression), or "" when there is none. Local walks the expression once,
@@ -253,7 +251,7 @@ func reservedWordError(name string) string {
 		return ""
 	}
 
-	if IsReservedWord(strings.ToUpper(name)) {
+	if _, reserved := lookupFold(reservedWords, name); reserved {
 		return "Attribute name is a reserved keyword; reserved keyword: " + name
 	}
 

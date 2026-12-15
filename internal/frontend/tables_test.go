@@ -83,7 +83,7 @@ func itemCount(t *testing.T, e *Engine, table string) int {
 }
 
 func TestCreateTableReturnsTheDescription(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	desc, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestCreateTableReturnsTheDescription(t *testing.T) {
 }
 
 func TestCreateTableErrors(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestCreateTableErrors(t *testing.T) {
 }
 
 func TestCreateTableKeepsTheBillingModeOfTheRequest(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	desc, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -173,7 +173,7 @@ func createWithIndex(name string) *CreateTable {
 }
 
 func TestCreateTableWithAnIndexAndItsDescription(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	desc, err := e.CreateTable(createWithIndex("orders"))
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestCreateTableWithAnIndexAndItsDescription(t *testing.T) {
 }
 
 func TestUpdateTable(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestUpdateTable(t *testing.T) {
 }
 
 func TestDeleteTable(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -266,7 +266,7 @@ func TestDeleteTable(t *testing.T) {
 }
 
 func TestDeleteTableForgetsTheNativeRegistrationsOfTheTable(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -288,7 +288,7 @@ func TestAFailedDeleteTableKeepsTheNativeRegistrationsOfTheTable(t *testing.T) {
 	register := func(t *testing.T) (*Engine, *interpreter.Native) {
 		t.Helper()
 
-		e := New(Options{})
+		e := New()
 
 		_, err := e.CreateTable(createRequest("orders"))
 		require.NoError(t, err)
@@ -323,7 +323,7 @@ func TestAFailedDeleteTableKeepsTheNativeRegistrationsOfTheTable(t *testing.T) {
 // A global failure stops the operations on items, not the operations on tables (#300): UpdateTable
 // and DeleteTable apply under it, and ListTables, which names no table, fails.
 func TestAGlobalFailureLetsUpdateTableAndDeleteTableApplyAndFailsListTables(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -348,7 +348,7 @@ func TestAGlobalFailureLetsUpdateTableAndDeleteTableApplyAndFailsListTables(t *t
 }
 
 func TestCreateTableOfATableThatExistsHasTheWholeTextWithDetail(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -361,7 +361,7 @@ func TestCreateTableOfATableThatExistsHasTheWholeTextWithDetail(t *testing.T) {
 }
 
 func TestDescribeTableErrors(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.DescribeTable(new("ghost"))
 	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
@@ -374,7 +374,7 @@ func TestDescribeTableErrors(t *testing.T) {
 }
 
 func TestListTables(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	for _, name := range []string{"charlie", "alpha", "bravo"} {
 		_, err := e.CreateTable(createRequest(name))
@@ -401,7 +401,7 @@ func TestListTables(t *testing.T) {
 }
 
 func TestClearTableKeepsTheTableAndRemovesItsItems(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	for _, req := range []*CreateTable{createWithIndex("orders"), createRequest("users")} {
 		_, err := e.CreateTable(req)
@@ -424,7 +424,7 @@ func TestClearTableKeepsTheTableAndRemovesItsItems(t *testing.T) {
 }
 
 func TestClearAllTablesRemovesTheItemsOfEveryTable(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	for _, req := range []*CreateTable{createWithIndex("orders"), createRequest("users")} {
 		_, err := e.CreateTable(req)
@@ -447,7 +447,7 @@ func TestClearAllTablesRemovesTheItemsOfEveryTable(t *testing.T) {
 }
 
 func TestResetRemovesTheTablesAndTheTokens(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -469,7 +469,7 @@ func TestResetRemovesTheTablesAndTheTokens(t *testing.T) {
 }
 
 func TestResetForgetsTheNativeRegistrationsAndClearTableKeepsThem(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -489,7 +489,7 @@ func TestResetForgetsTheNativeRegistrationsAndClearTableKeepsThem(t *testing.T) 
 
 func TestTableOperationsCheckInOrder(t *testing.T) {
 	t.Run("an emulated table failure comes before an invalid name", func(t *testing.T) {
-		e := New(Options{})
+		e := New()
 		e.SetTableFailure("a", "", errEmulated)
 
 		_, err := e.CreateTable(createRequest("a"))
@@ -506,7 +506,7 @@ func TestTableOperationsCheckInOrder(t *testing.T) {
 	})
 
 	t.Run("the name check comes before the in-use check", func(t *testing.T) {
-		e := New(Options{})
+		e := New()
 
 		// no request can create a table with an invalid name; the lock holder plants one
 		e.mu.Lock()
@@ -518,7 +518,7 @@ func TestTableOperationsCheckInOrder(t *testing.T) {
 	})
 
 	t.Run("ResourceInUseException comes before the key schema is validated", func(t *testing.T) {
-		e := New(Options{})
+		e := New()
 
 		_, err := e.CreateTable(createRequest("orders"))
 		require.NoError(t, err)
@@ -533,7 +533,7 @@ func TestTableOperationsCheckInOrder(t *testing.T) {
 	})
 
 	t.Run("the key schema is validated before the attribute definitions", func(t *testing.T) {
-		e := New(Options{})
+		e := New()
 
 		req := createRequest("orders")
 		req.Primary.KeySchema = nil
@@ -544,7 +544,7 @@ func TestTableOperationsCheckInOrder(t *testing.T) {
 	})
 
 	t.Run("a null name and an empty one look up the failure of the table named empty", func(t *testing.T) {
-		e := New(Options{})
+		e := New()
 		e.SetTableFailure("", "", errEmulated)
 
 		_, err := e.DescribeTable(nil)
@@ -564,7 +564,7 @@ func TestTableOperationsCheckInOrder(t *testing.T) {
 }
 
 func TestATableARNReachesTheNameCheckUnresolved(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("orders"))
 	require.NoError(t, err)
@@ -751,7 +751,7 @@ func TestCreateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := New(Options{})
+			e := New()
 
 			req := tt.build()
 			name := req.Name
@@ -765,7 +765,7 @@ func TestCreateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
 	}
 
 	t.Run("the limits are met exactly: twenty global and five local indexes are fine", func(t *testing.T) {
-		_, err := New(Options{}).CreateTable(limitsRequest(20, 5))
+		_, err := New().CreateTable(limitsRequest(20, 5))
 		require.NoError(t, err)
 	})
 }
@@ -844,7 +844,7 @@ func TestUpdateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := New(Options{})
+			e := New()
 
 			_, err := e.CreateTable(createRequest("pokemons"))
 			require.NoError(t, err)
@@ -862,7 +862,7 @@ func TestUpdateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
 	}
 
 	t.Run("a create without attribute definitions of its own", func(t *testing.T) {
-		e := New(Options{})
+		e := New()
 
 		_, err := e.CreateTable(createRequest("pokemons"))
 		require.NoError(t, err)
@@ -874,7 +874,7 @@ func TestUpdateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
 	})
 
 	t.Run("the twenty-first global index is a LimitExceededException before its name", func(t *testing.T) {
-		e := New(Options{})
+		e := New()
 
 		_, err := e.CreateTable(limitsRequest(19, 0))
 		require.NoError(t, err)
@@ -900,7 +900,7 @@ func TestUpdateTableRejectionsHaveTheExactTextOfDynamoDBLocal(t *testing.T) {
 // A wrong-type value of the key of an index is rejected with DynamoDB Local's text, naming the
 // index, the attribute and the two types (#213).
 func TestPutItemRejectsAWrongTypeIndexKeyWithTheExactText(t *testing.T) {
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createWithIndex("orders"))
 	require.NoError(t, err)
@@ -932,7 +932,7 @@ func TestATableNameAndAMalformedARNHaveTheExactTextOfDynamoDBLocal(t *testing.T)
 			"Resource name must satisfyregular expression pattern: [a-zA-Z0-9_.-]+"
 	)
 
-	e := New(Options{})
+	e := New()
 
 	_, err := e.CreateTable(createRequest("ab"))
 	requireExactError(t, err, validation, invalidName)

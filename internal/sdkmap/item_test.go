@@ -50,8 +50,8 @@ func TestToSDKItem(t *testing.T) {
 	}
 }
 
-// An empty map goes out as nil for server and as an empty map for aws-v2/client, and a nil map is
-// nil for both: the two answer a missing item differently and a caller sees it.
+// With EmptyAsNil, which the error mappers use, an empty map goes out as nil; with EmptyAsMap,
+// which aws-v2/client uses on its success paths, it stays an empty map. A nil map is nil for both.
 func TestToSDKItemMapEmpty(t *testing.T) {
 	t.Parallel()
 

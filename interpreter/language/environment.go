@@ -15,6 +15,12 @@ type Environment struct {
 	// removed holds the top-level names deleted with Remove, so Apply can
 	// delete them from the item as well. Allocated lazily by Remove.
 	removed map[string]bool
+	// sources are the attribute maps added with AddSource, converted to objects only when an
+	// expression reads a name of theirs; a later source hides the names of an earlier one. They
+	// are only read.
+	sources []map[string]*types.Item
+	// loadErr is the first error converting a source attribute that an expression read.
+	loadErr error
 }
 
 // NewEnvironment creates a new enviroment
@@ -40,6 +46,80 @@ func (e *Environment) AddAttributes(attributes map[string]*types.Item) error {
 	return nil
 }
 
+// AddSource adds attributes to the environment without converting them: each is converted the
+// first time an expression reads it, and the others cost nothing. The map is only read, and it
+// hides the names of the sources and attributes added before it, as AddAttributes does.
+func (e *Environment) AddSource(attributes map[string]*types.Item) {
+	for name := range attributes {
+		delete(e.store, name)
+	}
+
+	e.sources = append(e.sources, attributes)
+}
+
+// LoadError is the first error converting an attribute of a source that an expression read, or
+// nil: an expression evaluated with one read UNDEFINED in its place.
+func (e *Environment) LoadError() error {
+	return e.loadErr
+}
+
+// lookup is the object of the top-level name n: one set or already read, or else the attribute
+// of the last source that has it, converted now and kept. A removed name has none.
+func (e *Environment) lookup(n string) (Object, bool) {
+	if obj, ok := e.store[n]; ok {
+		return obj, true
+	}
+
+	if e.removed[n] {
+		return nil, false
+	}
+
+	for i := len(e.sources) - 1; i >= 0; i-- {
+		attr, ok := e.sources[i][n]
+		if !ok {
+			continue
+		}
+
+		obj, err := MapToObject(attr)
+		if err != nil {
+			if e.loadErr == nil {
+				e.loadErr = err
+			}
+
+			return nil, false
+		}
+
+		if e.store == nil {
+			e.store = map[string]Object{}
+		}
+
+		e.store[n] = obj
+
+		return obj, true
+	}
+
+	return nil, false
+}
+
+// has is whether the top-level name n has a value, without converting it.
+func (e *Environment) has(n string) bool {
+	if _, ok := e.store[n]; ok {
+		return true
+	}
+
+	if e.removed[n] {
+		return false
+	}
+
+	for _, source := range e.sources {
+		if _, ok := source[n]; ok {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Get gets the value of the variable in the environment
 func (e *Environment) Get(name string) Object {
 	n := name
@@ -48,7 +128,7 @@ func (e *Environment) Get(name string) Object {
 		n = alias
 	}
 
-	obj, ok := e.store[n]
+	obj, ok := e.lookup(n)
 	if ok {
 		return obj
 	}
@@ -80,7 +160,7 @@ func (e *Environment) getFromIndexes(names []string, size int) Object {
 
 	ok := false
 
-	obj, ok = e.store[names[0]]
+	obj, ok = e.lookup(names[0])
 	if !ok {
 		return UNDEFINED
 	}
@@ -134,7 +214,7 @@ func (e *Environment) Remove(name string) {
 		n = alias
 	}
 
-	if _, ok := e.store[n]; ok {
+	if e.has(n) {
 		delete(e.store, n)
 
 		if e.removed == nil {
@@ -163,7 +243,8 @@ func (e *Environment) Compact() {
 }
 
 // Apply assigns the environment field to the item and deletes from it the
-// attributes removed from the environment
+// attributes removed from the environment. Of the attributes of a source, only those an
+// expression read are assigned: the others are left in the item as they are.
 func (e *Environment) Apply(item map[string]*types.Item, aliases map[string]string, exclude map[string]bool) {
 	for k := range e.removed {
 		if _, ok := e.store[k]; !ok {

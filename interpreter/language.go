@@ -3,7 +3,6 @@ package interpreter
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 
 	"github.com/truora/minidyn/interpreter/language"
@@ -47,28 +46,17 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 		return false, err
 	}
 
+	// The environment only reads the item, the values and the aliases, and converts only the
+	// attributes the expression reads.
 	env := language.NewEnvironment()
-
-	aliases := map[string]string{}
-	maps.Copy(aliases, input.Aliases)
-
-	env.Aliases = aliases
-
-	item := map[string]*types.Item{}
-
-	maps.Copy(item, input.Item)
-
-	err := env.AddAttributes(item)
-	if err != nil {
-		return false, fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
-	}
-
-	err = env.AddAttributes(input.Attributes)
-	if err != nil {
-		return false, fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
-	}
+	env.Aliases = input.Aliases
+	env.AddSource(input.Item)
+	env.AddSource(input.Attributes)
 
 	result := language.Eval(conditional, env)
+	if err := env.LoadError(); err != nil {
+		return false, fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
+	}
 
 	if li.Debug {
 		fmt.Printf("evaluating: %q\nin: %s\n$>%s\n", conditional, env, result.Inspect())
@@ -237,16 +225,8 @@ func (li *Language) ProjectChecked(checked *CheckedProjection, itemIn map[string
 	exprs := checked.exprs
 
 	env := language.NewEnvironment()
-	aliases := map[string]string{}
-	maps.Copy(aliases, checked.aliases)
-	env.Aliases = aliases
-
-	item := map[string]*types.Item{}
-	maps.Copy(item, itemIn)
-
-	if err := env.AddAttributes(item); err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
-	}
+	env.Aliases = checked.aliases
+	env.AddSource(itemIn)
 
 	out := map[string]*types.Item{}
 
@@ -254,6 +234,10 @@ func (li *Language) ProjectChecked(checked *CheckedProjection, itemIn map[string
 
 	for _, expr := range exprs {
 		result := language.Eval(expr, env)
+		if err := env.LoadError(); err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
+		}
+
 		if language.IsUndefinedObject(result) {
 			continue
 		}
@@ -280,11 +264,9 @@ func (li *Language) ProjectChecked(checked *CheckedProjection, itemIn map[string
 	return out, nil
 }
 
+// buildAliases is the alias map of an update. The interpreter only reads it, so it is the input's.
 func buildAliases(input UpdateInput) map[string]string {
-	aliases := map[string]string{}
-	maps.Copy(aliases, input.Aliases)
-
-	return aliases
+	return input.Aliases
 }
 
 // UpdateTargetPaths returns the document path of every attribute an update expression writes,
@@ -371,39 +353,34 @@ func (li *Language) Update(input UpdateInput) error {
 		return err
 	}
 
-	item := map[string]*types.Item{}
-
-	maps.Copy(item, input.Item)
-
-	err := env.AddAttributes(item)
-	if err != nil {
-		return fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
-	}
-
-	attributes := map[string]bool{}
-	for key := range input.Attributes {
-		attributes[key] = true
-	}
-
-	err = env.AddAttributes(input.Attributes)
-	if err != nil {
-		return fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
-	}
+	// The environment converts only the attributes the expression reads, and Apply writes back
+	// only those: the item is not changed before then.
+	env.AddSource(input.Item)
+	env.AddSource(input.Attributes)
 
 	if li.Debug {
 		fmt.Printf("evaluating: %q\nin: %s\n", update, env)
 	}
 
 	result := language.EvalUpdate(update, env)
+	if err := env.LoadError(); err != nil {
+		return fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
+	}
 
 	if result.Type() == language.ObjectTypeError {
 		// Local reports a missing operand or an invalid document path from the last action to the
 		// first (#215): read the item again, the failed evaluation has changed the first one.
 		walk := language.NewEnvironment()
 		walk.Aliases = aliases
+		walk.AddSource(input.Item)
+		walk.AddSource(input.Attributes)
 
-		if walk.AddAttributes(item) == nil && walk.AddAttributes(input.Attributes) == nil {
-			result = language.UpdateErrorInWalkOrder(update, walk, result)
+		result = language.UpdateErrorInWalkOrder(update, walk, result)
+
+		// The walk reads actions the failed evaluation did not reach: an attribute of theirs it
+		// cannot convert is unsupported, as it was when every attribute was converted first.
+		if err := walk.LoadError(); err != nil {
+			return fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
 		}
 
 		if err := bareEvaluationError("UpdateExpression", result); err != nil {
@@ -415,6 +392,11 @@ func (li *Language) Update(input UpdateInput) error {
 		}
 
 		return errors.New(result.Inspect())
+	}
+
+	attributes := make(map[string]bool, len(input.Attributes))
+	for key := range input.Attributes {
+		attributes[key] = true
 	}
 
 	env.Apply(input.Item, aliases, attributes)

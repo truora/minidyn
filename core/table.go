@@ -3999,6 +3999,7 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	}
 
 	item := copyItem(input.Item)
+	canonicalizeTopLevelNumbers(item)
 
 	// support conditional writes
 	if input.ConditionExpression != nil {
@@ -4262,6 +4263,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	if !ok {
 		// types creates a new item when the item does not exists
 		item = copyItem(input.Key)
+		canonicalizeTopLevelNumbers(item)
 	}
 
 	// An item the update creates has no old item to return.

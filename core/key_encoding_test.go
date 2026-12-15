@@ -317,8 +317,9 @@ func TestQueryOrdersNumericRangeKeyByValue(t *testing.T) {
 		got = append(got, *it["sk"].N)
 	}
 
-	// "7" and "7.0" are the same key, so the second put replaces the first.
-	require.Equal(t, []string{"-5", "1.5", "2", "7.0", "9", "10", "100"}, got)
+	// "7" and "7.0" are the same key, so the second put replaces the first; a key is stored in
+	// canonical form, so it reads back as 7.
+	require.Equal(t, []string{"-5", "1.5", "2", "7", "9", "10", "100"}, got)
 }
 
 func TestSearchRejectsExclusiveStartKeyWithInvalidNumber(t *testing.T) {

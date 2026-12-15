@@ -3622,15 +3622,9 @@ func validateWriteItemValues(op WriteValues) error {
 		}
 	}
 
-	if err := validateItemValues(op.Item); err != nil {
-		return err
-	}
-
 	// An item over 400 KB is an error of the whole request, not a cancellation (#320).
-	if op.Put {
-		if err := validateItemSize(op.Item); err != nil {
-			return err
-		}
+	if err := validatePutItem(op.Item, op.Put); err != nil {
+		return err
 	}
 
 	// An Update whose SET and ADD operands are over 400 KB fails the whole request (#343), unless
@@ -3659,15 +3653,9 @@ func validateBatchValues(names []string, requests map[string][]WriteRequest) err
 				return validationError(msgBatchWriteNullValue)
 			}
 
-			if err := validateItemValues(values); err != nil {
-				return err
-			}
-
 			// Each put is sized after its numbers, before the keys of any request (#320).
-			if req.Put != nil {
-				if err := validateItemSize(req.Put); err != nil {
-					return err
-				}
+			if err := validatePutItem(values, req.Put != nil); err != nil {
+				return err
 			}
 		}
 	}
@@ -3803,7 +3791,7 @@ func (t *Table) validateWriteRequests(requests []WriteRequest) error {
 // the same order, and returns the storage key of the item. It changes nothing, so a batch can
 // reject an invalid request before it applies any (D8).
 func (t *Table) validatedPutKey(item map[string]*types.Item) (string, error) {
-	if err := validateItemValues(item); err != nil {
+	if err := validatePutItem(item, false); err != nil {
 		return "", err
 	}
 
@@ -3944,14 +3932,8 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	// DynamoDB reports the numbers of the item first, then its size (#320), the values of its key
 	// attributes and a key attribute it lacks, and only then RVOCCF, the keys of the placeholders
 	// and the numbers of the condition values (#243).
-	if err := validateItemValues(input.Item); err != nil {
+	if err := validatePutItem(input.Item, sizeItem); err != nil {
 		return nil, err
-	}
-
-	if sizeItem {
-		if err := validateItemSize(input.Item); err != nil {
-			return nil, err
-		}
 	}
 
 	if err := t.checkItemKeyValues(input.Item); err != nil {

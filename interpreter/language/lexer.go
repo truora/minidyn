@@ -1,5 +1,7 @@
 package language
 
+import "unicode/utf8"
+
 // Lexer types expression lexer
 type Lexer struct {
 	input    string
@@ -10,19 +12,24 @@ type Lexer struct {
 	ch byte // current char under examination
 }
 
-var singleChar = map[byte]TokenType{
-	'=': EQ,
-	'(': LPAREN,
-	')': RPAREN,
-	',': COMMA,
-	'+': PLUS,
-	'-': MINUS,
-}
-
-var especialChars = map[byte]bool{
-	'_': true,
-	':': true,
-	'#': true,
+// singleChar is the token of a character that is a token on its own, if it is one.
+func singleChar(ch byte) (TokenType, bool) {
+	switch ch {
+	case '=':
+		return EQ, true
+	case '(':
+		return LPAREN, true
+	case ')':
+		return RPAREN, true
+	case ',':
+		return COMMA, true
+	case '+':
+		return PLUS, true
+	case '-':
+		return MINUS, true
+	default:
+		return "", false
+	}
 }
 
 // NewLexer creates a new lexer
@@ -61,17 +68,11 @@ func (l *Lexer) manageLessThanToken() Token {
 
 	switch l.peekChar() {
 	case '>':
-		ch := l.ch
-		l.readChar()
-
-		tok = Token{Type: NotEQ, Literal: string(ch) + string(l.ch)}
+		tok = l.pairToken(NotEQ)
 	case '=':
-		ch := l.ch
-		l.readChar()
-
-		tok = Token{Type: LTE, Literal: string(ch) + string(l.ch)}
+		tok = l.pairToken(LTE)
 	default:
-		tok = newToken(LT, l.ch)
+		tok = l.newToken(LT)
 	}
 
 	return tok
@@ -82,12 +83,9 @@ func (l *Lexer) manageGreaterThanToken() Token {
 
 	switch l.peekChar() {
 	case '=':
-		ch := l.ch
-		l.readChar()
-
-		tok = Token{Type: GTE, Literal: string(ch) + string(l.ch)}
+		tok = l.pairToken(GTE)
 	default:
-		tok = newToken(GT, l.ch)
+		tok = l.newToken(GT)
 	}
 
 	return tok
@@ -99,9 +97,9 @@ func (l *Lexer) NextToken() Token {
 
 	l.skipWhitespace()
 
-	single, ok := singleChar[l.ch]
+	single, ok := singleChar(l.ch)
 	if ok {
-		tok = newToken(single, l.ch)
+		tok = l.newToken(single)
 		l.readChar()
 
 		return tok
@@ -113,11 +111,11 @@ func (l *Lexer) NextToken() Token {
 	case '>':
 		tok = l.manageGreaterThanToken()
 	case '[':
-		tok = newToken(LBRACKET, l.ch)
+		tok = l.newToken(LBRACKET)
 	case ']':
-		tok = newToken(RBRACKET, l.ch)
+		tok = l.newToken(RBRACKET)
 	case '.':
-		tok = newToken(DOT, l.ch)
+		tok = l.newToken(DOT)
 	case 0:
 		tok.Literal = ""
 		tok.Type = EOF
@@ -129,7 +127,7 @@ func (l *Lexer) NextToken() Token {
 			return tok
 		}
 
-		tok = newToken(ILLEGAL, l.ch)
+		tok = l.newToken(ILLEGAL)
 	}
 
 	l.readChar()
@@ -148,7 +146,7 @@ func (l *Lexer) readIdentifier() string {
 }
 
 func isIdentifierLetter(ch byte) bool {
-	return isLetter(ch) || '0' <= ch && ch <= '9' || especialChars[ch]
+	return isLetter(ch) || '0' <= ch && ch <= '9' || ch == '_' || ch == ':' || ch == '#'
 }
 
 func isLetter(ch byte) bool {
@@ -161,8 +159,22 @@ func (l *Lexer) skipWhitespace() {
 	}
 }
 
-func newToken(tokenType TokenType, ch byte) Token {
-	return Token{Type: tokenType, Literal: string(ch)}
+// newToken is the token of the current character. Its text is a slice of the input, with no
+// allocation; a byte above ASCII is the rune string(ch) makes of it, as it has always been.
+func (l *Lexer) newToken(tokenType TokenType) Token {
+	if l.ch < utf8.RuneSelf {
+		return Token{Type: tokenType, Literal: l.input[l.position : l.position+1]}
+	}
+
+	return Token{Type: tokenType, Literal: string(l.ch)}
+}
+
+// pairToken is the token of the current character and the next, which it reads: <>, <= or >=.
+func (l *Lexer) pairToken(tokenType TokenType) Token {
+	start := l.position
+	l.readChar()
+
+	return Token{Type: tokenType, Literal: l.input[start : l.position+1]}
 }
 
 func (l *Lexer) peekChar() byte {

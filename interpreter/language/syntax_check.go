@@ -105,7 +105,7 @@ func lexSyntaxToken(input string, start int) (kind syntaxTokenKind, end int) {
 	case isLetter(ch):
 		end = skipWordChars(input, start+1)
 
-		if syntaxKeywords[strings.ToUpper(input[start:end])] {
+		if keyword, _ := lookupFold(syntaxKeywords, input[start:end]); keyword {
 			return synKeyword, end
 		}
 
@@ -376,19 +376,24 @@ func (c *syntaxChecker) projection() {
 	}
 }
 
-var updateClauses = map[string]bool{"SET": true, "REMOVE": true, "ADD": true, "DELETE": true}
-
 func (c *syntaxChecker) update() {
 	for {
 		t := c.cur()
-		if t.kind != synKeyword || !updateClauses[strings.ToUpper(t.text)] {
+		if t.kind != synKeyword {
+			c.fail()
+
+			return
+		}
+
+		clause, ok := updateClause(t.text)
+		if !ok {
 			c.fail()
 
 			return
 		}
 
 		c.next()
-		c.actions(strings.ToUpper(t.text))
+		c.actions(clause)
 
 		if c.failed() {
 			return

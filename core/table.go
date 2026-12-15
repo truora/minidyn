@@ -580,8 +580,11 @@ func checkBatchGetKey(key map[string]*types.Item, detail ...string) (string, err
 
 	names := sortedNames(buf[:0], key)
 
-	if err := validateKeyValues(key, names, detail...); err != nil {
-		return "", err
+	// A key the fast path accepts passes validateKeyValues (#504).
+	if _, ok := itemIsPlainlyValid(key); !ok {
+		if err := validateKeyValues(key, names, detail...); err != nil {
+			return "", err
+		}
 	}
 
 	return rawKeyIDOf(key, names), nil
@@ -3814,8 +3817,11 @@ func (t *Table) validatedPutKey(item map[string]*types.Item) (string, error) {
 // CheckedKeyOf runs the checks a key gets before it is read or deleted and returns its storage
 // key: its values, that it holds exactly the primary key attributes, and that none is missing.
 func (t *Table) CheckedKeyOf(key map[string]*types.Item) (string, error) {
-	if err := validateItemValues(key); err != nil {
-		return "", err
+	// A key the fast path accepts passes validateItemValues (#504).
+	if _, ok := itemIsPlainlyValid(key); !ok {
+		if err := validateItemValues(key); err != nil {
+			return "", err
+		}
 	}
 
 	if err := t.checkPrimaryKeyShape(key); err != nil {

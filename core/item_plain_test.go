@@ -177,6 +177,7 @@ func TestItemIsPlainlyValidDifferential(t *testing.T) {
 		accepted++
 
 		require.NoError(t, validateItemValues(item), "item %d: %v", i, item)
+		require.NoError(t, validateKeyValues(item, sortedNames(nil, item)), "item %d: %v", i, item)
 		require.Equal(t, docsize.ItemSize(item), size, "item %d: %v", i, item)
 
 		if size <= itemSizeLimit {

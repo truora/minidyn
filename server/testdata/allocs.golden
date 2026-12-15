@@ -17,7 +17,7 @@ amd64-go1.27 PutItemConditionFailed 37
 amd64-go1.27 PutItemWithoutKey 11
 amd64-go1.27 Query 280
 amd64-go1.27 QueryConsumedCapacity 288
-amd64-go1.27 QueryFilterLimit 213
+amd64-go1.27 QueryFilterLimit 207
 amd64-go1.27 QueryFirstFailure 8
 amd64-go1.27 QueryInvalidKeyCondition 8
 amd64-go1.27 QueryLimitFirstFailure 6
@@ -50,7 +50,7 @@ arm64-go1.27 PutItemConditionFailed 37
 arm64-go1.27 PutItemWithoutKey 11
 arm64-go1.27 Query 280
 arm64-go1.27 QueryConsumedCapacity 288
-arm64-go1.27 QueryFilterLimit 213
+arm64-go1.27 QueryFilterLimit 207
 arm64-go1.27 QueryFirstFailure 8
 arm64-go1.27 QueryInvalidKeyCondition 8
 arm64-go1.27 QueryLimitFirstFailure 6

@@ -366,7 +366,7 @@ func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt
 		func() map[string]*mtypes.Item { return mapDynamoToTypesMapItem(input.Key) },
 		func(res frontend.Result) {
 			out = &dynamodb.GetItemOutput{
-				Item:             copyItem(mapTypesToDynamoMapItem(res.Item)),
+				Item:             itemOrEmpty(mapTypesToDynamoMapItem(res.Item)),
 				ConsumedCapacity: toSDKConsumed(res.Consumed),
 			}
 		},
@@ -723,7 +723,7 @@ func answerBatchGetEntry(out *dynamodb.BatchGetItemOutput, entry *core.BatchGetE
 		}
 
 		if item := mapTypesToDynamoMapItem(entry.Read[j].Projected); len(item) > 0 {
-			items = append(items, copyItem(item))
+			items = append(items, item)
 		}
 	}
 
@@ -835,7 +835,7 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 		responses := make([]types.ItemResponse, len(entries))
 
 		for i := range entries {
-			responses[i] = types.ItemResponse{Item: copyItem(mapTypesToDynamoMapItem(entries[i].Item))}
+			responses[i] = types.ItemResponse{Item: itemOrEmpty(mapTypesToDynamoMapItem(entries[i].Item))}
 		}
 
 		out = &dynamodb.TransactGetItemsOutput{Responses: responses, ConsumedCapacity: sdkConsumedList(consumed)}

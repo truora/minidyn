@@ -2673,10 +2673,15 @@ func (t *Table) getMatchedItemAndCount(input *QueryInput, pk string, idx *index)
 		return nil, nil, lastMatchExpressionType, false, err
 	}
 
-	fullCopy := copyItem(storedItem)
+	// keyItem is what the search keeps of the item it read. getLastKey builds a new key from it,
+	// so it is the stored item, unless the read report keeps it, which holds a copy.
+	keyItem := storedItem
+	if readKeepsStored(input, idx) {
+		keyItem = copyItem(storedItem)
+	}
 
 	if !ok || !matched {
-		return fullCopy, fullCopy, lastMatchExpressionType, false, nil
+		return nil, keyItem, lastMatchExpressionType, false, nil
 	}
 
 	baseItem := storedItem
@@ -2690,14 +2695,19 @@ func (t *Table) getMatchedItemAndCount(input *QueryInput, pk string, idx *index)
 			return nil, nil, lastMatchExpressionType, false, err
 		}
 
-		return projected, fullCopy, lastMatchExpressionType, true, nil
+		return projected, keyItem, lastMatchExpressionType, true, nil
 	}
 
 	if idx != nil {
-		return baseItem, fullCopy, lastMatchExpressionType, true, nil
+		return baseItem, keyItem, lastMatchExpressionType, true, nil
 	}
 
-	return fullCopy, fullCopy, lastMatchExpressionType, true, nil
+	// a matched table item is handed out, so it is a copy: the one keyItem holds, if any
+	if !readKeepsStored(input, idx) {
+		return copyItem(storedItem), keyItem, lastMatchExpressionType, true, nil
+	}
+
+	return keyItem, keyItem, lastMatchExpressionType, true, nil
 }
 
 func shouldReturnNextKey(item map[string]*types.Item, count, scanned, limit, keysSize int64) bool {
@@ -2894,7 +2904,18 @@ type readTrace struct {
 	fetched []map[string]*types.Item
 }
 
-// add records one item read. stored is the whole stored item.
+// readKeepsStored tells whether the read report of a search keeps the item it read as it is: a
+// table read keeps it in ReadItems, and an index read that fetches from the table keeps it in
+// FetchedItems. getMatchedItemAndCount copies the item exactly then.
+func readKeepsStored(input *QueryInput, idx *index) bool {
+	if !input.TrackRead {
+		return false
+	}
+
+	return idx == nil || (!input.Scan && idx.fetchesFromTable(*input))
+}
+
+// add records one item read. stored is the whole stored item, a copy when readKeepsStored.
 func (r *readTrace) add(input *QueryInput, idx *index, stored map[string]*types.Item) {
 	if idx == nil {
 		r.items = append(r.items, stored)
@@ -2906,7 +2927,7 @@ func (r *readTrace) add(input *QueryInput, idx *index, stored map[string]*types.
 	// the whole table items instead.
 	r.items = append(r.items, idx.ProjectItem(stored))
 
-	if !input.Scan && idx.fetchesFromTable(*input) {
+	if readKeepsStored(input, idx) {
 		r.fetched = append(r.fetched, stored)
 	}
 }
@@ -4289,9 +4310,8 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 
 	t.writeItem(key, item, indexKeys)
 
-	newItem := copyItem(item)
-
-	return buildUpdateItemReturnAttributes(input.ReturnValues, writtenPaths, oldItem, newItem), nil
+	// the attributes returned are built from the stored item as copies
+	return buildUpdateItemReturnAttributes(input.ReturnValues, writtenPaths, oldItem, item), nil
 }
 
 // Delete deletes an item in the table based on the input

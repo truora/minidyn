@@ -29,7 +29,7 @@ func TestMapAttributeValueMapToTypesKeepsAnEmptyMap(t *testing.T) {
 // The other direction, for the SDK: with EmptyAsNil, which the error mappers use for both front
 // ends, an empty map is nil; aws-v2 asks for EmptyAsMap on its success paths and keeps it empty;
 // a missing item of GetItem and TransactGetItems is nil from core, and the empty map that aws-v2
-// returns for it comes from its copyItem.
+// returns for it comes from its itemOrEmpty.
 func TestMapTypesMapToDDBAttributeValueTurnsAnEmptyMapIntoNil(t *testing.T) {
 	require.Nil(t, sdkmap.ToSDKItemMap(nil, sdkmap.EmptyAsNil))
 	require.Nil(t, sdkmap.ToSDKItemMap(map[string]*types.Item{}, sdkmap.EmptyAsNil))

@@ -32,23 +32,90 @@ type Parser struct {
 	actionCount      int
 	duplicateActions int
 
-	// updateClauseHeaders tracks SET/ADD/REMOVE/DELETE clause headers for the
-	// current ParseUpdateExpression (each keyword at most once, per DynamoDB).
-	updateClauseHeaders map[TokenType]bool
+	// clauseHeaders are the SET, ADD, REMOVE and DELETE clause headers of the current
+	// ParseUpdateExpression, one bit each (clauseBit): each keyword at most once, per DynamoDB.
+	clauseHeaders uint8
 
-	prefixParseFns map[TokenType]prefixParseFn
+	// update says which grammar the parser reads: an update expression, or a condition, a key
+	// condition, a filter or a projection. The grammar is in nests, prefixFn and infixKindOf.
+	update bool
 
-	// infixKinds says how each token that continues an operand is read. The operators are read by
-	// parseExpression itself, without a call per level of nesting (#406), so a kind is a case of
-	// its loop and not a function.
-	infixKinds map[TokenType]infixKind
-
-	// nesting are the tokens that start an operand made of another one: NOT and an opening
-	// parenthesis. They have no prefix function; parseExpression reads them with the others.
-	nesting map[TokenType]bool
+	// parseClause reads an update clause: parseUpdateActionExpression, set by NewUpdateParser. It
+	// is a field and not a direct call so that the call stays opaque to the compiler: a static
+	// call would make openOperand recursive with parseExpression, which would then move its frame
+	// buffer to the heap on every parse.
+	parseClause prefixParseFn
 }
 
-type prefixParseFn func() Expression
+// prefixParseFn reads an operand that starts with the current token.
+type prefixParseFn func(*Parser) Expression
+
+// nests tells whether tokenType starts an operand made of another one: an opening parenthesis,
+// and NOT outside an update. Such a token has no prefix function; parseExpression reads it with
+// the others.
+func (p *Parser) nests(tokenType TokenType) bool {
+	return tokenType == LPAREN || (tokenType == NOT && !p.update)
+}
+
+// prefixFn is the function that reads an operand starting with tokenType, if any: an identifier,
+// and in an update the clause keywords.
+func (p *Parser) prefixFn(tokenType TokenType) (prefixParseFn, bool) {
+	switch {
+	case tokenType == IDENT:
+		return (*Parser).parseIdentifier, true
+	case p.update && clauseBit(tokenType) != 0:
+		return p.parseClause, true
+	default:
+		return nil, false
+	}
+}
+
+// infixKindOf says how a token that continues an operand is read. The operators are read by
+// parseExpression itself, without a call per level of nesting (#406), so a kind is a case of its
+// loop and not a function.
+func (p *Parser) infixKindOf(tokenType TokenType) infixKind {
+	switch tokenType {
+	case LBRACKET, DOT:
+		return infixIndex
+	case LPAREN:
+		return infixCall
+	}
+
+	if p.update {
+		if tokenType == PLUS || tokenType == MINUS {
+			return infixOperator
+		}
+
+		return infixNone
+	}
+
+	switch tokenType {
+	case EQ, NotEQ, LT, GT, LTE, GTE, AND, OR:
+		return infixOperator
+	case BETWEEN:
+		return infixBetween
+	case IN:
+		return infixIn
+	default:
+		return infixNone
+	}
+}
+
+// clauseBit is the bit of an update clause keyword in Parser.clauseHeaders.
+func clauseBit(tokenType TokenType) uint8 {
+	switch tokenType {
+	case SET:
+		return 1
+	case ADD:
+		return 2
+	case REMOVE:
+		return 4
+	case DELETE:
+		return 8
+	default:
+		return 0
+	}
+}
 
 // infixKind is how a token that continues an operand is read. The zero value is a token that
 // does not continue one.
@@ -109,25 +176,6 @@ func NewParser(l *Lexer) *Parser {
 		errors: []string{},
 	}
 
-	p.prefixParseFns = map[TokenType]prefixParseFn{}
-	p.registerPrefix(IDENT, p.parseIdentifier)
-	p.nesting = map[TokenType]bool{NOT: true, LPAREN: true}
-
-	p.infixKinds = make(map[TokenType]infixKind)
-	p.registerInfix(EQ, infixOperator)
-	p.registerInfix(NotEQ, infixOperator)
-	p.registerInfix(LBRACKET, infixIndex)
-	p.registerInfix(DOT, infixIndex)
-	p.registerInfix(BETWEEN, infixBetween)
-	p.registerInfix(LT, infixOperator)
-	p.registerInfix(GT, infixOperator)
-	p.registerInfix(LTE, infixOperator)
-	p.registerInfix(GTE, infixOperator)
-	p.registerInfix(AND, infixOperator)
-	p.registerInfix(OR, infixOperator)
-	p.registerInfix(LPAREN, infixCall)
-	p.registerInfix(IN, infixIn)
-
 	// Read two tokens, so curToken and peekToken are both set
 	p.nextToken()
 	p.nextToken()
@@ -138,25 +186,11 @@ func NewParser(l *Lexer) *Parser {
 // NewUpdateParser creates a new parser for update expressions
 func NewUpdateParser(l *Lexer) *Parser {
 	p := &Parser{
-		l:      l,
-		errors: []string{},
+		l:           l,
+		errors:      []string{},
+		update:      true,
+		parseClause: (*Parser).parseUpdateActionExpression,
 	}
-
-	p.prefixParseFns = map[TokenType]prefixParseFn{}
-	p.registerPrefix(IDENT, p.parseIdentifier)
-	p.nesting = map[TokenType]bool{LPAREN: true}
-	p.registerPrefix(SET, p.parseUpdateActionExpression)
-	p.registerPrefix(ADD, p.parseUpdateActionExpression)
-	p.registerPrefix(REMOVE, p.parseUpdateActionExpression)
-	p.registerPrefix(DELETE, p.parseUpdateActionExpression)
-
-	p.infixKinds = make(map[TokenType]infixKind)
-	p.registerInfix(LBRACKET, infixIndex)
-	p.registerInfix(DOT, infixIndex)
-	p.registerInfix(LPAREN, infixCall)
-
-	p.registerInfix(PLUS, infixOperator)
-	p.registerInfix(MINUS, infixOperator)
 
 	// Read two tokens, so curToken and peekToken are both set
 	p.nextToken()
@@ -346,7 +380,7 @@ func (p *Parser) parseExpression(precedence int) Expression {
 func (p *Parser) openOperand(run *parseRun, frames []parseFrame) []parseFrame {
 	tokenType := p.curToken.Type
 
-	if p.nesting[tokenType] {
+	if p.nests(tokenType) {
 		frame := parseFrame{outer: run.prec}
 		run.prec = precedenceValueLowset
 
@@ -360,7 +394,7 @@ func (p *Parser) openOperand(run *parseRun, frames []parseFrame) []parseFrame {
 		return append(frames, frame)
 	}
 
-	prefix, ok := p.prefixParseFns[tokenType]
+	prefix, ok := p.prefixFn(tokenType)
 	if !ok {
 		p.noPrefixParseFnError(tokenType)
 
@@ -369,7 +403,7 @@ func (p *Parser) openOperand(run *parseRun, frames []parseFrame) []parseFrame {
 		return frames
 	}
 
-	run.exp, run.phase = prefix(), phaseOperators
+	run.exp, run.phase = prefix(p), phaseOperators
 
 	return frames
 }
@@ -383,7 +417,7 @@ func (p *Parser) readOperators(run *parseRun, frames []parseFrame) []parseFrame 
 		return frames
 	}
 
-	kind := p.infixKinds[p.peekToken.Type]
+	kind := p.infixKindOf(p.peekToken.Type)
 	if kind == infixNone {
 		run.phase = phaseClose
 
@@ -593,7 +627,7 @@ func (p *Parser) parseIndexExpression(left Expression) Expression {
 
 // ParseUpdateExpression it tokenizes the update expression and returns an UpdateStatement
 func (p *Parser) ParseUpdateExpression() *UpdateStatement {
-	p.updateClauseHeaders = make(map[TokenType]bool)
+	p.clauseHeaders = 0
 
 	stmt := &UpdateStatement{Token: p.curToken}
 
@@ -702,13 +736,11 @@ func (p *Parser) readClauseActions(levels []clauseLevel) clauseRun {
 // has been seen and, when it has actions, reads the first and puts the clause on levels. A clause
 // with none is complete, and its actions are the result.
 func (p *Parser) openClause(token Token, levels []clauseLevel) clauseRun {
-	if p.updateClauseHeaders == nil {
-		p.updateClauseHeaders = make(map[TokenType]bool)
-	}
-
 	// A clause that repeats is parsed like any other, so that what it holds is read too: DynamoDB
 	// reports the repetition when the clause ends, after the problems of the text up to there.
-	repeated := p.updateClauseHeaders[token.Type]
+	bit := clauseBit(token.Type)
+
+	repeated := p.clauseHeaders&bit != 0
 	if repeated && p.duplicateClause == "" {
 		p.errors = append(p.errors, fmt.Sprintf("duplicate update clause keyword: %s", token.Literal))
 		p.duplicateClause = fmt.Sprintf("The %q section can only be used once in an update expression;",
@@ -716,7 +748,7 @@ func (p *Parser) openClause(token Token, levels []clauseLevel) clauseRun {
 		p.duplicateActions = -1
 	}
 
-	p.updateClauseHeaders[token.Type] = true
+	p.clauseHeaders |= bit
 
 	if p.peekTokenIs(EOF) {
 		p.endClause(repeated)
@@ -778,14 +810,6 @@ func (p *Parser) peekError(t TokenType) {
 	msg := fmt.Sprintf("expected next token to be %s, got %s instead",
 		t, p.peekToken.Type)
 	p.errors = append(p.errors, msg)
-}
-
-func (p *Parser) registerPrefix(tokenType TokenType, fn prefixParseFn) {
-	p.prefixParseFns[tokenType] = fn
-}
-
-func (p *Parser) registerInfix(tokenType TokenType, kind infixKind) {
-	p.infixKinds[tokenType] = kind
 }
 
 func (p *Parser) peekPrecedence() int {

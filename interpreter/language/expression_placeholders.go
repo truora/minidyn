@@ -20,24 +20,40 @@ type ExpressionScan struct {
 	IndexRange string
 }
 
+// scanTokensOnStack and scanPlaceholdersOnStack are how many tokens and placeholders
+// ScanExpression keeps in buffers on its stack; a longer text grows them on the heap.
+const (
+	scanTokensOnStack       = 32
+	scanPlaceholdersOnStack = 16
+)
+
+type scanToken struct {
+	tok        Token
+	start, end int
+}
+
 // ScanExpression lexes the expression once. An empty expression yields an empty scan. Lexing is
 // the same for every expression kind.
 func ScanExpression(expression string) ExpressionScan {
 	l := NewLexer(expression)
 
-	seen := map[string]bool{}
-	scan := ExpressionScan{Names: []string{}, Values: []string{}}
+	var (
+		tokBuf   [scanTokensOnStack]scanToken
+		orderBuf [scanPlaceholdersOnStack]string
+	)
 
-	type spanned struct {
-		tok        Token
-		start, end int
-	}
-
-	var toks []spanned
+	toks := tokBuf[:0]
 
 	for tok, start, end := l.nextSpan(); tok.Type != EOF; tok, start, end = l.nextSpan() {
-		toks = append(toks, spanned{tok, start, end})
+		toks = append(toks, scanToken{tok, start, end})
 	}
+
+	var scan ExpressionScan
+
+	order := orderBuf[:0]
+	names := 0
+
+	var index map[string]bool
 
 	for i, st := range toks {
 		tok := st.tok
@@ -52,29 +68,87 @@ func ScanExpression(expression string) ExpressionScan {
 			scan.noteListIndex(classifyListIndexToken(tok, near))
 		}
 
-		if tok.Type != IDENT {
+		if tok.Type != IDENT || !isPlaceholder(tok.Literal) || seenPlaceholder(order, index, tok.Literal) {
 			continue
 		}
 
-		if seen[tok.Literal] {
-			continue
+		order = append(order, tok.Literal)
+		index = indexPlaceholders(order, index)
+
+		if tok.Literal[0] == '#' {
+			names++
 		}
-
-		switch {
-		case strings.HasPrefix(tok.Literal, "#"):
-			scan.Names = append(scan.Names, tok.Literal)
-		case strings.HasPrefix(tok.Literal, ":"):
-			scan.Values = append(scan.Values, tok.Literal)
-		default:
-			continue
-		}
-
-		scan.Order = append(scan.Order, tok.Literal)
-
-		seen[tok.Literal] = true
 	}
 
+	scan.Names, scan.Values, scan.Order = splitPlaceholders(order, names)
+
 	return scan
+}
+
+func isPlaceholder(literal string) bool {
+	return strings.HasPrefix(literal, "#") || strings.HasPrefix(literal, ":")
+}
+
+// seenPlaceholder says whether a scan has seen placeholder already: in index once there is one,
+// in the order otherwise.
+func seenPlaceholder(order []string, index map[string]bool, placeholder string) bool {
+	if index != nil {
+		return index[placeholder]
+	}
+
+	for _, seen := range order {
+		if seen == placeholder {
+			return true
+		}
+	}
+
+	return false
+}
+
+// indexPlaceholders keeps index up to date with the last placeholder of order, and builds it
+// once order holds more than a stack buffer does, so that a long text is not scanned in quadratic
+// time.
+func indexPlaceholders(order []string, index map[string]bool) map[string]bool {
+	switch {
+	case index != nil:
+		index[order[len(order)-1]] = true
+	case len(order) > scanPlaceholdersOnStack:
+		index = make(map[string]bool, 2*len(order))
+		for _, seen := range order {
+			index[seen] = true
+		}
+	}
+
+	return index
+}
+
+// splitPlaceholders copies the placeholders, in order, into one array that holds Order and then
+// the names and the values apart. Each slice is capped at its own end, so appending to one
+// never writes into another. Names and Values are empty, not nil, when there are none, and Order
+// is nil.
+func splitPlaceholders(order []string, names int) (nameList, valueList, all []string) {
+	if len(order) == 0 {
+		return []string{}, []string{}, nil
+	}
+
+	n := len(order)
+	buf := make([]string, 2*n)
+
+	all = buf[:n:n]
+	copy(all, order)
+
+	nameList = buf[n : n : n+names]
+	valueList = buf[n+names : n+names : 2*n]
+
+	for _, placeholder := range order {
+		if placeholder[0] == '#' {
+			nameList = append(nameList, placeholder)
+		} else {
+			valueList = append(valueList, placeholder)
+		}
+	}
+
+	return nameList, valueList, all
 }
 
 // noteListIndex keeps the first syntax error and the first range error among the list indexes.

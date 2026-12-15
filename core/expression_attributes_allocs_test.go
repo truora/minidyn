@@ -36,7 +36,7 @@ func TestReadBatchGetAllocations(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	require.InDelta(t, 8, allocs, 0)
+	require.InDelta(t, 6, allocs, 0)
 }
 
 // A valid request costs nothing, the usual one: the checks allocate only to build an error.

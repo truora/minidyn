@@ -428,3 +428,51 @@ func BenchmarkRawKeyID(b *testing.B) {
 		})
 	}
 }
+
+// The scalar path of rawKeyIDOf writes the bytes appendRawKey writes for the same key.
+func TestRawKeyIDScalarPathMatchesTheGeneralOne(t *testing.T) {
+	keys := []map[string]*types.Item{
+		{"pk": {S: new("a")}},
+		{"pk": {S: new("")}, "sk": {N: new("1.0")}},
+		{"pk": {B: []byte{0, 1}}, "sk": {B: []byte{}}},
+		{"a": {S: new("x"), N: new("1"), B: []byte("y")}},
+		{"pk": {}},
+	}
+
+	for _, key := range keys {
+		var buf [4]string
+
+		names := sortedNames(buf[:0], key)
+
+		scalar, ok := appendRawScalarKey(nil, key, names)
+		require.True(t, ok, "%v", key)
+		require.Equal(t, string(appendRawKey(nil, key, names)), string(scalar), "%v", key)
+	}
+
+	// any other field, even beside an S, takes the general path, which encodes it
+	others := []*types.Item{
+		{S: new("a"), BOOL: new(true)},
+		{S: new("a"), NULL: new(true)},
+		{S: new("a"), SS: []*string{}},
+		{S: new("a"), NS: []*string{}},
+		{S: new("a"), BS: [][]byte{}},
+		{S: new("a"), L: []*types.Item{}},
+		{S: new("a"), M: map[string]*types.Item{}},
+		nil,
+	}
+
+	for _, item := range others {
+		_, ok := appendRawScalarKey(nil, map[string]*types.Item{"pk": item}, []string{"pk"})
+		require.False(t, ok, "%+v", item)
+	}
+}
+
+// A key attribute declared with a type other than S, N and B, which CreateTable rejects, has no
+// encoding: its value is invalid. It used to be encoded as fmt prints the Go value, a pointer for a
+// BOOL, so the key changed from one item to the next.
+func TestKeyOfAnotherTypeIsInvalid(t *testing.T) {
+	ks := newKeySchema("pk", "")
+
+	_, err := ks.GetKey(map[string]string{"pk": "BOOL"}, map[string]*types.Item{"pk": {BOOL: new(true)}})
+	require.ErrorIs(t, err, ErrInvalidAtrributeValue)
+}

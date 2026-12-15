@@ -64,3 +64,26 @@ func TestEnvironmentRemovesSourceAttributes(t *testing.T) {
 	env.Apply(item, nil, nil)
 	require.Equal(t, "again", types.StringValue(item["a"].S))
 }
+
+// A source added after a name was removed defines it again, as AddAttributes does.
+func TestEnvironmentLaterSourceRestoresARemovedName(t *testing.T) {
+	env := NewEnvironment()
+	env.AddSource(map[string]*types.Item{"a": {S: new("first")}})
+
+	env.Remove("a")
+	require.Equal(t, UNDEFINED, env.Get("a"))
+
+	env.AddSource(map[string]*types.Item{"a": {S: new("again")}})
+	require.Equal(t, &String{Value: "again"}, env.Get("a"))
+}
+
+// A nil or empty map adds no source for a lookup to scan.
+func TestEnvironmentSkipsEmptySources(t *testing.T) {
+	env := NewEnvironment()
+	env.AddSource(nil)
+	env.AddSource(map[string]*types.Item{})
+	require.Empty(t, env.sources)
+
+	env.AddSource(map[string]*types.Item{"a": {S: new("x")}})
+	require.Len(t, env.sources, 1)
+}

@@ -358,11 +358,13 @@ func (li *Language) Update(input UpdateInput) error {
 	env.AddSource(input.Item)
 	env.AddSource(input.Attributes)
 
+	result := language.EvalUpdate(update, env)
+
+	// After the evaluation, as Match does: the environment holds what the update read and set.
 	if li.Debug {
-		fmt.Printf("evaluating: %q\nin: %s\n", update, env)
+		fmt.Printf("evaluating: %q\nin: %s\n$>%s\n", update, env, result.Inspect())
 	}
 
-	result := language.EvalUpdate(update, env)
 	if err := env.LoadError(); err != nil {
 		return fmt.Errorf("%w: %s", ErrUnsupportedFeature, err.Error())
 	}

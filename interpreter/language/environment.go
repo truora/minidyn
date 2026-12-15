@@ -48,10 +48,19 @@ func (e *Environment) AddAttributes(attributes map[string]*types.Item) error {
 
 // AddSource adds attributes to the environment without converting them: each is converted the
 // first time an expression reads it, and the others cost nothing. The map is only read, and it
-// hides the names of the sources and attributes added before it, as AddAttributes does.
+// hides the names of the sources and attributes added or removed before it, as AddAttributes
+// does. An empty map adds nothing.
 func (e *Environment) AddSource(attributes map[string]*types.Item) {
-	for name := range attributes {
-		delete(e.store, name)
+	if len(attributes) == 0 {
+		return
+	}
+
+	// A fresh environment has nothing to hide, so the names of the source are not walked.
+	if len(e.store) > 0 || len(e.removed) > 0 {
+		for name := range attributes {
+			delete(e.store, name)
+			delete(e.removed, name)
+		}
 	}
 
 	e.sources = append(e.sources, attributes)

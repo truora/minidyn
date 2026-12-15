@@ -9,11 +9,11 @@ amd64-go1.27 BatchWriteItemDuplicate 162
 amd64-go1.27 BatchWriteItemFirstEntryFails 142
 amd64-go1.27 BatchWriteItemUnprocessed 363
 amd64-go1.27 DeleteItem 33
-amd64-go1.27 DeleteItemConditionFailed 27
+amd64-go1.27 DeleteItemConditionFailed 26
 amd64-go1.27 GetItem 18
 amd64-go1.27 GetItemMissingTable 8
 amd64-go1.27 PutItem 20
-amd64-go1.27 PutItemConditionFailed 36
+amd64-go1.27 PutItemConditionFailed 35
 amd64-go1.27 PutItemWithoutKey 14
 amd64-go1.27 Query 230
 amd64-go1.27 QueryConsumedCapacity 239
@@ -29,7 +29,7 @@ amd64-go1.27 TransactGetItems 39
 amd64-go1.27 TransactGetItemsDuplicate 27
 amd64-go1.27 TransactGetItemsFirstEntryFails 11
 amd64-go1.27 TransactWriteItems 402
-amd64-go1.27 TransactWriteItemsCancelled 72
+amd64-go1.27 TransactWriteItemsCancelled 71
 amd64-go1.27 TransactWriteItemsDuplicate 49
 amd64-go1.27 TransactWriteItemsReplay 55
 amd64-go1.27 UpdateItem 66
@@ -42,11 +42,11 @@ arm64-go1.27 BatchWriteItemDuplicate 162
 arm64-go1.27 BatchWriteItemFirstEntryFails 142
 arm64-go1.27 BatchWriteItemUnprocessed 363
 arm64-go1.27 DeleteItem 33
-arm64-go1.27 DeleteItemConditionFailed 27
+arm64-go1.27 DeleteItemConditionFailed 26
 arm64-go1.27 GetItem 18
 arm64-go1.27 GetItemMissingTable 8
 arm64-go1.27 PutItem 20
-arm64-go1.27 PutItemConditionFailed 36
+arm64-go1.27 PutItemConditionFailed 35
 arm64-go1.27 PutItemWithoutKey 14
 arm64-go1.27 Query 230
 arm64-go1.27 QueryConsumedCapacity 239
@@ -62,7 +62,7 @@ arm64-go1.27 TransactGetItems 39
 arm64-go1.27 TransactGetItemsDuplicate 27
 arm64-go1.27 TransactGetItemsFirstEntryFails 11
 arm64-go1.27 TransactWriteItems 402
-arm64-go1.27 TransactWriteItemsCancelled 72
+arm64-go1.27 TransactWriteItemsCancelled 71
 arm64-go1.27 TransactWriteItemsDuplicate 49
 arm64-go1.27 TransactWriteItemsReplay 55
 arm64-go1.27 UpdateItem 66

@@ -125,8 +125,9 @@ func TestSearchData_expressionLimitsAreInclusive(t *testing.T) {
 	require.NoError(t, search(QueryInput{ProjectionExpression: spaces("a", 4095)}))
 	require.NoError(t, search(QueryInput{FilterExpression: "a = b", Aliases: map[string]string{"#" + strings.Repeat("a", 254): "a"}, ProjectionExpression: "#" + strings.Repeat("a", 254)}))
 	require.NoError(t, search(QueryInput{FilterExpression: "a = :" + strings.Repeat("a", 254), ExpressionAttributeValues: map[string]*types.Item{":" + strings.Repeat("a", 254): s("x")}}))
-	// 2 MiB exactly: the key ":v" and its 2 MiB - 2 bytes.
-	require.NoError(t, search(QueryInput{FilterExpression: "a = :v", ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024-2))}}))
+	// 2 MiB exactly: the key ":v" and its 2 MiB - 2 bytes pass the 2 MiB check of the map and meet the
+	// 1 MiB one of the request (#468).
+	require.ErrorContains(t, search(QueryInput{FilterExpression: "a = :v", ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024-2))}}), "Invalid FilterExpression: Expression size has exceeded")
 
 	require.ErrorContains(t, search(QueryInput{FilterExpression: spaces("attribute_exists(a)", 4097-19)}), sizeFilter+"4097")
 	require.ErrorContains(t, search(QueryInput{ProjectionExpression: spaces("a", 4096)}), sizeProj)
@@ -146,7 +147,7 @@ func TestSearchData_expressionLimitsAreInclusive(t *testing.T) {
 	// An expression over 4096 bytes would come first, so the names go in a short projection.
 	proj := strings.Join(used, ",")
 	require.Less(t, len(proj), 4096)
-	require.NoError(t, search(QueryInput{ProjectionExpression: proj, Aliases: names}))
+	require.ErrorContains(t, search(QueryInput{ProjectionExpression: proj, Aliases: names}), "Invalid ProjectionExpression: Expression size has exceeded")
 
 	names["#last"] += "b"
 	require.ErrorContains(t, search(QueryInput{ProjectionExpression: proj, Aliases: names}), namesBig)

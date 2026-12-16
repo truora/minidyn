@@ -189,3 +189,37 @@ func TestPlaceholderKeyDetail(t *testing.T) {
 	require.Empty(t, PlaceholderKeyDetail("#"+strings.Repeat("a", 254)))
 	require.Empty(t, PlaceholderKeyDetail("a-b"))
 }
+
+// An expression weighs its text plus, each time it names a placeholder, the attribute name or the
+// value it stands for. The keys of the placeholders and what other expressions use do not count. It
+// is over the limit when it passes 1 MiB, as DynamoDB Local does (#468).
+func TestCheckExpressionTotalSize(t *testing.T) {
+	t.Parallel()
+
+	const limit = ExpressionsTotalSizeLimit
+
+	str := func(n int) *types.Item { return &types.Item{S: new(strings.Repeat("x", n))} }
+	names := map[string]string{"#n": strings.Repeat("n", 1000)}
+	text := "#n = :v AND #n = :w"
+	over := func(err error) { t.Helper(); require.Error(t, err) }
+
+	// the text is 19 bytes and #n is named twice: 2000 bytes, with :w of 1 byte
+	atLimit := map[string]*types.Item{":v": str(limit - 19 - 2000 - 1), ":w": str(1)}
+	require.NoError(t, CheckExpressionTotalSize("FilterExpression", text, names, atLimit))
+
+	atLimit[":v"] = str(limit - 19 - 2000)
+	err := CheckExpressionTotalSize("FilterExpression", text, names, atLimit)
+	over(err)
+	require.EqualError(t, err, "Invalid FilterExpression: Expression size has exceeded the maximum allowed size;"+types.Detail("size", "1048577", "limit", "1048576"))
+
+	// a value named twice counts twice, an unreferenced one never
+	twice := map[string]*types.Item{":v": str(limit / 2), ":unused": str(limit)}
+	over(CheckExpressionTotalSize("ConditionExpression", "a = :v AND b = :v", nil, twice))
+	require.NoError(t, CheckExpressionTotalSize("ConditionExpression", "a = :v", nil, map[string]*types.Item{":v": str(limit - 6), ":unused": str(limit)}))
+
+	// a text over the limit is over without the placeholders
+	over(CheckExpressionTotalSize("UpdateExpression", strings.Repeat(" ", limit+1), nil, nil))
+
+	// no placeholders to read
+	require.NoError(t, CheckExpressionTotalSize("ProjectionExpression", "a", nil, nil))
+}

@@ -313,6 +313,12 @@ func ValidateExpressionsInOrder(aliases map[string]string, values map[string]*ty
 		if err := validateOperands(e, aliases, values); err != nil {
 			return err
 		}
+
+		if !e.SkipSyntax && e.Expression != "" {
+			if err := CheckExpressionTotalSize(e.Label, e.Expression, aliases, values); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil
@@ -350,9 +356,13 @@ func ValidateSearchExpression(label, expression string, aliases map[string]strin
 		return &expressionMessageError{expressionType: label, message: parsed.staticErr}
 	}
 
-	return wrapOperandError(language.CheckConditionOperands(parsed.conditional.Expression, language.OperandChecker{
+	if err := wrapOperandError(language.CheckConditionOperands(parsed.conditional.Expression, language.OperandChecker{
 		Names: aliases, CheckNames: true, Values: values,
-	}), label)
+	}), label); err != nil {
+		return err
+	}
+
+	return CheckExpressionTotalSize(label, expression, aliases, values)
 }
 
 // ValidateSearchPlaceholders is the last part of ValidateSearchExpression: the first placeholder

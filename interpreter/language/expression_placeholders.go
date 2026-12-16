@@ -11,6 +11,9 @@ type ExpressionScan struct {
 	// Order are the placeholders of both kinds, each once, in the order they first appear in the
 	// text: DynamoDB reports the first one a request does not declare, whichever its kind.
 	Order []string
+	// Refs are the placeholders of both kinds each time the text names them, in text order: a
+	// placeholder used twice is there twice. Nil when there are none.
+	Refs []string
 	// IndexSyntax is the detail of the first syntax error DynamoDB finds in a list index while
 	// parsing: a token between [ and ] that is not an integer literal, or a literal with a
 	// leading zero. It is "" when there is none.
@@ -40,6 +43,7 @@ func ScanExpression(expression string) ExpressionScan {
 	var (
 		tokBuf   [scanTokensOnStack]scanToken
 		orderBuf [scanPlaceholdersOnStack]string
+		refsBuf  [scanPlaceholdersOnStack]string
 	)
 
 	toks := tokBuf[:0]
@@ -51,6 +55,7 @@ func ScanExpression(expression string) ExpressionScan {
 	var scan ExpressionScan
 
 	order := orderBuf[:0]
+	refs := refsBuf[:0]
 	names := 0
 
 	var index map[string]bool
@@ -68,6 +73,10 @@ func ScanExpression(expression string) ExpressionScan {
 			scan.noteListIndex(classifyListIndexToken(tok, near))
 		}
 
+		if tok.Type == IDENT && isPlaceholder(tok.Literal) {
+			refs = append(refs, tok.Literal)
+		}
+
 		if tok.Type != IDENT || !isPlaceholder(tok.Literal) || seenPlaceholder(order, index, tok.Literal) {
 			continue
 		}
@@ -80,7 +89,7 @@ func ScanExpression(expression string) ExpressionScan {
 		}
 	}
 
-	scan.Names, scan.Values, scan.Order = splitPlaceholders(order, names)
+	scan.Names, scan.Values, scan.Order, scan.Refs = splitPlaceholders(order, refs, names)
 
 	return scan
 }
@@ -122,17 +131,20 @@ func indexPlaceholders(order []string, index map[string]bool) map[string]bool {
 	return index
 }
 
-// splitPlaceholders copies the placeholders, in order, into one array that holds Order and then
-// the names and the values apart. Each slice is capped at its own end, so appending to one
+// splitPlaceholders copies the placeholders, in order, into one array that holds Order, then
+// the names and the values apart, then the mentions (Refs). Each slice is capped at its own end, so appending to one
 // never writes into another. Names and Values are empty, not nil, when there are none, and Order
 // is nil.
-func splitPlaceholders(order []string, names int) (nameList, valueList, all []string) {
+func splitPlaceholders(order, refs []string, names int) (nameList, valueList, all, mentions []string) {
 	if len(order) == 0 {
-		return []string{}, []string{}, nil
+		return []string{}, []string{}, nil, nil
 	}
 
 	n := len(order)
-	buf := make([]string, 2*n)
+	buf := make([]string, 2*n+len(refs))
+
+	mentions = buf[2*n : 2*n+len(refs) : 2*n+len(refs)]
+	copy(mentions, refs)
 
 	all = buf[:n:n]
 	copy(all, order)
@@ -148,7 +160,7 @@ func splitPlaceholders(order []string, names int) (nameList, valueList, all []st
 		}
 	}
 
-	return nameList, valueList, all
+	return nameList, valueList, all, mentions
 }
 
 // noteListIndex keeps the first syntax error and the first range error among the list indexes.

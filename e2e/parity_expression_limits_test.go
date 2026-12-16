@@ -11,7 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/stretchr/testify/require"
 )
 
 // The documented limits of the expression parameters (an expression is at most 4096 bytes, a
@@ -312,27 +311,12 @@ func TestE2E_ExpressionAttributesSize(t *testing.T) {
 	})
 }
 
-// DynamoDB Local rejects an expression whose text, names and values together are over 1 MiB, with
-// the text of an expression over 4096 bytes but no size. The documentation gives all the
-// substitution variables 2 MB and says nothing of 1 MiB, so minidyn follows the documentation
-// (D1, e2e/README.md "Intentional divergences", #140).
+// An expression whose text, names and values together are over 1 MiB is rejected by both engines
+// with the text of an expression over 4096 bytes, without a size (#468).
 func TestE2E_ExpressionSubstitutionVariablesOver1MiB(t *testing.T) {
-	value := map[string]dynamodbtypes.AttributeValue{":v": limStr(strings.Repeat("x", 1200000))}
-	scan := func(t *testing.T, client *dynamodb.Client) string {
-		t.Helper()
-
-		ctx := context.Background()
-		parityCreatePokemonTable(ctx, t, client)
-
-		_, err := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String(parityPokemonTable), FilterExpression: aws.String("a = :v"), ExpressionAttributeValues: value})
-
-		return errString(err)
-	}
-
-	defOnEach(t, nil, scan,
-		equals("<nil>"),
-		contains("Invalid FilterExpression: Expression size has exceeded the maximum allowed size;"),
-	)
+	runLimitCases(t, []limCase{
+		{"ScanValueOver1MiB", "Scan", limParts{cond: "a = :v", values: map[string]dynamodbtypes.AttributeValue{":v": limStr(strings.Repeat("x", 1200000))}}},
+	})
 }
 
 // An expression of whitespace only is blank to DynamoDB, whatever its length (#140).
@@ -389,11 +373,9 @@ func TestE2E_ExpressionValuesSizeByType(t *testing.T) {
 // of text pass the check, and the sets at the boundary are sized with a string of padding, so that
 // the values weigh exactly 2 MiB and 2 MiB and a byte.
 //
-// The cases over the limit compare the engines. A request that passes the check cannot be compared:
-// its values weigh over 1 MiB, which DynamoDB Local rejects with the expression size error and
-// minidyn does not (an intentional divergence of #140, see "Intentional divergences" in
-// e2e/README.md), so for those each engine is asserted not to answer the 2 MiB error, and to answer
-// its own next step.
+// The cases compare the engines. Those at or under the 2 MiB limit weigh over 1 MiB, so both answer
+// the expression size error of that limit (#468) rather than the 2 MiB one; those over it answer
+// the 2 MiB error.
 func TestE2E_ExpressionValuesNumberSetSize(t *testing.T) {
 	const limit = 2 * 1024 * 1024
 
@@ -445,34 +427,12 @@ func TestE2E_ExpressionValuesNumberSetSize(t *testing.T) {
 		{"SingleOddNumberAtLimit", single(oddNumber, singleAtLimit), cond},
 	}
 
+	passCases := make([]limCase, 0, len(passes))
 	for _, tc := range passes {
-		t.Run(tc.name, func(t *testing.T) {
-			ops := limOps()
-
-			for engine, endpoint := range map[string]func(*testing.T) string{
-				"minidyn":        setupMinidynEndpoint,
-				"dynamodb-local": setupDynamoDBLocalEndpoint,
-			} {
-				t.Run(engine, func(t *testing.T) {
-					client := newSDKClient(t, endpoint(t))
-					ctx := context.Background()
-
-					parityCreatePokemonTable(ctx, t, client)
-					parityCreatePokemon(ctx, t, client, parityPokemon{ID: "p1", Type: "fire", Name: "Charmander"})
-
-					msg := errString(ops["Put"](ctx, client, limParts{cond: tc.cond, values: tc.values}))
-
-					require.NotContains(t, msg, "ExpressionAttributeValues exceeds max size")
-
-					if engine == "dynamodb-local" {
-						require.Contains(t, msg, "Invalid ConditionExpression: Expression size has exceeded the maximum allowed size;")
-					} else {
-						require.Contains(t, msg, "ConditionalCheckFailedException")
-					}
-				})
-			}
-		})
+		passCases = append(passCases, limCase{tc.name, "Put", limParts{cond: tc.cond, values: tc.values}})
 	}
+
+	runLimitCases(t, passCases)
 
 	runLimitCases(t, []limCase{
 		// 105000 numbers of 38 digits: 2.1 MB encoded

@@ -187,7 +187,7 @@ The fixes where real DynamoDB differs from minidyn are tracked separately:
 - #465: `UPDATED_OLD` and `UPDATED_NEW` on nested paths
 - #466: `LastEvaluatedKey` and `ExclusiveStartKey` at the end of a range
 - #467: `CONVERT` as an attribute name
-- #468: the 1 MiB expression size limit
+- #468: the 1 MiB expression size limit (fixed: `interpreter.CheckExpressionTotalSize`)
 - #469: table descriptions
 - #470: table ARNs and token parameters
 - #471: the order of key, size and transaction checks

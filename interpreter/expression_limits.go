@@ -49,6 +49,49 @@ func CheckExpressionSize(label, expression string) error {
 	}
 }
 
+// ExpressionsTotalSizeLimit is the most one expression can weigh, in bytes: 1 MiB (#468).
+const ExpressionsTotalSizeLimit = 1024 * 1024
+
+// CheckExpressionTotalSize rejects an expression that weighs over ExpressionsTotalSizeLimit, as
+// DynamoDB Local does: the bytes of its text, plus, each time the text names a placeholder, the
+// bytes of the attribute name it stands for, or the size of the value (types.AttributeBytes). The
+// keys of the placeholders do not count, and neither do the names and the values that other
+// expressions of the request use. Local checks it once the expression has no syntax error, no
+// undeclared placeholder and no wrong operand, and before the names and the values no expression
+// uses are reported. The text is that of an expression over 4096 bytes, without the size. It
+// allocates nothing: the references are scanned once for a text, then cached.
+func CheckExpressionTotalSize(label, expression string, aliases map[string]string, values map[string]*types.Item) error {
+	size := int64(len(expression))
+	if size > ExpressionsTotalSizeLimit {
+		return expressionTotalSizeError(label, size)
+	}
+
+	if len(aliases) == 0 && len(values) == 0 {
+		return nil
+	}
+
+	for _, ref := range exprScan(expression).Refs {
+		if ref[0] == '#' {
+			size += int64(len(aliases[ref]))
+		} else {
+			size += types.AttributeBytes(values[ref])
+		}
+	}
+
+	if size > ExpressionsTotalSizeLimit {
+		return expressionTotalSizeError(label, size)
+	}
+
+	return nil
+}
+
+func expressionTotalSizeError(label string, size int64) error {
+	return &expressionMessageError{
+		expressionType: label,
+		message:        types.WithDetail(expressionSizeText, "size", strconv.FormatInt(size, 10), "limit", strconv.Itoa(ExpressionsTotalSizeLimit)),
+	}
+}
+
 // HasExpression reports whether any of the expression texts is set. Only "" is no expression: DynamoDB
 // reads a text of whitespace as an expression, whose size is checked and whose syntax is wrong.
 func HasExpression(expressions ...string) bool {

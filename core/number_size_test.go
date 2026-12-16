@@ -5,9 +5,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/types"
 )
 
-// numberBytes is the size DynamoDB counts for a number: one byte for zero, otherwise one byte per
+// types.NumberBytes is the size DynamoDB counts for a number: one byte for zero, otherwise one byte per
 // two digits of the number once its zeros at both ends are trimmed, the digits paired from the
 // decimal point, plus one, and one more for a negative number. The expected sizes were measured on
 // DynamoDB Local 3.3.2 (#394).
@@ -117,28 +118,28 @@ func TestNumberBytes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.n, func(t *testing.T) {
-			require.Equal(t, tt.want, numberBytes(tt.n))
+			require.Equal(t, tt.want, types.NumberBytes(tt.n))
 		})
 	}
 
 	// text that is not a number was rejected before: it counts by its length
-	require.Equal(t, int64(3), numberBytes("abc"))
-	require.Equal(t, int64(0), numberBytes(""))
+	require.Equal(t, int64(3), types.NumberBytes("abc"))
+	require.Equal(t, int64(0), types.NumberBytes(""))
 
 	for _, bad := range []string{".", "-", "e5", "1e", "1e+", "1ex", "1e5x", "1.2.3", "1 "} {
-		require.Equal(t, int64(len(bad)), numberBytes(bad), bad)
+		require.Equal(t, int64(len(bad)), types.NumberBytes(bad), bad)
 	}
 
 	// an exponent far out of range is not a reason to overflow
-	require.Equal(t, int64(2), numberBytes("1e99999999999999999999"))
-	require.Equal(t, int64(2), numberBytes("+1E+2"))
+	require.Equal(t, int64(2), types.NumberBytes("1e99999999999999999999"))
+	require.Equal(t, int64(2), types.NumberBytes("+1E+2"))
 
 	// an exponent of eight digits, which types.ParseNumber accepts when zeros offset it, is exact:
 	// an odd one moves the pairs, and it is 12 (2 bytes), not 1.2 (3 bytes)
-	require.Equal(t, int64(2), numberBytes("0."+strings.Repeat("0", 11999999)+"12e12000001"))
-	require.Equal(t, int64(2), numberBytes("12"+strings.Repeat("0", 12000001)+"e-12000001"))
+	require.Equal(t, int64(2), types.NumberBytes("0."+strings.Repeat("0", 11999999)+"12e12000001"))
+	require.Equal(t, int64(2), types.NumberBytes("12"+strings.Repeat("0", 12000001)+"e-12000001"))
 }
 
 func TestNumberBytesDoesNotAllocate(t *testing.T) {
-	require.Zero(t, testing.AllocsPerRun(100, func() { _ = numberBytes("-1234.5678e-20") }))
+	require.Zero(t, testing.AllocsPerRun(100, func() { _ = types.NumberBytes("-1234.5678e-20") }))
 }

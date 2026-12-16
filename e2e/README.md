@@ -313,17 +313,6 @@ engine's behavior separately:
   No answer is fixed, so minidyn's merge stays. Records:
   [R2OrderBatchGetARN](../docs/verification/real-dynamodb-2026-12-10/R2OrderBatchGetARN.json.gz),
   [CapTableARNAndNameInBatch](../docs/verification/real-dynamodb-2026-12-10/CapTableARNAndNameInBatch.json.gz).
-- **#338, `CONVERT` as an attribute name**
-  (`TestE2E_ConvertIsReservedOnlyInMinidyn`). `CONVERT` is on the
-  [list of reserved words](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ReservedWords.html),
-  but DynamoDB Local takes it as a name in every kind of expression. The other
-  571 words of the list are rejected by both. minidyn follows the documentation:
-  `Attribute name is a reserved keyword; reserved keyword: convert`, at any step
-  of a path.
-
-  **Real DynamoDB (2026-12-10, #224):** accepts `CONVERT` everywhere, as Local,
-  although the reserved-word list includes it. Records:
-  [ItemConvertReserved](../docs/verification/real-dynamodb-2026-12-10/ItemConvertReserved.json.gz).
 - **#153, `LastEvaluatedKey` at the end of the sort key range**
   (`TestE2E_FuzzFindings/QueryLimitEndsAtRangeEnd`). When a `Query` page fills
   at `Limit`, DynamoDB Local leaves out `LastEvaluatedKey` if the last item

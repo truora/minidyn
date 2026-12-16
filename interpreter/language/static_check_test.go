@@ -98,6 +98,27 @@ var staticCases = []struct {
 	{ConditionSyntax, "#n.a = :v AND #m = :v", ""},
 	{ConditionSyntax, "a.#n = :v", ""},
 
+	// CONVERT is on the AWS list but real DynamoDB takes it as a name, in any case and at any
+	// step of a path, in every kind of expression (#467); COMMENT is rejected like the rest.
+	{ConditionSyntax, "CONVERT = :v", ""},
+	{ConditionSyntax, "convert = :v", ""},
+	{ConditionSyntax, "Convert = :v", ""},
+	{ConditionSyntax, "a.CONVERT = :v", ""},
+	{ConditionSyntax, "a.convert[0].Convert = :v", ""},
+	{ConditionSyntax, "attribute_exists(convert)", ""},
+	{ConditionSyntax, "COMMENT = :v", reservedWord + "COMMENT"},
+	{ConditionSyntax, "a.comment = :v", reservedWord + "comment"},
+	{ConditionSyntax, "convert = :v AND comment = :v", reservedWord + "comment"},
+	{UpdateSyntax, "SET CONVERT = :v", ""},
+	{UpdateSyntax, "SET convert = :v, a.Convert = :v", ""},
+	{UpdateSyntax, "REMOVE Convert", ""},
+	{UpdateSyntax, "SET COMMENT = :v", reservedWord + "COMMENT"},
+	{UpdateSyntax, "REMOVE a.comment", reservedWord + "comment"},
+	{ProjectionSyntax, "CONVERT", ""},
+	{ProjectionSyntax, "a.convert, Convert", ""},
+	{ProjectionSyntax, "COMMENT", reservedWord + "COMMENT"},
+	{ProjectionSyntax, "a.comment", reservedWord + "comment"},
+
 	// A list index above the range is one more problem of the same walk, in text order.
 	{ConditionSyntax, "a[2147483648] = :v", rangeText + "[2147483648]"},
 	{ConditionSyntax, "a[2147483648] = :v AND foo(a)", rangeText + "[2147483648]"},

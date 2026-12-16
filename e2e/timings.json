@@ -31,7 +31,7 @@
   "TestE2E_ConsumedCapacityReportedFields": 0.8,
   "TestE2E_ConsumedCapacitySparseGSIWrites": 9.5,
   "TestE2E_ConsumedCapacityTransactWriteTwoPuts": 0.4,
-  "TestE2E_ConvertIsReservedOnlyInMinidyn": 0.4,
+  "TestE2E_ConvertIsNotReservedButCommentIs": 9.1,
   "TestE2E_CreateTableDescribesAttributesInRequestOrder": 1.4,
   "TestE2E_CreateTableDuplicateIndexNames": 5.8,
   "TestE2E_CreateTableEmptyIndexLists": 6.2,

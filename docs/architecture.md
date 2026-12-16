@@ -118,7 +118,9 @@ ADRs for the layers:
     record or, when there is none, the doc.
 - **Why:** users test code that will run against real DynamoDB. Local has
   quirks that real DynamoDB does not have, and the documentation is not always
-  what the service does: `CONVERT` (#338) goes Local's way on real DynamoDB, and the 1 MiB expression limit (#386, #468) is enforced, and #153 has no fixed answer
+  what the service does: on real DynamoDB the 1 MiB expression limit (#386, fixed
+  in #468) is enforced and `CONVERT` (#338, fixed in #467) is not reserved, both
+  as on Local, and #153 has no fixed answer
   ([`docs/verification/real-dynamodb-2026-12-10.md`](verification/real-dynamodb-2026-12-10.md)).
 - **Check:** does any behavior that differs from Local cite a record or a doc
   and appear under "Intentional divergences"? Does it contradict a record?

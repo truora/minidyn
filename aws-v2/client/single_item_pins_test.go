@@ -18,9 +18,8 @@ func pokemonKey(id string) map[string]dynamodbtypes.AttributeValue {
 	return map[string]dynamodbtypes.AttributeValue{"id": &dynamodbtypes.AttributeValueMemberS{Value: id}}
 }
 
-// PutItem answers an error that the table found with a non-nil, empty output; an error found before
-// the table, and the errors of the other operations, come with a nil output.
-func TestPutItemAnswersATableErrorWithAnEmptyOutput(t *testing.T) {
+// Every error of a single-item operation comes with a nil output, as the AWS SDK answers (#509).
+func TestSingleItemOperationsAnswerAnErrorWithNoOutput(t *testing.T) {
 	ctx := context.Background()
 	client := NewClient()
 
@@ -32,9 +31,7 @@ func TestPutItemAnswersATableErrorWithAnEmptyOutput(t *testing.T) {
 		Item:      map[string]dynamodbtypes.AttributeValue{"name": &dynamodbtypes.AttributeValueMemberS{Value: "x"}},
 	})
 	require.Error(t, err)
-	require.NotNil(t, out, "an error of the table comes with an output")
-	require.Empty(t, out.Attributes)
-	require.Nil(t, out.ConsumedCapacity)
+	require.Nil(t, out, "an error of the table comes with no output")
 
 	// and so does a failed condition
 	_, err = client.PutItem(ctx, &dynamodb.PutItemInput{
@@ -48,9 +45,9 @@ func TestPutItemAnswersATableErrorWithAnEmptyOutput(t *testing.T) {
 		ReturnValuesOnConditionCheckFailure: dynamodbtypes.ReturnValuesOnConditionCheckFailureAllOld,
 	})
 	require.ErrorContains(t, err, "ConditionalCheckFailedException")
-	require.NotNil(t, out)
+	require.Nil(t, out)
 
-	// an error found before the table has no output
+	// so does an error found before the table
 	out, err = client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String("missing"), Item: pokemonKey("1")})
 	require.ErrorContains(t, err, "ResourceNotFoundException")
 	require.Nil(t, out)
@@ -76,16 +73,13 @@ func TestPutItemAnswersATableErrorWithAnEmptyOutput(t *testing.T) {
 	require.ErrorContains(t, err, "ExpressionAttributeNames must not be empty")
 	require.Nil(t, out, "an empty-map error comes before the table")
 
-	// an invalid ReturnConsumedCapacity is reported by the table, after the request was mapped: the
-	// output is the empty one of an error of the table
+	// an invalid ReturnConsumedCapacity is reported by the table, after the request was mapped
 	out, err = client.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(tableName), Item: pokemonKey("2"),
 		ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacity("BOGUS"),
 	})
 	require.ErrorContains(t, err, "returnConsumedCapacity")
-	require.NotNil(t, out, "an invalid ReturnConsumedCapacity is found after the request is loaded")
-	require.Empty(t, out.Attributes)
-	require.Nil(t, out.ConsumedCapacity)
+	require.Nil(t, out)
 
 	// the other operations answer every error with a nil output
 	delOut, err := client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(tableName), Key: map[string]dynamodbtypes.AttributeValue{"name": &dynamodbtypes.AttributeValueMemberS{Value: "x"}}})

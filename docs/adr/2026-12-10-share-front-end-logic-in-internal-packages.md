@@ -208,13 +208,8 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   other did not: the interface-typed native interpreter of `aws-v2/client`
   (`SetInterpreter` and its check for a typed nil), the item collection metrics
   (an `atomic.Pointer` of `aws-v2/client`, which the engine does not know),
-  `orEmpty`, the non-nil, empty `BatchWriteItemOutput` that `aws-v2/client`
-  returns with an error of the requests (an emulated failure and an invalid
-  `ReturnConsumedCapacity` give none; `frontend.BatchWrite.Rejected` tells the
-  two apart), the non-nil, empty `PutItemOutput` that `aws-v2/client` returns
-  with an error the table found (the engine calls `done` only on success, so
-  `aws-v2/client` notes in its `load` function that the engine reached the
-  table, and the only error left after it is the table's), the empty item
+  `orEmpty` (until #509 also the non-nil, empty `BatchWriteItemOutput` and
+  `PutItemOutput` that `aws-v2/client` returned with some errors), the empty item
   map in its outputs, and the name check that takes a `*string` in `server` and
   a `string` in `aws-v2/client`. A test under `tools/importguard` keeps the engine
   from importing the SDK client, and `tools/parity-surface` reads the engine as

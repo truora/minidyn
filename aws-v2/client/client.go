@@ -190,13 +190,13 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 	tableName := aws.ToString(input.TableName)
 
 	desc, err := fd.engine.UpdateTable(&tableName, mapDynamoToTypesUpdateTableInput(input))
-	if desc == nil && err != nil {
+	if err != nil {
 		return nil, err
 	}
 
 	return &dynamodb.UpdateTableOutput{
 		TableDescription: mapTypesToDynamoTableDescription(desc),
-	}, err
+	}, nil
 }
 
 // DescribeTable returns information about the table
@@ -246,14 +246,7 @@ func (fd *Client) putItem(input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput
 		ExpressionSent:         core.AnySent(input.ConditionExpression),
 	}
 
-	// loaded says the engine got to the table: after load only the table can fail the request
-	loaded := false
-
-	load := func() mtypes.PutItemInput {
-		loaded = true
-
-		return *mapDynamoToTypesPutItemInput(input)
-	}
+	load := func() mtypes.PutItemInput { return *mapDynamoToTypesPutItemInput(input) }
 
 	// the answer is mapped under the client lock: its item may be the stored one
 	var out *dynamodb.PutItemOutput
@@ -266,14 +259,12 @@ func (fd *Client) putItem(input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput
 	}
 
 	err := fd.engine.PutItem(&req, load, done)
-
-	// An error of the table comes with an empty output, and the errors found before it with a nil one:
-	// callers of this client read it (see TestPutItemAnswersATableErrorWithAnEmptyOutput).
-	if err != nil && loaded {
-		return &dynamodb.PutItemOutput{}, err
+	// like the AWS SDK, an error comes with a nil output (#509)
+	if err != nil {
+		return nil, err
 	}
 
-	return out, err
+	return out, nil
 }
 
 // DeleteItem mock response for dynamodb
@@ -306,8 +297,11 @@ func (fd *Client) deleteItem(input *dynamodb.DeleteItemInput) (*dynamodb.DeleteI
 	}
 
 	err := fd.engine.DeleteItem(&req, load, done)
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
 }
 
 // UpdateItem mock response for dynamodb
@@ -330,8 +324,11 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 			}
 		},
 	)
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
 }
 
 // updateItemLegacy is the legacy parameters of an UpdateItem.
@@ -371,8 +368,11 @@ func (fd *Client) GetItem(ctx context.Context, input *dynamodb.GetItemInput, opt
 			}
 		},
 	)
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
 }
 
 // noTable is the name of a request that has none, which this client reads as an empty one.
@@ -584,14 +584,8 @@ func (fd *Client) BatchWriteItem(ctx context.Context, input *dynamodb.BatchWrite
 		frontend.MapBatchWrite(tables, requests, mapWriteRequest)
 	})
 	if err != nil {
-		// An emulated failure and an invalid ReturnConsumedCapacity come with no output, and the errors
-		// of the requests with an empty one: callers of this client read it (see
-		// TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone).
-		if req.Rejected {
-			return nil, err
-		}
-
-		return &dynamodb.BatchWriteItemOutput{}, err
+		// like the AWS SDK, an error comes with a nil output (#509)
+		return nil, err
 	}
 
 	return &dynamodb.BatchWriteItemOutput{
@@ -690,8 +684,11 @@ func (fd *Client) BatchGetItem(ctx context.Context, input *dynamodb.BatchGetItem
 			}
 		},
 	)
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
 }
 
 // requestedKeys lists the keys of the request of a table.
@@ -835,6 +832,9 @@ func (fd *Client) TransactGetItems(ctx context.Context, input *dynamodb.Transact
 
 		out = &dynamodb.TransactGetItemsOutput{Responses: responses, ConsumedCapacity: sdkConsumedList(consumed)}
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
 }

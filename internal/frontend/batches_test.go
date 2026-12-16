@@ -158,18 +158,15 @@ func TestBatchWriteItemChecksTheListsThenTheShapeThenTheCountBeforeTheFailureOrL
 
 	_, err := e.BatchWriteItem(&req, nil, load)
 	requireError(t, err, "ValidationException", "The batch write request list for a table cannot be null or empty: "+arnOfOrders)
-	require.False(t, req.Rejected, "an error of the lists is an error of the requests")
 
 	req = BatchWrite{Malformed: true, MalformedTable: "pokemons", MalformedIndex: 3, Requests: 99}
 	_, err = e.BatchWriteItem(&req, nil, load)
 	requireError(t, err, "ValidationException", "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes")
 	require.Contains(t, err.Error(), core.BatchWriteShapeError("pokemons", 3).Error(), "the shape comes before the count")
-	require.False(t, req.Rejected)
 
 	req = BatchWrite{Requests: BatchWriteLimit + 1}
 	_, err = e.BatchWriteItem(&req, nil, load)
 	requireError(t, err, "ValidationException", "Too many items requested for the BatchWriteItem call")
-	require.False(t, req.Rejected, "a count error is an error of the requests")
 
 	require.Zero(t, loads, "none maps a request")
 }
@@ -187,7 +184,6 @@ func TestBatchWriteItemFailsBeforeItMapsAnything(t *testing.T) {
 	req := &BatchWrite{Tables: []BatchWriteTable{{Table: "pokemons"}}, Requests: 1}
 	_, err = e.BatchWriteItem(req, nil, load)
 	require.Equal(t, errEmulated, err)
-	require.True(t, req.Rejected, "an emulated failure is not an error of the requests")
 
 	e.SetFailure(nil)
 
@@ -197,7 +193,6 @@ func TestBatchWriteItemFailsBeforeItMapsAnything(t *testing.T) {
 	req, _ = batchOf(map[string][]core.WriteRequest{"pokemons": {putOf("1")}, arnOfOrders: {putOf("a")}})
 	_, err = e.BatchWriteItem(req, nil, load)
 	require.Equal(t, errOrders, err, "a table named by its ARN is armed by its name")
-	require.True(t, req.Rejected)
 
 	errPokemons := errors.New("pokemons is down")
 	e.SetTableFailure("pokemons", "", errPokemons)
@@ -224,7 +219,6 @@ func TestBatchWriteItemValidatesTheWholeBatchBeforeItWritesAny(t *testing.T) {
 
 	_, err := e.BatchWriteItem(req, nil, load)
 	requireError(t, err, "ValidationException", "One of the required keys was not given a value")
-	require.False(t, req.Rejected)
 	require.False(t, hasItem(t, e, "1"), "the valid request before the invalid one was not applied")
 
 	req, load = batchOf(map[string][]core.WriteRequest{"missing": {putOf("1")}})
@@ -276,7 +270,6 @@ func TestBatchWriteItemRejectsAnInvalidModeOnlyAfterTheRequestsPass(t *testing.T
 
 	_, err := e.BatchWriteItem(req, nil, load)
 	requireError(t, err, "ValidationException", "Value 'SOME' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]")
-	require.True(t, req.Rejected)
 	require.False(t, hasItem(t, e, "1"), "nothing is written")
 
 	req, load = batchOf(map[string][]core.WriteRequest{"missing": {putOf("1")}})
@@ -284,7 +277,6 @@ func TestBatchWriteItemRejectsAnInvalidModeOnlyAfterTheRequestsPass(t *testing.T
 
 	_, err = e.BatchWriteItem(req, nil, load)
 	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
-	require.False(t, req.Rejected, "the invalid request came first")
 }
 
 type tableCall struct {

@@ -95,23 +95,23 @@ func TestSingleItemOperationsAnswerAnErrorWithNoOutput(t *testing.T) {
 	require.Nil(t, getOut)
 }
 
-// A request without a table name is read as one with an empty name, as the engine of server reads a
-// null one differently (#417): both are ValidationExceptions, with another text.
-func TestSingleItemOperationsReadAMissingTableNameAsEmpty(t *testing.T) {
+// A request without a table name is rejected as the SDK client rejects it, before the engine
+// (#508); server answers a null one with the wire's ValidationException (#417).
+func TestSingleItemOperationsRejectAMissingTableName(t *testing.T) {
 	ctx := context.Background()
 	client := NewClient()
 
 	_, err := client.PutItem(ctx, &dynamodb.PutItemInput{Item: pokemonKey("1")})
-	require.ErrorContains(t, err, "Invalid table/index name")
+	require.ErrorContains(t, err, "missing required field, PutItemInput.TableName")
 
 	_, err = client.DeleteItem(ctx, &dynamodb.DeleteItemInput{Key: pokemonKey("1")})
-	require.ErrorContains(t, err, "Invalid table/index name")
+	require.ErrorContains(t, err, "missing required field, DeleteItemInput.TableName")
 
 	_, err = client.UpdateItem(ctx, &dynamodb.UpdateItemInput{Key: pokemonKey("1")})
-	require.ErrorContains(t, err, "Invalid table/index name")
+	require.ErrorContains(t, err, "missing required field, UpdateItemInput.TableName")
 
 	_, err = client.GetItem(ctx, &dynamodb.GetItemInput{Key: pokemonKey("1")})
-	require.ErrorContains(t, err, "Invalid table/index name")
+	require.ErrorContains(t, err, "missing required field, GetItemInput.TableName")
 }
 
 // An item that is not there is an empty, non-nil map in the output of GetItem, and a nil one for a

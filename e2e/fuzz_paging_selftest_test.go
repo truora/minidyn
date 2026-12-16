@@ -10,7 +10,7 @@ import (
 )
 
 // Checks of the paging comparison itself (no engine needed): it must accept the documented
-// #153 difference and nothing else.
+// #466 differences of an index and nothing else.
 
 func walkItem(sk string) any {
 	return map[string]any{"pk": map[string]any{"S": "a"}, "sk": map[string]any{"S": sk}}
@@ -42,9 +42,9 @@ func TestFuzzWalkCompare(t *testing.T) {
 		require.Empty(t, w.compare(local, local))
 	})
 
-	t.Run("#153 key and extra empty page", func(t *testing.T) {
+	t.Run("a table does not get the extra key and empty page", func(t *testing.T) {
 		m := []traceEntry{unpaged, walkPage("2", "1", "2"), walkPage("4", "3", "4"), walkPage("")}
-		require.Empty(t, w.compare(m, local))
+		require.NotEmpty(t, w.compare(m, local))
 	})
 
 	t.Run("extra page without a range condition", func(t *testing.T) {
@@ -84,32 +84,42 @@ func TestFuzzWalkCompare(t *testing.T) {
 		require.NotEmpty(t, w.compare([]traceEntry{unpaged, walkPage("2", "1", "2"), bad}, local))
 	})
 
-	t.Run("#153 extra key on a short page", func(t *testing.T) {
-		// Local's last page holds one item, below Limit 2: not a page that stopped at Limit.
+	t.Run("no extra key on a short page", func(t *testing.T) {
+		// The extra page is Local's walk plus an empty page of minidyn, on the GSI over the
+		// table's sort key. Local's last page holds one item, below Limit 2: not a page that
+		// stopped at Limit.
+		iw := fuzzWalk{limit: 2, tieAttr: "sk", rangeCond: true}
 		un := walkPage("", "1", "2", "3")
 		l := []traceEntry{un, walkPage("2", "1", "2"), walkPage("", "3")}
 		m := []traceEntry{un, walkPage("2", "1", "2"), walkPage("3", "3"), walkPage("")}
+		require.NotEmpty(t, iw.compare(m, l))
+
+		// A table walk gets no allowance at all.
 		require.NotEmpty(t, w.compare(m, l))
 
-		// The same walk with a filter can be short at Limit scanned items.
-		// A filtered page is full when it scanned Limit items, whatever it returned.
-		fw := w
+		// With a filter a page is full when it scanned Limit items, whatever it returned.
+		fw := iw
 		fw.filtered = true
 		require.NotEmpty(t, fw.compare(m, l))
 
 		m[2].Response.(map[string]any)["ScannedCount"] = json.Number("2")
 		l[2].Response.(map[string]any)["ScannedCount"] = json.Number("2")
 		require.Empty(t, fw.compare(m, l))
+
+		// A table walk with the same pages still fails.
+		tw := w
+		tw.filtered = true
+		require.NotEmpty(t, tw.compare(m, l))
 	})
 
-	t.Run("#153 extra key on a full page", func(t *testing.T) {
+	t.Run("a table does not get an extra key on a full page", func(t *testing.T) {
 		un := walkPage("", "1", "2")
 		l := []traceEntry{un, walkPage("", "1", "2")}
 		m := []traceEntry{un, walkPage("2", "1", "2"), walkPage("")}
-		require.Empty(t, w.compare(m, l))
+		require.NotEmpty(t, w.compare(m, l))
 	})
 
-	t.Run("#153 extra empty page of an index Query", func(t *testing.T) {
+	t.Run("#466 extra empty page of an index over the table's sort key", func(t *testing.T) {
 		iw := fuzzWalk{limit: 2, tieAttr: "sk", rangeCond: true}
 		un := walkPage("", "1", "2")
 		l := []traceEntry{un, walkPage("", "1", "2")}
@@ -125,6 +135,10 @@ func TestFuzzWalkCompare(t *testing.T) {
 
 		iw.rangeCond, iw.limit = true, 3
 		require.NotEmpty(t, iw.compare(m, l))
+
+		// Not for an index over another attribute.
+		ow := fuzzWalk{limit: 2, tieAttr: "lr", rangeCond: true}
+		require.NotEmpty(t, ow.compare(m, l))
 	})
 
 	t.Run("unordered walks compare items as sets, not page by page", func(t *testing.T) {
@@ -174,6 +188,14 @@ func TestFuzzWalkCompare(t *testing.T) {
 
 		// minidyn losing the same item is a failure.
 		require.NotEmpty(t, iw.compare(l, m))
+
+		// Only the GSI over the table's sort key loses tied items in Local: not an LSI or
+		// another GSI.
+		for _, attr := range []string{"lr", "r"} {
+			other := iw
+			other.tieAttr = attr
+			require.NotEmpty(t, other.compare(m, l), attr)
+		}
 	})
 }
 

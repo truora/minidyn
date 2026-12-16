@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/base64"
 	"errors"
@@ -2164,8 +2165,8 @@ func checkStartKeyNumbers(start map[string]*types.Item) error {
 // (D6: the parse is cached).
 //
 // DynamoDB Local also rejects, on the table, a start key equal to the inclusive bound the walk
-// ends at, but never returns one. minidyn does return it when a page ends there (#153), so it
-// is accepted, and the page after it is empty.
+// ends at, though it never returns one: nor does minidyn since #466. Such a key is still
+// accepted (#153), and the page after it is empty.
 func (t *Table) checkStartKeyCondition(input QueryInput) error {
 	if input.Scan || input.KeyConditionExpression == "" {
 		return nil
@@ -2913,9 +2914,16 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 		}
 	}
 
+	// A page that Limit stops has a next page, as in DynamoDB Local (#153, #466), except where
+	// the last item read ends a table Query's range.
+	var lastKey map[string]*types.Item
+	if shouldReturnNextKey(last, count, scanned, limit, sortedKeysSize) && !t.endsOnBound(&input, index, last) {
+		lastKey = t.getLastKey(last, index)
+	}
+
 	return SearchResult{
 		Items:            items,
-		LastEvaluatedKey: t.getLastKey(last, limit, count, scanned, sortedKeysSize, index),
+		LastEvaluatedKey: lastKey,
 		ScannedCount:     count,
 		ReadItems:        read.items,
 		FetchedItems:     read.fetched,
@@ -2956,13 +2964,41 @@ func (r *readTrace) add(input *QueryInput, idx *index, stored map[string]*types.
 	}
 }
 
-func (t *Table) getLastKey(item map[string]*types.Item, limit, count, scanned, keysSize int64, index *index) map[string]*types.Item {
-	if !shouldReturnNextKey(item, count, scanned, limit, keysSize) {
-		// No next page is an absent key: an empty one fed back as ExclusiveStartKey is
-		// rejected (#277), which the SDK paginators would do.
-		return nil
+// endsOnBound tells whether last, the last item a Query read, sits exactly on the inclusive end
+// of its sort key range in the direction of the walk: "<=" or the upper bound of BETWEEN going
+// forward, ">=" or the lower bound going backward. DynamoDB Local returns no LastEvaluatedKey
+// then, on a table (#153). It returns one in every other case, at the end of a partition and
+// at the end of an index range included, and so does minidyn: real DynamoDB answers those at
+// random (#466), and Local's omission on an index over the table's sort key loses the items
+// tied with the last one. Items of a table have distinct sort keys, so none is left to read.
+//
+// The values are compared as encoded keys, so 3 and 3.0 are one number.
+func (t *Table) endsOnBound(input *QueryInput, idx *index, last map[string]*types.Item) bool {
+	rng := t.KeySchema.rangeName()
+	// A key condition with one placeholder holds no range.
+	if input.Scan || idx != nil || rng == "" || strings.Count(input.KeyConditionExpression, ":") < 2 {
+		return false
 	}
 
+	ph, ok := interpreter.KeyConditionEnd(input.KeyConditionExpression, input.Aliases, rng, input.ScanIndexForward)
+	if !ok {
+		return false
+	}
+
+	bound, ok, err := appendKeyValue(nil, rng, t.AttributesDef[rng], input.ExpressionAttributeValues[ph])
+	if err != nil || !ok {
+		return false
+	}
+
+	end, ok, err := appendKeyValue(nil, rng, t.AttributesDef[rng], last[rng])
+
+	return err == nil && ok && bytes.Equal(bound, end)
+}
+
+// getLastKey is the LastEvaluatedKey for the last item a page read. No next page is an absent
+// key, not an empty one: an empty one fed back as ExclusiveStartKey is rejected (#277), which
+// the SDK paginators would do.
+func (t *Table) getLastKey(item map[string]*types.Item, index *index) map[string]*types.Item {
 	key := t.KeySchema.getKeyItem(item)
 
 	if index != nil {

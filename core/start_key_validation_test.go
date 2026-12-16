@@ -177,8 +177,8 @@ func TestSearchData_startKeyRangePredicate(t *testing.T) {
 
 	// Probed against DynamoDB Local in both directions. A start key at the inclusive bound the
 	// walk ends at (<= or the upper bound of BETWEEN going forward, >= or its lower bound going
-	// backward) is accepted, though Local rejects it (#153): minidyn returns that key as a
-	// LastEvaluatedKey when a page ends there, and must take it back, with an empty page.
+	// backward) is accepted, though Local rejects it (#153): it gives an empty page. No
+	// page hands that key out on a table (#466); an index's can.
 	cases := []struct {
 		name     string
 		cond     string

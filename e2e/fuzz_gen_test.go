@@ -738,16 +738,6 @@ func (g *fuzzGen) query() fuzzOp {
 		in.Limit = nil // items with equal index keys have no defined order
 	}
 
-	if !g.known && in.Limit != nil && strings.Contains(*in.KeyConditionExpression, " AND ") {
-		// #153 (intentional divergence, see e2e/README.md): minidyn returns a
-		// LastEvaluatedKey when a full page ends exactly at the end of the sort key
-		// range, as DynamoDB documents; DynamoDB Local omits it. This operation compares
-		// one page, so it can't tell that apart from a real difference. The paging
-		// operation (pagedRead, fuzz_paging_test.go) does cover Limit with a range
-		// condition, by comparing whole walks instead of single pages.
-		in.KeyConditionExpression = aws.String(strings.SplitN(*in.KeyConditionExpression, " AND ", 2)[0])
-	}
-
 	in.ProjectionExpression = g.projection(e)
 	in.ExpressionAttributeNames = e.namesOrNil()
 	in.ExpressionAttributeValues = e.valuesOrNil()
@@ -759,8 +749,8 @@ func (g *fuzzGen) query() fuzzOp {
 // item. With a range condition the key can fall outside it, which DynamoDB rejects (#171).
 //
 // Outside known mode it avoids a key equal to a value of the key condition: on the inclusive
-// bound a walk ends at, DynamoDB Local rejects the key where minidyn accepts it (#153, the
-// divergence that has minidyn return that key as a LastEvaluatedKey).
+// bound a walk ends at, DynamoDB Local rejects the key where minidyn accepts it (#153). minidyn
+// no longer hands that key out as a LastEvaluatedKey of a table (#466).
 func (g *fuzzGen) exclusiveStartKey(in *dynamodb.QueryInput, e *fuzzExpr, pk dynamodbtypes.AttributeValue) {
 	if !g.chance(0.4) {
 		return

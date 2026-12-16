@@ -156,9 +156,9 @@ minidyn does today; the fixes are tracked in #463 to #472.
 
 DynamoDB Local is the parity reference, but where it disagrees with the
 documented behavior of DynamoDB, minidyn follows DynamoDB. Each divergence has
-a test that checks it on every run. Except for #153, which still carries a
-`knownIssue` marker (see the end of this section), the test asserts each
-engine's behavior separately:
+a test that checks it on every run. Except for the `ExclusiveStartKey` of #153,
+which still carries a `knownIssue` marker (see the end of this section), the test
+asserts each engine's behavior separately:
 
 - **#508, a request without a `TableName`** (`nilTableName` in
   `server/differential_test.go`). The AWS SDK v2 client never sends a request
@@ -313,25 +313,25 @@ engine's behavior separately:
   No answer is fixed, so minidyn's merge stays. Records:
   [R2OrderBatchGetARN](../docs/verification/real-dynamodb-2026-12-10/R2OrderBatchGetARN.json.gz),
   [CapTableARNAndNameInBatch](../docs/verification/real-dynamodb-2026-12-10/CapTableARNAndNameInBatch.json.gz).
-- **#153, `LastEvaluatedKey` at the end of the sort key range**
-  (`TestE2E_FuzzFindings/QueryLimitEndsAtRangeEnd`). When a `Query` page fills
-  at `Limit`, DynamoDB Local leaves out `LastEvaluatedKey` if the last item
-  read sits exactly on the inclusive end of the sort key range. minidyn always
-  returns it, as the [Query API reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html)
-  describes: hitting `Limit` stops the operation "and returns ... a key in
-  `LastEvaluatedKey`", an empty `LastEvaluatedKey` means "there is no more
-  data to be retrieved", and a present one "does not necessarily mean that
-  there is more data". Copying Local would also break that contract: on a
-  global secondary index whose range key is the table's sort key, Local
-  omitted the key while items sharing that sort key were still unread, so a
-  caller paging until `LastEvaluatedKey` is empty would miss them. The cost is one extra, empty page when a range ends
-  exactly at a page boundary. The single-call fuzz Query avoids the case (see
-  `fuzz_gen_test.go`); the fuzzer's paging walk (`fuzz_paging_test.go`) covers it
-  by comparing whole walks, allowing only this difference.
-  The same key is rejected by Local when used as an `ExclusiveStartKey` on a
-  table (`TestE2E_StartKeyValidation/TableRangePredicateAtBound`), but Local
-  never hands it out. minidyn accepts it and returns an empty page, so a paging
-  loop never fails on a key minidyn returned.
+- **#153 and #466, the end of the sort key range**
+  (`TestE2E_StartKeyValidation/TableRangePredicateAtBound`). Two divergences
+  remain.
+  - `ExclusiveStartKey` at the bound (#153): Local rejects, on a table, a start
+    key equal to the inclusive end of the sort key range in the direction of the
+    walk, as nothing is left to read after it. minidyn accepts it and returns an
+    empty page, so a paging loop never fails on a key it was given.
+  - `LastEvaluatedKey` on an index over the table's sort key (#466): on every
+    other `Query` minidyn follows Local: on a table it omits the key when the last
+    item read (filtered or not) equals the inclusive end of the sort key range in
+    the direction of the walk (`<=` or the upper bound of `BETWEEN` forward, `>=`
+    or the lower bound backward), and returns it otherwise, at the end of a
+    partition and of an index range included. On an index over the table's sort
+    key Local also omits it at the bound and loses the items tied with the last
+    one; minidyn keeps the key, so a caller paging until it is empty misses
+    nothing. Probed on Local 2026-12. Real DynamoDB does the same as minidyn: it
+    returns the key while a tied item is left and never loses one, and at the
+    true end of the range answers a key or none at random (#276,
+    [CapIndexPagingTies](../docs/verification/real-dynamodb-2026-12-10/CapIndexPagingTies.json.gz)).
 
   **Real DynamoDB (2026-12-10, #224):** returns a `LastEvaluatedKey` whenever
   items are left in the range, and never when a table page ends on an inclusive
@@ -1026,8 +1026,9 @@ its entry says, and fails if either changes. If one fails, minidyn has stopped
 following DynamoDB's documented behavior, or Local changed: fix minidyn, don't
 loosen the test.
 
-#153 works the other way. Its case compares the two engines and fails because
-they differ, so it keeps `knownIssue: "#153"` even though the issue is closed.
+#153 works the other way. Its `ExclusiveStartKey` case compares the two engines
+and fails because they differ, so it keeps `knownIssue: "#153"` even though the
+issue is closed.
 The harness treats the marker like any other: a skip links to the issue. If that
 test ever reports that the issue "appears FIXED", minidyn has stopped following
 DynamoDB's documented behavior: fix minidyn, don't remove the marker.
@@ -1082,13 +1083,15 @@ and a random sort key condition or filter, passing each `LastEvaluatedKey` back
 until there is none. For each engine the pages must obey `Limit`, the walk must
 end and the union of the pages must equal the unpaged result; across engines the
 unions must match, and so must every page where the order is defined (a table
-`Query`). Elsewhere the items are compared as sets, but the number of pages and
-the attribute names of each page's `LastEvaluatedKey` must still match. The only
-page differences accepted are those of #153 (see "Intentional divergences"): a
-full last page of a `Query` with a sort key condition that ends on the range
-bound, with a key in minidyn and none in Local, followed by one empty page in
-minidyn; and, on an index, Local ending early and losing items that share the
-index key of its last item.
+`Query`, whose pages must be equal one to one, `LastEvaluatedKey` included, with
+no difference accepted). Elsewhere the items are compared as sets, but the number
+of pages and the attribute names of each page's `LastEvaluatedKey` must still
+match. The only page differences accepted are those of #466 (see "Intentional
+divergences"), on an index `Query` with a sort key condition: Local ending early
+and losing items that share the index key of its last item, and, only on the
+GSI that ranges over the table's sort key (the S layout), one extra empty page
+in minidyn after a full last page that ends on the range bound. The generator
+no longer drops the range condition of a `Query` with `Limit`.
 
 ```bash
 go run ./tools/run-e2e TestE2E_Fuzz                       # default: 8 seeds x 40 ops

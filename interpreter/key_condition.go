@@ -25,6 +25,64 @@ func KeyConditionEquality(expr string, aliases map[string]string, attr string) (
 	return keyEquality(parsed.conditional.Expression, aliases, attr)
 }
 
+// KeyConditionEnd returns the placeholder of the inclusive value a key condition on attr ends
+// at, in the direction of the walk: "<=" (or the upper bound of BETWEEN) going forward, ">="
+// (or the lower bound) going backward, with the operands in either order. It reports false
+// for any other condition on attr, and for an invalid key condition. Only a top-level AND
+// operand counts.
+func KeyConditionEnd(expr string, aliases map[string]string, attr string, forward bool) (string, bool) {
+	parsed := parseCondition(expr)
+	if len(parsed.errs) != 0 || parsed.conditional == nil || parsed.conditional.Expression == nil {
+		return "", false
+	}
+
+	return keyEnd(parsed.conditional.Expression, aliases, attr, forward)
+}
+
+func keyEnd(e language.Expression, aliases map[string]string, attr string, forward bool) (string, bool) {
+	if between, ok := e.(*language.BetweenExpression); ok {
+		if attributeName(between.Left, aliases) != attr {
+			return "", false
+		}
+
+		if forward {
+			return placeholder(between.Range[1])
+		}
+
+		return placeholder(between.Range[0])
+	}
+
+	infix, ok := e.(*language.InfixExpression)
+	if !ok {
+		return "", false
+	}
+
+	op := strings.ToUpper(infix.Operator)
+	if op == "AND" {
+		if v, ok := keyEnd(infix.Left, aliases, attr, forward); ok {
+			return v, true
+		}
+
+		return keyEnd(infix.Right, aliases, attr, forward)
+	}
+
+	// "sk <= :a" and ":a >= sk" end a forward walk; "sk >= :a" and ":a <= sk" a backward one.
+	end := "<="
+	if !forward {
+		end = ">="
+	}
+
+	if op == end && attributeName(infix.Left, aliases) == attr {
+		return placeholder(infix.Right)
+	}
+
+	if (op == "<=" || op == ">=") && op != end && attributeName(infix.Right, aliases) == attr {
+		return placeholder(infix.Left)
+	}
+
+	return "", false
+}
+
 func keyEquality(e language.Expression, aliases map[string]string, attr string) (string, bool) {
 	infix, ok := e.(*language.InfixExpression)
 	if !ok {

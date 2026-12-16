@@ -10,7 +10,7 @@ import (
 
 // Paging with Limit must visit what an unpaged Query returns, each item once, in the same
 // order: every LastEvaluatedKey minidyn hands out has to be accepted as an ExclusiveStartKey
-// (#171), including the one a page that ends exactly on an inclusive bound returns (#153).
+// (#171), including the one of an index page that ends exactly on an inclusive bound (#153).
 
 type roundTripCond struct {
 	name string

@@ -48,7 +48,7 @@ func TestMapDynamoToTypes(t *testing.T) {
 func TestMapTypesToDynamo(t *testing.T) {
 	c := require.New(t)
 
-	tableDescriptionOutput := mapTypesToDynamoTableDescription(nil)
+	tableDescriptionOutput := sdkmap.ToSDKTableDescription(nil)
 	c.Nil(tableDescriptionOutput)
 
 	// ToSDKProvisionedThroughput, ToSDKStringSlice and ToSDKProjection are unexported in sdkmap (#456

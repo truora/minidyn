@@ -229,8 +229,9 @@ Where the two front ends showed their callers a different result, the shared
 code keeps each one's result at its boundary: `sdkmap` functions that differ
 take an `Empty` that says what an empty map of items becomes (`nil` for `server`,
 an empty map for `aws-v2/client`), and `aws-v2/client` keeps a thin wrapper
-where it shows something `server` does not (an empty, non-nil list of local
-secondary indexes, no `ItemCount` for them). Where the difference was only
+where it shows something `server` does not (no `ItemCount` for local
+secondary indexes; until #510 it also listed none as an empty, non-nil list).
+Where the difference was only
 internal, the shared code uses the form `server` had. The internal-only
 differences are:
 

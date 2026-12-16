@@ -213,16 +213,18 @@ var knownDifferences = map[string]pin{
 	}),
 	"transact write/and nothing was written": emptyItemWhereServerHasNone(func(o any) *map[string]types.AttributeValue { return &o.(*dynamodb.GetItemOutput).Item }),
 
-	// A request without a TableName: both reject it with a ValidationException, with another text.
-	"nil table name/update table": nilTableName(),
-	"nil table name/describe":     nilTableName(),
-	"nil table name/delete table": nilTableName(),
-	"nil table name/put":          nilTableName(),
-	"nil table name/get":          nilTableName(),
-	"nil table name/update":       nilTableName(),
-	"nil table name/delete":       nilTableName(),
-	"nil table name/query":        nilTableName(),
-	"nil table name/scan":         nilTableName(),
+	// A request without a TableName: aws-v2 answers what the SDK client answers, a client-side
+	// validation error; server answers the wire's ValidationException (#508).
+	"nil table name/create":       nilTableName(nilTableNameAsInvalidName),
+	"nil table name/update table": nilTableName(nilTableNameFromServer),
+	"nil table name/describe":     nilTableName(nilTableNameFromServer),
+	"nil table name/delete table": nilTableName(nilTableNameFromServer),
+	"nil table name/put":          nilTableName(nilTableNameFromServer),
+	"nil table name/get":          nilTableName(nilTableNameFromServer),
+	"nil table name/update":       nilTableName(nilTableNameFromServer),
+	"nil table name/delete":       nilTableName(nilTableNameFromServer),
+	"nil table name/query":        nilTableName(nilTableNameFromServer),
+	"nil table name/scan":         nilTableName(nilTableNameFromServer),
 
 	"local secondary indexes/create with a local secondary index": awsNeverReportsLSIItemCount(0),
 	"local secondary indexes/describe it":                         awsNeverReportsLSIItemCount(0),
@@ -230,34 +232,42 @@ var knownDifferences = map[string]pin{
 }
 
 const (
-	nilTableNameFromAWS    = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
 	nilTableNameFromServer = "Value null at 'tableName' failed to satisfy constraint: Member must not be null"
+	// server reads a null TableName of CreateTable as an invalid name.
+	nilTableNameAsInvalidName = "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'"
 )
 
-// nilTableName pins a request without a TableName: both answer with no output and the same
-// ValidationException, with the text of DynamoDB Local's table-name check on aws-v2 and the text
-// of the wire constraint on server. The errors are the same once that one message is copied.
-func nilTableName() pin {
+// nilTableName pins a request without a TableName. aws-v2 fakes the SDK client, which never sends
+// such a request: its validator answers a *smithy.OperationError wrapping a smithy.InvalidParamsError
+// ("missing required field, <Op>Input.TableName"). server answers what DynamoDB Local answers over
+// HTTP, a ValidationException with the wire constraint (the invalid-name text for CreateTable). Both return no output.
+func nilTableName(serverMessage string) pin {
 	return pin{
-		why: "a nil TableName is told apart by the message of the ValidationException",
+		why: "the SDK client rejects a nil TableName before the wire (a client-side validation error); server answers DynamoDB's ValidationException (#508)",
 		check: func(t *testing.T, fromAWS, fromServer result) {
 			t.Helper()
 
 			assert.Nil(t, fromAWS.out, "aws-v2 returns no output")
 			assert.Nil(t, fromServer.out, "server returns no output")
 
-			var a, s *smithy.GenericAPIError
+			var op *smithy.OperationError
 
-			if !assert.ErrorAs(t, fromAWS.err, &a) || !assert.ErrorAs(t, fromServer.err, &s) {
-				return
+			if assert.ErrorAs(t, fromAWS.err, &op) {
+				assert.Equal(t, "DynamoDB", op.ServiceID)
+
+				var invalid smithy.InvalidParamsError
+
+				if assert.ErrorAs(t, fromAWS.err, &invalid) {
+					assert.Contains(t, invalid.Error(), "missing required field, "+op.OperationName+"Input.TableName")
+				}
 			}
 
-			assert.Equal(t, nilTableNameFromAWS, a.Message)
-			assert.Equal(t, nilTableNameFromServer, s.Message)
+			var s *smithy.GenericAPIError
 
-			copied := *s
-			copied.Message = a.Message
-			assert.Equal(t, *a, copied, "the errors are otherwise the same")
+			if assert.ErrorAs(t, fromServer.err, &s) {
+				assert.Equal(t, "ValidationException", s.Code)
+				assert.Equal(t, serverMessage, s.Message)
+			}
 		},
 	}
 }

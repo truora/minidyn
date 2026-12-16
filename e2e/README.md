@@ -160,6 +160,24 @@ a test that checks it on every run. Except for #153, which still carries a
 `knownIssue` marker (see the end of this section), the test asserts each
 engine's behavior separately:
 
+- **#508, a request without a `TableName`** (`nilTableName` in
+  `server/differential_test.go`). The AWS SDK v2 client never sends a request
+  with a nil required member: its validator answers a `*smithy.OperationError`
+  (service `DynamoDB`, the operation's name) that wraps a
+  `smithy.InvalidParamsError`, `missing required field, <Op>Input.TableName`.
+  The aws-v2 client fakes that client, so it answers the same error, without
+  reaching the engine, for CreateTable, UpdateTable, DescribeTable,
+  DeleteTable, PutItem, GetItem, UpdateItem, DeleteItem, Query and Scan
+  (`TestNilTableNameIsAClientSideValidationError` compares it with a real SDK
+  client). The server front end receives the request over HTTP and answers
+  DynamoDB's `ValidationException`, `Value null at 'tableName' failed to
+  satisfy constraint: Member must not be null` (real DynamoDB adds a `1
+  validation error detected: ` prefix), except CreateTable, where it answers
+  Local's invalid table name text (real DynamoDB: `The parameter 'TableName'
+  is required but was not present in the request`). Other required members (an Item or a
+  Key) and the TableName inside a transaction or batch item are not yet
+  validated like the SDK does.
+
 - **#417, a key type sent as `""`** (`TestE2E_RawJSONEmptyKeyTypeIsRange`). Local
   reads any key type but `HASH` as a range key, so it creates a table or a
   global index from such a key schema element, and describes the element of the

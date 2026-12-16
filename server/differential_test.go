@@ -225,10 +225,6 @@ var knownDifferences = map[string]pin{
 	"nil table name/delete":       nilTableName(nilTableNameFromServer),
 	"nil table name/query":        nilTableName(nilTableNameFromServer),
 	"nil table name/scan":         nilTableName(nilTableNameFromServer),
-
-	"local secondary indexes/create with a local secondary index": awsNeverReportsLSIItemCount(0),
-	"local secondary indexes/describe it":                         awsNeverReportsLSIItemCount(0),
-	"local secondary indexes/describe after the puts":             awsNeverReportsLSIItemCount(4),
 }
 
 const (
@@ -267,35 +263,6 @@ func nilTableName(serverMessage string) pin {
 			if assert.ErrorAs(t, fromServer.err, &s) {
 				assert.Equal(t, "ValidationException", s.Code)
 				assert.Equal(t, serverMessage, s.Message)
-			}
-		},
-	}
-}
-
-// awsNeverReportsLSIItemCount pins the description of a table with a local secondary index: aws-v2
-// never reports the ItemCount of the index (nil), while server reports the number of items the
-// index holds, serverCount. Nothing else of the descriptions differs.
-func awsNeverReportsLSIItemCount(serverCount int64) pin {
-	return pin{
-		why: "aws-v2 never reports the ItemCount of a local secondary index; server does",
-		check: func(t *testing.T, fromAWS, fromServer result) {
-			t.Helper()
-
-			assert.NoError(t, fromAWS.err)
-			assert.NoError(t, fromServer.err)
-
-			a, s := tableDescriptionOf(fromAWS.out), tableDescriptionOf(fromServer.out)
-			if !assert.NotNil(t, a) || !assert.NotNil(t, s) {
-				return
-			}
-
-			if assert.Len(t, a.LocalSecondaryIndexes, 1) && assert.Len(t, s.LocalSecondaryIndexes, 1) {
-				assert.Nil(t, a.LocalSecondaryIndexes[0].ItemCount)
-				assert.Equal(t, serverCount, aws.ToInt64(s.LocalSecondaryIndexes[0].ItemCount))
-				assert.NotNil(t, s.LocalSecondaryIndexes[0].ItemCount)
-
-				s.LocalSecondaryIndexes[0].ItemCount = nil
-				assert.Equal(t, a, s, "nothing else differs")
 			}
 		},
 	}

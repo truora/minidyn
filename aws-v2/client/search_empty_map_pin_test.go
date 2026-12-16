@@ -137,10 +137,9 @@ func TestSearchAnswersNoItemsAndNoKeyAsBefore(t *testing.T) {
 	require.Equal(t, []int32{1, 1}, []int32{qcount.Count, qcount.ScannedCount})
 }
 
-// A Query writes ScanIndexForward into the caller's input when the request sent none (#460). It does
-// so after the checks that come before the mapping, so a request that fails one of them leaves the
-// input as it was. Moving the operation must keep both.
-func TestQueryWritesScanIndexForwardIntoTheInputAfterTheFirstChecks(t *testing.T) {
+// Query leaves ScanIndexForward unset in the caller's input when the request sent none (#460), on
+// both success and failure. The ascending default is applied to the mapped core query only.
+func TestQueryLeavesScanIndexForwardOutOfTheInput(t *testing.T) {
 	client := setupClient(tableName)
 	ctx := context.Background()
 
@@ -152,8 +151,7 @@ func TestQueryWritesScanIndexForwardIntoTheInputAfterTheFirstChecks(t *testing.T
 	in := &dynamodb.QueryInput{TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :id"), ExpressionAttributeValues: values}
 	_, err := client.Query(ctx, in)
 	require.NoError(t, err)
-	require.NotNil(t, in.ScanIndexForward)
-	require.True(t, *in.ScanIndexForward)
+	require.Nil(t, in.ScanIndexForward)
 
 	backwards := &dynamodb.QueryInput{
 		TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :id"),
@@ -178,6 +176,5 @@ func TestQueryWritesScanIndexForwardIntoTheInputAfterTheFirstChecks(t *testing.T
 	bad := &dynamodb.QueryInput{TableName: aws.String(tableName), KeyConditionExpression: aws.String("id ="), ExpressionAttributeValues: values}
 	_, err = client.Query(ctx, bad)
 	require.Error(t, err)
-	require.NotNil(t, bad.ScanIndexForward)
-	require.True(t, *bad.ScanIndexForward)
+	require.Nil(t, bad.ScanIndexForward)
 }

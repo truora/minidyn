@@ -34,10 +34,9 @@ func TestItemCollectionMetricsKnobIsOnlyOnAWSV2(t *testing.T) {
 	require.Equal(t, metrics, out.ItemCollectionMetrics)
 }
 
-// Query writes the ScanIndexForward it defaults to into the request it was given, on both front
-// ends: a caller that reuses the input sees it set after the call. This is #460, a separate
-// issue; the refactoring of #456 leaves it as it is, and this test is to be changed with that fix.
-func TestQueryWritesScanIndexForwardIntoTheCallersInput(t *testing.T) {
+// Query reads its ascending ScanIndexForward default without writing it into the caller's input,
+// on both front ends (#460): the request keeps the field unset on success and failure.
+func TestQueryLeavesScanIndexForwardOutOfTheCallersInput(t *testing.T) {
 	t.Run("aws-v2", func(t *testing.T) {
 		c := client.NewClient()
 		_, err := c.CreateTable(bg, tableIn(tbl))
@@ -51,8 +50,7 @@ func TestQueryWritesScanIndexForwardIntoTheCallersInput(t *testing.T) {
 
 		_, err = c.Query(bg, in)
 		require.NoError(t, err)
-		require.NotNil(t, in.ScanIndexForward, "#460: the input was written to")
-		require.True(t, *in.ScanIndexForward)
+		require.Nil(t, in.ScanIndexForward, "#460: the input must stay unchanged")
 
 		in.ScanIndexForward = aws.Bool(false)
 		_, err = c.Query(bg, in)
@@ -73,8 +71,7 @@ func TestQueryWritesScanIndexForwardIntoTheCallersInput(t *testing.T) {
 
 		_, err = c.Query(bg, in)
 		require.NoError(t, err)
-		require.NotNil(t, in.ScanIndexForward, "#460: the input was written to")
-		require.True(t, *in.ScanIndexForward)
+		require.Nil(t, in.ScanIndexForward, "#460: the input must stay unchanged")
 
 		in.ScanIndexForward = aws.Bool(false)
 		_, err = c.Query(bg, in)

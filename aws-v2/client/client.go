@@ -163,7 +163,7 @@ func (fd *Client) CreateTable(ctx context.Context, input *dynamodb.CreateTableIn
 	}
 
 	return &dynamodb.CreateTableOutput{
-		TableDescription: mapTypesToDynamoTableDescription(desc),
+		TableDescription: sdkmap.ToSDKTableDescription(desc),
 	}, nil
 }
 
@@ -179,7 +179,7 @@ func (fd *Client) DeleteTable(ctx context.Context, input *dynamodb.DeleteTableIn
 	}
 
 	return &dynamodb.DeleteTableOutput{
-		TableDescription: mapTypesToDynamoTableDescription(desc),
+		TableDescription: sdkmap.ToSDKTableDescription(desc),
 	}, nil
 }
 
@@ -195,7 +195,7 @@ func (fd *Client) UpdateTable(ctx context.Context, input *dynamodb.UpdateTableIn
 	}
 
 	return &dynamodb.UpdateTableOutput{
-		TableDescription: mapTypesToDynamoTableDescription(desc),
+		TableDescription: sdkmap.ToSDKTableDescription(desc),
 	}, err
 }
 
@@ -211,7 +211,7 @@ func (fd *Client) DescribeTable(ctx context.Context, input *dynamodb.DescribeTab
 	}
 
 	return &dynamodb.DescribeTableOutput{
-		Table: mapTypesToDynamoTableDescription(desc),
+		Table: sdkmap.ToSDKTableDescription(desc),
 	}, nil
 }
 

@@ -145,6 +145,10 @@ update expression is now stopped by the expression size, as in Local, so
 passes the 2 MiB check and is counted at its encoded 1.16 MB. The cost is one scan of each number's
 text, with no allocation.
 
+**Update 2026-12-16 (#468):** the 1 MiB check is no longer left out; real DynamoDB enforces it
+and a 2 MiB limit on the names and values together. See
+[`2026-12-16-enforce-the-1-mib-expression-and-2-mib-combined-limits.md`](2026-12-16-enforce-the-1-mib-expression-and-2-mib-combined-limits.md).
+
 ## References
 
 - `interpreter/expression_limits.go` — the limits, `CheckExpressionSize`,

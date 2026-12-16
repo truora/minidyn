@@ -3031,6 +3031,10 @@ func (t *Table) MatchConditionCheck(expression string, aliases map[string]string
 		if err := interpreter.CheckExpressionSize("ConditionExpression", expression); err != nil {
 			return false, validationException(err)
 		}
+
+		if err := interpreter.CheckExpressionTotalSize("ConditionExpression", expression, aliases, values); err != nil {
+			return false, validationException(err)
+		}
 	}
 
 	return t.InterpreterMatch(interpreter.MatchInput{

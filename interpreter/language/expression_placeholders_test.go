@@ -3,7 +3,10 @@ package language
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPlaceholders(t *testing.T) {
@@ -109,4 +112,17 @@ func TestScanExpressionListIndex(t *testing.T) {
 			t.Errorf("ScanExpression(%q).IndexRange = %q, want %q", tt.expression, scan.IndexRange, want)
 		}
 	}
+}
+
+// Refs lists a placeholder each time the text names it, in text order.
+func TestScanExpressionRefs(t *testing.T) {
+	scan := ScanExpression("#n = :v AND #n = :w AND b = :v")
+
+	require.Equal(t, []string{"#n", ":v", "#n", ":w", ":v"}, scan.Refs)
+	require.Equal(t, []string{"#n", ":v", ":w"}, scan.Order)
+	require.Nil(t, ScanExpression("a.b[2], c").Refs)
+
+	// more mentions than a stack buffer holds
+	long := strings.Repeat("a = :v AND ", 40) + "a = :v"
+	require.Len(t, ScanExpression(long).Refs, 41)
 }

@@ -125,7 +125,7 @@ func TestAttributeBytes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, attributeBytes(tt.v))
+			require.Equal(t, tt.want, types.AttributeBytes(tt.v))
 		})
 	}
 
@@ -135,7 +135,7 @@ func TestAttributeBytes(t *testing.T) {
 		list[i] = shared
 	}
 
-	require.Equal(t, int64(600000*4096), attributeBytes(&types.Item{L: list}))
+	require.Equal(t, int64(600000*4096), types.AttributeBytes(&types.Item{L: list}))
 	require.Equal(t, int64(2+600000*4096), valuesSize(map[string]*types.Item{":v": {L: list}}))
 
 	err := validateExpressionAttributesSize(nil, map[string]*types.Item{":v": {L: list}})

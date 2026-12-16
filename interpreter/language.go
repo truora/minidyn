@@ -159,6 +159,10 @@ func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection
 		return nil, err
 	}
 
+	if err := CheckExpressionTotalSize("ProjectionExpression", expr, aliases, nil); err != nil {
+		return nil, err
+	}
+
 	return &CheckedProjection{exprs: pp.exprs, aliases: aliases}, nil
 }
 

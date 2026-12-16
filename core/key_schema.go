@@ -401,7 +401,7 @@ const aggregateKeyTextFormat = "Aggregate size for %s key attributes %s of index
 
 // aggregateKeySize is the bytes the attributes of part take in item, when the part has several
 // attributes, and 0 for a part with one, which only has the limit of its attribute. An S and a B
-// count their bytes and an N its size as DynamoDB counts a number (numberBytes), as Local does.
+// count their bytes and an N its size as DynamoDB counts a number (types.NumberBytes), as Local does.
 func aggregateKeySize(part keyPart, item map[string]*types.Item) int {
 	if len(part.names) < 2 {
 		return 0
@@ -411,7 +411,7 @@ func aggregateKeySize(part keyPart, item map[string]*types.Item) int {
 
 	for _, attr := range part.names {
 		if v := item[attr]; v != nil && v.N != nil {
-			size += int(numberBytes(*v.N))
+			size += int(types.NumberBytes(*v.N))
 
 			continue
 		}

@@ -118,8 +118,7 @@ ADRs for the layers:
     record or, when there is none, the doc.
 - **Why:** users test code that will run against real DynamoDB. Local has
   quirks that real DynamoDB does not have, and the documentation is not always
-  what the service does: `CONVERT` (#338) and the 1 MiB expression limit (#386)
-  go Local's way on real DynamoDB, and #153 has no fixed answer
+  what the service does: `CONVERT` (#338) goes Local's way on real DynamoDB, and the 1 MiB expression limit (#386, #468) is enforced, and #153 has no fixed answer
   ([`docs/verification/real-dynamodb-2026-12-10.md`](verification/real-dynamodb-2026-12-10.md)).
 - **Check:** does any behavior that differs from Local cite a record or a doc
   and appear under "Intentional divergences"? Does it contradict a record?
@@ -325,8 +324,11 @@ ADRs for the layers:
     TransactWriteItems the expressions of each item (`WriteValues.Sized`) after the
     numbers of its expression values, its name entries and the 2 MiB, and before its
     item. An UpdateItem checks its update expression after those and before the
-    operands (#343). Local also rejects an expression, its names and its
-    values over 1 MiB together, which the guide allows: not copied (D1).
+    operands (#343). An expression over 1 MiB, its text plus the
+    names and values it names each time (no keys), is rejected as Local does
+    (#468, `interpreter.CheckExpressionTotalSize`, after the expression's operands),
+    and names and values over 2 MiB together as real DynamoDB does
+    (`core.validateExpressionAttributesSize`).
     [`docs/adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md`](adr/2026-12-04-reject-oversized-expressions-and-placeholders-and-follow-the-docs-for-substitution-variables.md);
   - the legacy, non-expression parameters (#156, `core.ValidateLegacyParameters`):
     `Expected`, `ConditionalOperator`, `AttributeUpdates`, `KeyConditions`,

@@ -10,10 +10,6 @@ import (
 	"github.com/truora/minidyn/aws-v2/client"
 )
 
-// The empty, non-nil LocalSecondaryIndexes of aws-v2 against the nil one of server, in every
-// description of a table without them, is asserted for each such output by TestDifferential
-// (foldEmptyLSI).
-
 // SetItemCollectionMetrics exists only on aws-v2, so it cannot be a step of the differential test.
 // The metrics it sets come back from BatchWriteItem (here the call did not ask for them), and
 // server has no such knob.

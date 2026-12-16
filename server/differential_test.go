@@ -81,24 +81,6 @@ func settle(r result) result {
 	return r
 }
 
-// foldEmptyLSI handles the one difference every description of a table without local secondary
-// indexes carries: an empty, non-nil list of them on aws-v2 and none on server. It asserts it, then
-// sets the aws-v2 list to nil so the rest of the description is compared as it is.
-func foldEmptyLSI(t *testing.T, name string, a, s result) {
-	t.Helper()
-
-	da, ds := tableDescriptionOf(a.out), tableDescriptionOf(s.out)
-	if da == nil || ds == nil || len(ds.LocalSecondaryIndexes) > 0 {
-		return
-	}
-
-	assert.NotNil(t, da.LocalSecondaryIndexes, "%s: aws-v2 lists no local secondary indexes with an empty list", name)
-	assert.Empty(t, da.LocalSecondaryIndexes, name)
-	assert.Nil(t, ds.LocalSecondaryIndexes, "%s: server lists no local secondary indexes with nil", name)
-
-	da.LocalSecondaryIndexes = nil
-}
-
 // TestKnownDifferencesMatchSteps keeps the list of pins from naming a step that no longer exists.
 func TestKnownDifferencesMatchSteps(t *testing.T) {
 	ids := map[string]bool{}
@@ -124,7 +106,6 @@ func TestDifferential(t *testing.T) {
 
 			for _, st := range tc.steps {
 				a, s := settle(st.run(fromAWS)), settle(st.run(fromServer))
-				foldEmptyLSI(t, st.name, a, s)
 
 				var pinned *pin
 

@@ -348,17 +348,12 @@ func mapDynamoToTypesQueryInput(input *dynamodb.QueryInput, indexName string) co
 
 // map types to dynamo
 
-// mapTypesToDynamoTableDescription is sdkmap.ToSDKTableDescription, with the two things this client
-// has always shown its callers that server does not: a table without a local secondary index has an
-// empty, non-nil list of them, and an index of that kind has no ItemCount.
+// mapTypesToDynamoTableDescription is sdkmap.ToSDKTableDescription, with the one thing this client
+// has always shown its callers that server does not: a local secondary index has no ItemCount.
 func mapTypesToDynamoTableDescription(input *types.TableDescription) *dynamodbtypes.TableDescription {
 	output := sdkmap.ToSDKTableDescription(input)
 	if output == nil {
 		return nil
-	}
-
-	if output.LocalSecondaryIndexes == nil {
-		output.LocalSecondaryIndexes = []dynamodbtypes.LocalSecondaryIndexDescription{}
 	}
 
 	for i := range output.LocalSecondaryIndexes {

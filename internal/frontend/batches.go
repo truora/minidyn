@@ -55,11 +55,6 @@ type BatchWrite struct {
 	MalformedIndex int
 	// ReturnConsumedCapacity is the text of the request's ReturnConsumedCapacity, "" when it sent none.
 	ReturnConsumedCapacity string
-
-	// Rejected is set by the engine when the call failed for a reason that is not in its requests: an
-	// emulated failure or an invalid ReturnConsumedCapacity. aws-v2/client answers every other error
-	// with an empty output, and these with none.
-	Rejected bool
 }
 
 // BatchWriteTable is a table of a BatchWriteItem.
@@ -217,8 +212,6 @@ func (e *Engine) BatchWriteItem(req *BatchWrite, unprocessed func(table string, 
 	slices.SortFunc(req.Tables, func(a, b BatchWriteTable) int { return cmp.Compare(a.Table, b.Table) })
 
 	if err := e.tableFailure(len(req.Tables), func(i int) string { return req.Tables[i].Table }); err != nil {
-		req.Rejected = true
-
 		return nil, err
 	}
 
@@ -230,8 +223,6 @@ func (e *Engine) BatchWriteItem(req *BatchWrite, unprocessed func(table string, 
 
 	mode, modeErr := capacity.ParseMode(req.ReturnConsumedCapacity)
 	if modeErr != nil {
-		req.Rejected = true
-
 		return nil, sdkmap.MapKnownError(modeErr)
 	}
 

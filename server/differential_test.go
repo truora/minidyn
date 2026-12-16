@@ -201,22 +201,6 @@ func itemsOf(out any) []map[string]types.AttributeValue {
 // removed on purpose. The differences come from #456's design study; nothing here is a bug the
 // refactoring may fix without a decision, because users observe them.
 var knownDifferences = map[string]pin{
-	// PutItem: aws-v2 returns a non-nil, empty PutItemOutput along with an error that core
-	// reports from Put (a key or expression the table rejects). server returns a nil output.
-	"put and get/put without the sort key":                 errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"put and get/put with an invalid ReturnValues":         errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"put and get/put with a numeric key of the wrong type": errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"put and get/put with unused expression names":         errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"put and get/put with a bad condition":                 errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-
-	// BatchWriteItem: the same, with an empty BatchWriteItemOutput, for every error of the call.
-	"batch write/a duplicate key":                       errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-	"batch write/a missing table":                       errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-	"batch write/an item without its sort key":          errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-	"batch write/an empty request":                      errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-	"batch write/a request with neither put nor delete": errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-	"batch write/no request items":                      errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-
 	// An item that is not there: aws-v2 answers with an empty item map, server with a nil one. A
 	// missing item is a nil map from core. server passes it through mapTypesMapToAttributeValue, which
 	// keeps nil; aws-v2 wraps it in itemOrEmpty (aws-v2/client/minidyn.go, called by GetItem and
@@ -227,13 +211,6 @@ var knownDifferences = map[string]pin{
 	"transact get/items": emptyItemWhereServerHasNone(func(o any) *map[string]types.AttributeValue {
 		return &o.(*dynamodb.TransactGetItemsOutput).Responses[1].Item
 	}),
-	// A write with an empty or a nil item that fails: both front ends return the same error, and
-	// aws-v2 an empty output along with it, as above.
-	"empty maps/put with an empty item":         errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"empty maps/put with a nil item":            errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"empty maps/batch write with an empty item": errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-	"empty maps/batch write with an empty key":  errorWithEmptyOutput[dynamodb.BatchWriteItemOutput]("BatchWriteItem"),
-
 	"transact write/and nothing was written": emptyItemWhereServerHasNone(func(o any) *map[string]types.AttributeValue { return &o.(*dynamodb.GetItemOutput).Item }),
 
 	// A request without a TableName: both reject it with a ValidationException, with another text.
@@ -247,26 +224,9 @@ var knownDifferences = map[string]pin{
 	"nil table name/query":        nilTableName(),
 	"nil table name/scan":         nilTableName(),
 
-	// PutItem returns an empty output along with the error of a failed condition, and of the
-	// invalid values of the Return* parameters, on aws-v2; server returns nil.
-	"return parameters/put with a failing condition":                            errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"return parameters/put with a failing condition returning the item":         errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"return parameters/put with an invalid ReturnConsumedCapacity":              errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"return parameters/put with an invalid ReturnValuesOnConditionCheckFailure": errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"attribute kinds/put an empty set":                                          errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"attribute kinds/put a set with a duplicate":                                errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"attribute kinds/put an item with a nil attribute":                          errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"attribute kinds/put nil set, list and map members":                         errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"attribute kinds/put an empty binary key":                                   errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"attribute kinds/put an empty string key":                                   errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"legacy parameters/put with Expected":                                       errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"legacy parameters/put with Expected and a value":                           errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"legacy parameters/put with Expected, a comparison and OR":                  errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"legacy parameters/put with Expected and a condition expression":            errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"item parameters/put with a ConditionalOperator alone":                      errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"local secondary indexes/create with a local secondary index":               awsNeverReportsLSIItemCount(0),
-	"local secondary indexes/describe it":                                       awsNeverReportsLSIItemCount(0),
-	"local secondary indexes/describe after the puts":                           awsNeverReportsLSIItemCount(4),
+	"local secondary indexes/create with a local secondary index": awsNeverReportsLSIItemCount(0),
+	"local secondary indexes/describe it":                         awsNeverReportsLSIItemCount(0),
+	"local secondary indexes/describe after the puts":             awsNeverReportsLSIItemCount(4),
 }
 
 const (
@@ -352,22 +312,6 @@ func tableDescriptionOf(out any) *types.TableDescription {
 	}
 
 	return nil
-}
-
-// errorWithEmptyOutput pins a call that fails with the same error on both front ends but, on
-// aws-v2, returns a non-nil zero output where server returns nil.
-func errorWithEmptyOutput[T any](op string) pin {
-	return pin{
-		why: op + " returns a non-nil empty output with an error on aws-v2 and nil on server",
-		check: func(t *testing.T, fromAWS, fromServer result) {
-			t.Helper()
-
-			assert.Error(t, fromAWS.err)
-			assert.Equal(t, fromAWS.err, fromServer.err, "the same error")
-			assert.Equal(t, new(T), fromAWS.out, "aws-v2 returns an empty output")
-			assert.Nil(t, fromServer.out, "server returns no output")
-		},
-	}
 }
 
 // emptyItemWhereServerHasNone pins an item that was not found: an empty, non-nil map on aws-v2

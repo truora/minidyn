@@ -114,11 +114,11 @@ func (c *Client) UpdateTable(ctx context.Context, input *UpdateTableInput) (*Upd
 		ProvisionedThroughput:       sdkmap.FromSDKProvisionedThroughput(input.ProvisionedThroughput),
 		UnsupportedChanges:          types.HasUnsupportedUpdateTableChanges(input),
 	})
-	if desc == nil && err != nil {
+	if err != nil {
 		return nil, err
 	}
 
-	return &UpdateTableOutput{TableDescription: describeTableJSON(desc)}, err
+	return &UpdateTableOutput{TableDescription: describeTableJSON(desc)}, nil
 }
 
 // DeleteTable removes a table and its data.

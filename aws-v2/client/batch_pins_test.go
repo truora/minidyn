@@ -85,10 +85,8 @@ func TestBatchEmptyMapIsAnsweredAsBefore(t *testing.T) {
 	})
 }
 
-// BatchWriteItem answers an error with an empty output, except an emulated failure and an invalid
-// ReturnConsumedCapacity, which come with none. That is the answer of this front end, one error at a
-// time: callers read it.
-func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
+// BatchWriteItem answers every error with a nil output, as the AWS SDK does (#509).
+func TestBatchWriteItemAnswersAnErrorWithNoOutput(t *testing.T) {
 	ctx := context.Background()
 	put := func(id string) dynamodbtypes.WriteRequest {
 		return dynamodbtypes.WriteRequest{PutRequest: &dynamodbtypes.PutRequest{Item: keyID(id)}}
@@ -102,11 +100,9 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 	arn := "arn:aws:dynamodb:us-east-1:000000000000:table/" + tableName
 
 	tests := []struct {
-		name  string
-		arm   func(c *Client)
-		input *dynamodb.BatchWriteItemInput
-		// output says the call answers an empty output, not a nil one
-		output  bool
+		name    string
+		arm     func(c *Client)
+		input   *dynamodb.BatchWriteItemInput
 		message string
 	}{
 		{
@@ -114,7 +110,6 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 			input: &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{
 				arn: {}, tableName: {put("1")},
 			}},
-			output:  true,
 			message: "api error ValidationException: The batch write request list for a table cannot be null or empty: " + arn,
 		},
 		{
@@ -122,13 +117,11 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 			input: &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{
 				tableName: {put("1"), {}},
 			}},
-			output:  true,
 			message: "api error ValidationException: Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes | table: pokemons; request: 1",
 		},
 		{
 			name:    "more than 25 requests",
 			input:   &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{tableName: manyPuts}},
-			output:  true,
 			message: "api error ValidationException: Too many items requested for the BatchWriteItem call | count: 26; limit: 25",
 		},
 		{
@@ -137,7 +130,6 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 			input: &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{
 				tableName: {put("1")},
 			}},
-			output:  false,
 			message: "InternalServerError: emulated error",
 		},
 		{
@@ -145,7 +137,6 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 			input: &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{
 				"missing": {put("1")},
 			}},
-			output:  true,
 			message: "ResourceNotFoundException: Cannot do operations on a non-existent table | table: missing",
 		},
 		{
@@ -153,7 +144,6 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 			input: &dynamodb.BatchWriteItemInput{RequestItems: map[string][]dynamodbtypes.WriteRequest{
 				tableName: {put("1"), put("1")},
 			}},
-			output:  true,
 			message: "api error ValidationException: Provided list of item keys contains duplicates | table: pokemons; request: 1",
 		},
 		{
@@ -162,7 +152,6 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 				ReturnConsumedCapacity: "BOGUS",
 				RequestItems:           map[string][]dynamodbtypes.WriteRequest{tableName: {put("1")}},
 			},
-			output:  false,
 			message: "api error ValidationException: 1 validation error detected: Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]",
 		},
 	}
@@ -179,11 +168,7 @@ func TestBatchWriteItemAnswersAnErrorWithAnEmptyOutputOrNone(t *testing.T) {
 			out, err := c.BatchWriteItem(ctx, tt.input)
 			require.EqualError(t, err, tt.message)
 
-			if tt.output {
-				require.Equal(t, &dynamodb.BatchWriteItemOutput{}, out)
-			} else {
-				require.Nil(t, out)
-			}
+			require.Nil(t, out, "an error comes with a nil output, as the AWS SDK answers (#509)")
 		})
 	}
 }
@@ -255,8 +240,8 @@ func TestBatchGetItemAnswersByTheNameOfTheTable(t *testing.T) {
 }
 
 // The metrics set with SetItemCollectionMetrics come with every answer of a BatchWriteItem that
-// applied, and with none that failed: an error of a missing table comes with an empty output while
-// the metrics are armed.
+// applied, and with none that failed: an error of a missing table comes with no output while the
+// metrics are armed.
 func TestBatchWriteItemAnswersTheItemCollectionMetricsOfTheKnob(t *testing.T) {
 	c := NewClient()
 	require.NoError(t, ensurePokemonTable(c))
@@ -286,8 +271,8 @@ func TestBatchWriteItemAnswersTheItemCollectionMetricsOfTheKnob(t *testing.T) {
 		"missing": {{PutRequest: &dynamodbtypes.PutRequest{Item: keyID("a")}}},
 	}})
 	require.Error(t, err)
-	// the metrics are armed, and the output that comes with the error has none
-	require.Equal(t, &dynamodb.BatchWriteItemOutput{}, out)
+	// the metrics are armed, and an error comes with no output at all
+	require.Nil(t, out)
 }
 
 // setFailureForPins arms the global failure of the test.

@@ -29,11 +29,11 @@ func toSDKItem(it *types.Item) ddbtypes.AttributeValue {
 
 	switch {
 	case it.B != nil:
-		return &ddbtypes.AttributeValueMemberB{Value: it.B}
+		return &ddbtypes.AttributeValueMemberB{Value: CloneBinary(it.B)}
 	case it.BOOL != nil:
 		return &ddbtypes.AttributeValueMemberBOOL{Value: *it.BOOL}
 	case len(it.BS) != 0:
-		return &ddbtypes.AttributeValueMemberBS{Value: it.BS}
+		return &ddbtypes.AttributeValueMemberBS{Value: CloneBinarySet(it.BS)}
 	case it.N != nil:
 		return &ddbtypes.AttributeValueMemberN{Value: aws.ToString(it.N)}
 	case len(it.NS) != 0:

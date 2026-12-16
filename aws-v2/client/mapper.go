@@ -1,7 +1,7 @@
 package client
 
 import (
-	"slices"
+	"bytes"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -136,25 +136,23 @@ func mapDynamoToTypesSliceItem(input []dynamodbtypes.AttributeValue) []*types.It
 	return output
 }
 
-// emptyForNilMembers gives a nil member of a Binary Set as an empty one, as it goes over the wire,
-// not as the JSON null that validation rejects (#281). The caller's slice stays as it was.
-func emptyForNilMembers(bs [][]byte) [][]byte {
-	cloned := false
+// copyForNilMembers copies a Binary Set and its members, so the stored item shares no bytes with the
+// caller (#498). It gives a nil member as an empty one, as it goes over the wire, not as the JSON
+// null that validation rejects (#281).
+func copyForNilMembers(bs [][]byte) [][]byte {
+	out := make([][]byte, len(bs))
 
 	for i, m := range bs {
-		if m != nil {
+		if m == nil {
+			out[i] = []byte{}
+
 			continue
 		}
 
-		if !cloned {
-			bs = slices.Clone(bs)
-			cloned = true
-		}
-
-		bs[i] = []byte{}
+		out[i] = bytes.Clone(m)
 	}
 
-	return bs
+	return out
 }
 
 func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
@@ -168,7 +166,7 @@ func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
 
 	itemB, ok := item.(*dynamodbtypes.AttributeValueMemberB)
 	if ok {
-		return &types.Item{B: itemB.Value}
+		return &types.Item{B: sdkmap.CloneBinary(itemB.Value)}
 	}
 
 	itemBOOL, ok := item.(*dynamodbtypes.AttributeValueMemberBOOL)
@@ -185,7 +183,7 @@ func mapDynamoToTypesItem(item dynamodbtypes.AttributeValue) *types.Item {
 			bs = [][]byte{}
 		}
 
-		return &types.Item{BS: emptyForNilMembers(bs)}
+		return &types.Item{BS: copyForNilMembers(bs)}
 	}
 
 	itemS, ok := item.(*dynamodbtypes.AttributeValueMemberS)

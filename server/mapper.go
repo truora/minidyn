@@ -3,6 +3,7 @@ package server
 import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/truora/minidyn/internal/sdkmap"
 	"github.com/truora/minidyn/types"
 )
 
@@ -16,9 +17,9 @@ func mapAttributeValueToTypes(av *AttributeValue) *types.Item {
 	}
 
 	return &types.Item{
-		B:    av.B,
+		B:    sdkmap.CloneBinary(av.B),
 		BOOL: av.BOOL,
-		BS:   av.BS,
+		BS:   sdkmap.CloneBinarySet(av.BS),
 		L:    mapAttributeValueListToTypes(av.L),
 		M:    mapAttributeValueMapToTypes(av.M),
 		N:    av.N,
@@ -62,9 +63,9 @@ func mapTypesToAttributeValue(it *types.Item) *AttributeValue {
 	}
 
 	return &AttributeValue{
-		B:    it.B,
+		B:    sdkmap.CloneBinary(it.B),
 		BOOL: it.BOOL,
-		BS:   it.BS,
+		BS:   sdkmap.CloneBinarySet(it.BS),
 		L:    mapTypesListToAttributeValue(it.L),
 		M:    mapTypesMapToAttributeValue(it.M),
 		N:    it.N,
@@ -110,6 +111,7 @@ func toStringPtr(s string) *string {
 }
 
 // mapDDBAttributeMapToWire converts SDK v2 attribute maps to DynamoDB JSON wire values (e.g. CCF error payloads).
+// Binary values are not copied again: the SDK maps come from toSDKItem, which copied them (#498).
 func mapDDBAttributeMapToWire(m map[string]ddbtypes.AttributeValue) map[string]*AttributeValue {
 	if m == nil {
 		return nil

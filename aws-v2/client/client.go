@@ -408,12 +408,11 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 	}
 
 	load := func() core.QueryInput {
-		// the caller's input gets the default, as it always did (#460)
-		if input.ScanIndexForward == nil {
-			input.ScanIndexForward = aws.Bool(true)
-		}
+		query := mapDynamoToTypesQueryInput(input, req.Index)
+		// the default is applied to the request, never written into the caller's input (#460)
+		query.ScanIndexForward = input.ScanIndexForward == nil || *input.ScanIndexForward
 
-		return mapDynamoToTypesQueryInput(input, req.Index)
+		return query
 	}
 
 	// the page is mapped under the client lock, which a core that returns stored items needs

@@ -137,47 +137,58 @@ func TestSearchAnswersNoItemsAndNoKeyAsBefore(t *testing.T) {
 	require.Equal(t, []int32{1, 1}, []int32{qcount.Count, qcount.ScannedCount})
 }
 
-// A Query writes ScanIndexForward into the caller's input when the request sent none (#460). It does
-// so after the checks that come before the mapping, so a request that fails one of them leaves the
-// input as it was. Moving the operation must keep both.
-func TestQueryWritesScanIndexForwardIntoTheInputAfterTheFirstChecks(t *testing.T) {
+// A Query leaves the caller's input as it was (#460): with ScanIndexForward nil the default (ascending)
+// is applied to the request, never written back, and ScanIndexForward=false still reads descending.
+func TestQueryDoesNotWriteScanIndexForwardIntoTheInput(t *testing.T) {
 	client := setupClient(tableName)
 	ctx := context.Background()
 
 	require.NoError(t, ensurePokemonTable(client))
-	require.NoError(t, createPokemon(client, pokemon{ID: "001", Type: "grass", Name: "Bulbasaur"}))
+	require.NoError(t, ensurePokemonTypeIndex(client))
 
-	values := map[string]dynamodbtypes.AttributeValue{":id": &dynamodbtypes.AttributeValueMemberS{Value: "001"}}
-
-	in := &dynamodb.QueryInput{TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :id"), ExpressionAttributeValues: values}
-	_, err := client.Query(ctx, in)
-	require.NoError(t, err)
-	require.NotNil(t, in.ScanIndexForward)
-	require.True(t, *in.ScanIndexForward)
-
-	backwards := &dynamodb.QueryInput{
-		TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :id"),
-		ExpressionAttributeValues: values, ScanIndexForward: aws.Bool(false),
+	for _, id := range []string{"002", "001", "003"} {
+		require.NoError(t, createPokemon(client, pokemon{ID: id, Type: "grass", Name: "n" + id}))
 	}
-	_, err = client.Query(ctx, backwards)
-	require.NoError(t, err)
-	require.False(t, *backwards.ScanIndexForward)
 
-	// the table, the Limit and the empty maps are checked before the write
+	values := map[string]dynamodbtypes.AttributeValue{":t": &dynamodbtypes.AttributeValueMemberS{Value: "grass"}}
+	ids := func(out *dynamodb.QueryOutput) []string {
+		got := make([]string, 0, len(out.Items))
+		for _, item := range out.Items {
+			got = append(got, item["id"].(*dynamodbtypes.AttributeValueMemberS).Value)
+		}
+
+		return got
+	}
+
+	in := &dynamodb.QueryInput{
+		TableName: aws.String(tableName), IndexName: aws.String("by-type"),
+		KeyConditionExpression: aws.String("#t = :t"), ExpressionAttributeValues: values,
+		ExpressionAttributeNames: map[string]string{"#t": "type"},
+	}
+	out, err := client.Query(ctx, in)
+	require.NoError(t, err)
+	require.Nil(t, in.ScanIndexForward)
+	require.Equal(t, []string{"001", "002", "003"}, ids(out))
+
+	in.ScanIndexForward = aws.Bool(false)
+	out, err = client.Query(ctx, in)
+	require.NoError(t, err)
+	require.False(t, *in.ScanIndexForward)
+	require.Equal(t, []string{"003", "002", "001"}, ids(out))
+
+	// a request that fails before the mapping, or in core, leaves the input as it was too
 	for name, failing := range map[string]*dynamodb.QueryInput{
-		"missing table": {TableName: aws.String("missing"), KeyConditionExpression: aws.String("id = :id"), ExpressionAttributeValues: values},
-		"limit zero":    {TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :id"), ExpressionAttributeValues: values, Limit: aws.Int32(0)},
-		"empty values":  {TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :id"), ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{}},
+		"missing table": {TableName: aws.String("missing"), KeyConditionExpression: aws.String("#t = :t"), ExpressionAttributeValues: values},
+		"limit zero":    {TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :t"), ExpressionAttributeValues: values, Limit: aws.Int32(0)},
+		"empty values":  {TableName: aws.String(tableName), KeyConditionExpression: aws.String("id = :t"), ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{}},
 	} {
 		_, err = client.Query(ctx, failing)
 		require.Error(t, err, name)
 		require.Nil(t, failing.ScanIndexForward, name)
 	}
 
-	// a request that fails in core, after the write, keeps what was written
 	bad := &dynamodb.QueryInput{TableName: aws.String(tableName), KeyConditionExpression: aws.String("id ="), ExpressionAttributeValues: values}
 	_, err = client.Query(ctx, bad)
 	require.Error(t, err)
-	require.NotNil(t, bad.ScanIndexForward)
-	require.True(t, *bad.ScanIndexForward)
+	require.Nil(t, bad.ScanIndexForward)
 }

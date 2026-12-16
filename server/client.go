@@ -372,11 +372,6 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 	}
 
 	load := func() core.QueryInput {
-		// the caller's input gets the default, as it always did (#460)
-		if input.ScanIndexForward == nil {
-			input.ScanIndexForward = aws.Bool(true)
-		}
-
 		return core.QueryInput{
 			Index:                     req.Index,
 			ExpressionAttributeValues: mapAttributeValueMapToTypes(input.ExpressionAttributeValues),
@@ -390,7 +385,7 @@ func (c *Client) Query(ctx context.Context, input *QueryInput) (*QueryOutput, er
 			ConsistentRead:            req.ConsistentRead,
 			Limit:                     req.Limit,
 			LimitSet:                  req.LimitSet,
-			ScanIndexForward:          aws.ToBool(input.ScanIndexForward),
+			ScanIndexForward:          input.ScanIndexForward == nil || *input.ScanIndexForward,
 			Legacy: types.LegacyParameters{
 				ConditionalOperator: input.ConditionalOperator != "",
 				KeyConditions:       len(input.KeyConditions) > 0,

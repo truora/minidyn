@@ -408,11 +408,6 @@ func (fd *Client) Query(ctx context.Context, input *dynamodb.QueryInput, opt ...
 	}
 
 	load := func() core.QueryInput {
-		// the caller's input gets the default, as it always did (#460)
-		if input.ScanIndexForward == nil {
-			input.ScanIndexForward = aws.Bool(true)
-		}
-
 		return mapDynamoToTypesQueryInput(input, req.Index)
 	}
 

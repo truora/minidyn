@@ -359,15 +359,24 @@ func nilBinaryMember(av *Item) *ValueError {
 		}
 	}
 
+	// The lowest name reports, as at the top level; a name that sorts after it is not looked at.
+	var (
+		lowest string
+		found  *ValueError
+	)
+
 	for k, v := range av.M {
+		if found != nil && k > lowest {
+			continue
+		}
+
 		if ve := nilBinaryMember(v); ve != nil {
 			ve.prependKey(k)
-
-			return ve
+			lowest, found = k, ve
 		}
 	}
 
-	return nil
+	return found
 }
 
 // validateNested walks the elements of an L and the values of an M. It builds no path: an error
@@ -385,19 +394,30 @@ func validateNested(av *Item) *ValueError {
 		}
 	}
 
+	// The lowest name reports, as at the top level; a name that sorts after it is not looked at.
+	var (
+		lowest string
+		found  *ValueError
+	)
+
 	for k, v := range av.M {
+		if found != nil && k > lowest {
+			continue
+		}
+
 		if v == nil {
-			return &ValueError{kind: kindNullValue, attribute: k}
+			lowest, found = k, &ValueError{kind: kindNullValue, attribute: k}
+
+			continue
 		}
 
 		if ve := validateValue(v); ve != nil {
 			ve.prependKey(k)
-
-			return ve
+			lowest, found = k, ve
 		}
 	}
 
-	return nil
+	return found
 }
 
 // Local's texts for a duplicate member of a Number or Binary Set. A String Set lists its members.

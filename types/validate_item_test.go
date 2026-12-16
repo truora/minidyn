@@ -283,3 +283,57 @@ func TestValidateExpressionAttributeValuesReportsInAFixedOrder(t *testing.T) {
 		})
 	}
 }
+
+// Of several invalid values in a nested map, the one reported is the lowest-named at each level,
+// as at the top level (#500).
+func TestValidateItemMapReportsTheLowestNameInNestedMaps(t *testing.T) {
+	t.Parallel()
+
+	badNumber := func() *Item { return &Item{N: new("x")} }
+	emptySet := func() *Item { return &Item{SS: []*string{}} }
+
+	tests := map[string]struct {
+		item map[string]*Item
+		want string
+	}{
+		"map": {
+			item: map[string]*Item{"attr": {M: map[string]*Item{"a": badNumber(), "b": emptySet(), "c": badNumber()}}},
+			want: "path: attr.a",
+		},
+		"null binary set member": {
+			item: map[string]*Item{"attr": {M: map[string]*Item{"a": {BS: [][]byte{nil}}, "b": {BS: [][]byte{nil}}, "c": {BS: [][]byte{nil}}}}},
+			want: "path: attr.a",
+		},
+		"map in a list": {
+			item: map[string]*Item{"attr": {L: []*Item{{M: map[string]*Item{"b": emptySet(), "a": badNumber(), "c": emptySet()}}}}},
+			want: "path: attr[0].a",
+		},
+		"three levels": {
+			item: map[string]*Item{"top": {M: map[string]*Item{
+				"z": badNumber(),
+				"m": {M: map[string]*Item{
+					"y": badNumber(),
+					"k": {M: map[string]*Item{"q": emptySet(), "d": badNumber(), "r": emptySet()}},
+				}},
+				"n": {M: map[string]*Item{"a": badNumber()}},
+			}}},
+			want: "path: top.m.k.d",
+		},
+		"a null value": {
+			item: map[string]*Item{"attr": {M: map[string]*Item{"b": badNumber(), "a": nil, "c": nil}}},
+			want: "a is null",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for range 200 {
+				err := ValidateItemMap(tt.item)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.want)
+			}
+		})
+	}
+}

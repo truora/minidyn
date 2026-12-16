@@ -264,9 +264,6 @@ var knownDifferences = map[string]pin{
 	"legacy parameters/put with Expected, a comparison and OR":                  errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
 	"legacy parameters/put with Expected and a condition expression":            errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
 	"item parameters/put with a ConditionalOperator alone":                      errorWithEmptyOutput[dynamodb.PutItemOutput]("PutItem"),
-	"local secondary indexes/create with a local secondary index":               awsNeverReportsLSIItemCount(0),
-	"local secondary indexes/describe it":                                       awsNeverReportsLSIItemCount(0),
-	"local secondary indexes/describe after the puts":                           awsNeverReportsLSIItemCount(4),
 }
 
 const (
@@ -298,35 +295,6 @@ func nilTableName() pin {
 			copied := *s
 			copied.Message = a.Message
 			assert.Equal(t, *a, copied, "the errors are otherwise the same")
-		},
-	}
-}
-
-// awsNeverReportsLSIItemCount pins the description of a table with a local secondary index: aws-v2
-// never reports the ItemCount of the index (nil), while server reports the number of items the
-// index holds, serverCount. Nothing else of the descriptions differs.
-func awsNeverReportsLSIItemCount(serverCount int64) pin {
-	return pin{
-		why: "aws-v2 never reports the ItemCount of a local secondary index; server does",
-		check: func(t *testing.T, fromAWS, fromServer result) {
-			t.Helper()
-
-			assert.NoError(t, fromAWS.err)
-			assert.NoError(t, fromServer.err)
-
-			a, s := tableDescriptionOf(fromAWS.out), tableDescriptionOf(fromServer.out)
-			if !assert.NotNil(t, a) || !assert.NotNil(t, s) {
-				return
-			}
-
-			if assert.Len(t, a.LocalSecondaryIndexes, 1) && assert.Len(t, s.LocalSecondaryIndexes, 1) {
-				assert.Nil(t, a.LocalSecondaryIndexes[0].ItemCount)
-				assert.Equal(t, serverCount, aws.ToInt64(s.LocalSecondaryIndexes[0].ItemCount))
-				assert.NotNil(t, s.LocalSecondaryIndexes[0].ItemCount)
-
-				s.LocalSecondaryIndexes[0].ItemCount = nil
-				assert.Equal(t, a, s, "nothing else differs")
-			}
 		},
 	}
 }

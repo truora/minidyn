@@ -113,14 +113,15 @@ ADRs for the layers:
   When the reference minidyn follows and Local disagree:
   - Write a parity test that asserts each engine's behavior separately, so
     the harness checks the divergence on every run. Such a test needs no
-    `knownIssue` marker. #153 is the one entry that still carries one.
+    `knownIssue` marker. #153 (the `ExclusiveStartKey` at the bound) is the one entry that still carries one.
   - Record it under "Intentional divergences" in `e2e/README.md`, citing the
     record or, when there is none, the doc.
 - **Why:** users test code that will run against real DynamoDB. Local has
   quirks that real DynamoDB does not have, and the documentation is not always
   what the service does: on real DynamoDB the 1 MiB expression limit (#386, fixed
   in #468) is enforced and `CONVERT` (#338, fixed in #467) is not reserved, both
-  as on Local, and #153 has no fixed answer
+  as on Local, and #153 has no fixed answer (minidyn follows Local's
+  `LastEvaluatedKey` rule, #466)
   ([`docs/verification/real-dynamodb-2026-12-10.md`](verification/real-dynamodb-2026-12-10.md)).
 - **Check:** does any behavior that differs from Local cite a record or a doc
   and appear under "Intentional divergences"? Does it contradict a record?
@@ -606,7 +607,8 @@ ADRs for the layers:
     cannot store, then its size, each key attribute (present and of the declared
     type, the table's first), empty values and, for a Query, the key condition.
     It need not name an existing item (#258) and may sit on the inclusive bound
-    the walk ends at, which Local rejects but minidyn hands out (#153). An empty map
+    the walk ends at, which Local rejects and minidyn accepts (#153), though minidyn
+    no longer hands that key out on a table (#466). An empty map
     is not none: Local rejects it as invalid, so both front ends hand it to core (#277);
   - the `ProjectionExpression` of a Query or Scan (its syntax, then undeclared
     `#names`), before the key condition, then a map lookup or list index on a
@@ -1297,7 +1299,9 @@ ADRs for the layers:
     `knownIssue` markers, fuzzer restrictions (`e2e/fuzz_gen_test.go`) and
     `parity-surface` allowlist entries. The exception is an intentional
     divergence (D1): its test asserts each engine, and the one marker
-    that is kept (#153) stays.
+    that is kept (#153, the `ExclusiveStartKey` at the bound) stays. A Query's
+    `LastEvaluatedKey` follows Local (#466), except on an index over the table's
+    sort key.
   - Run the differential fuzzer (see `e2e/README.md`) when request handling,
     key encoding or validation order changes. Skip it after a rebase with no
     conflicts.

@@ -56,3 +56,39 @@ func testKeyConditionHashPlaceholder(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyConditionEnd(t *testing.T) {
+	aliases := map[string]string{"#s": "sk"}
+
+	cases := []struct {
+		expr    string
+		forward bool
+		want    string
+	}{
+		{"pk = :p AND sk <= :a", true, ":a"},
+		{"pk = :p AND sk <= :a", false, ""},
+		{"pk = :p AND sk >= :a", false, ":a"},
+		{"pk = :p AND sk >= :a", true, ""},
+		{"pk = :p AND :a >= sk", true, ":a"},
+		{"pk = :p AND :a <= sk", false, ":a"},
+		{"pk = :p AND #s <= :a", true, ":a"},
+		{"pk = :p AND sk BETWEEN :a AND :b", true, ":b"},
+		{"pk = :p AND sk BETWEEN :a AND :b", false, ":a"},
+		{"sk BETWEEN :a AND :b AND pk = :p", true, ":b"},
+		{"pk = :p AND (sk <= :a)", true, ":a"},
+		{"pk = :p AND (sk >= :a)", false, ":a"},
+		{"pk = :p AND sk < :a", true, ""},
+		{"pk = :p AND sk > :a", false, ""},
+		{"pk = :p AND sk = :a", true, ""},
+		{"pk = :p AND begins_with(sk, :a)", true, ""},
+		{"pk = :p", true, ""},
+		{"pk = :p AND other <= :a", true, ""},
+		{"pk = :p AND sk <= (", true, ""},
+	}
+
+	for _, tc := range cases {
+		got, ok := KeyConditionEnd(tc.expr, aliases, "sk", tc.forward)
+		require.Equal(t, tc.want != "", ok, "%s forward=%v", tc.expr, tc.forward)
+		require.Equal(t, tc.want, got, "%s forward=%v", tc.expr, tc.forward)
+	}
+}

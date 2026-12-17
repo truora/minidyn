@@ -15,8 +15,9 @@ import (
 // Paging a Query with Limit, feeding each LastEvaluatedKey back as the ExclusiveStartKey, must
 // not fail and must read the same items as the unpaged Query, on DynamoDB Local and on minidyn.
 // Only the union of the items and the absence of errors are compared, not the page boundaries:
-// Local leaves out the LastEvaluatedKey of a page that ends on the inclusive end of the range
-// and minidyn returns it (#153), so minidyn may read one more, empty, page.
+// the engines may differ in the pages they make at the end of a range on an index, where
+// minidyn keeps a LastEvaluatedKey that Local leaves out (#466), so minidyn may read one more,
+// empty, page.
 
 func TestE2E_StartKeyPagingRoundTrip(t *testing.T) {
 	for _, typ := range []dynamodbtypes.ScalarAttributeType{

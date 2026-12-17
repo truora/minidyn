@@ -299,11 +299,8 @@ func TestE2E_FuzzFindings(t *testing.T) {
 			},
 		},
 		{
-			// Intentional divergence (#153, closed): DynamoDB Local omits LastEvaluatedKey when a
-			// full page ends on the sort key range bound; minidyn returns it, as documented for
-			// DynamoDB. See "Intentional divergences" in e2e/README.md.
-			name:       "QueryLimitEndsAtRangeEnd",
-			knownIssue: "#153",
+			// minidyn omits LastEvaluatedKey when the page ends on the range bound, as Local does (#466).
+			name: "QueryLimitEndsAtRangeEnd",
 			fn: func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()

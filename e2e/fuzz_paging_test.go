@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -18,10 +17,10 @@ import (
 )
 
 // The "page until empty" operation of the differential fuzzer: a Query or Scan with a small
-// Limit, resumed with each page's LastEvaluatedKey until there is none. The single-call Query
-// operation can't combine Limit with a range condition (#153, see Query in fuzz_gen_test.go),
-// so paging that ends on a range bound is covered here, on the table, the local index and the
-// global index, in both directions.
+// Limit, resumed with each page's LastEvaluatedKey until there is none. It covers paging that
+// ends on a range bound, on the table, the local index and the global index, in both
+// directions, comparing whole walks; the single-call Query operation (fuzz_gen_test.go) also
+// combines Limit with a range condition, as a table Query matches Local page by page (#466).
 //
 // A walk is compared as a whole (fuzzWalk.compare). For each engine, the pages must obey
 // Limit, the walk must end, and the union of the pages must equal the unpaged result. Across
@@ -45,7 +44,7 @@ type fuzzWalk struct {
 	tieAttr string
 	// scan: the order is unspecified, so items are compared as a set.
 	scan bool
-	// rangeCond: the key condition has a sort key condition (#153 applies).
+	// rangeCond: the key condition has a sort key condition (the end of the range, #466).
 	rangeCond bool
 	// filtered: the walk has a FilterExpression, so a page can be short without being the last.
 	filtered bool
@@ -259,14 +258,15 @@ func keyNames(e traceEntry) []string {
 // comparePageShapes is the comparison of the walks whose page contents are unordered (a Scan or
 // an index Query): the engines must make the same number of pages, and each page's
 // LastEvaluatedKey must have the same attribute names (a table key and index key for an index).
-// The differences allowed are the documented ones of #153: the extra empty page of an index
-// Query that ends on its range bound (extraEmptyPage), and the loss of Local (lostTied): its
+// The differences allowed are the documented ones of #466, on an index: the extra empty page
+// of a Query of an index over the table's sort key that ends on its range bound
+// (extraEmptyPage), and the loss of Local (lostTied): its
 // walk ends early, so minidyn may make more pages. In both, the key shapes are compared up to
 // Local's last page, which has no key.
 func (w fuzzWalk) comparePageShapes(m, l []traceEntry, lostTied bool) string {
 	n := len(l)
 
-	if w.tieAttr != "" && w.extraEmptyPage(m, l) {
+	if w.tieAttr == "sk" && w.extraEmptyPage(m, l) {
 		n--
 	} else if lostTied {
 		if len(m) < len(l) {
@@ -423,8 +423,10 @@ func (w fuzzWalk) canon(items []any) []any {
 	}
 }
 
-// extraEmptyPage reports whether minidyn's pages m are Local's l plus the documented #153 extra
-// page: the walk has a key condition with a range, minidyn's last page is empty and has no key,
+// extraEmptyPage reports whether minidyn's pages m are Local's l plus the documented #466 extra
+// page, which only an index over the table's sort key has (Local omits the key at the bound
+// there and minidyn keeps it): the walk has a key condition with a range, minidyn's last page
+// is empty and has no key,
 // the page before it has a key where Local's last page has none, and that page is full, as it
 // stopped at Limit: Limit items without a filter, Limit scanned items with one.
 func (w fuzzWalk) extraEmptyPage(m, l []traceEntry) bool {
@@ -446,22 +448,11 @@ func (w fuzzWalk) extraEmptyPage(m, l []traceEntry) bool {
 	return len(itemsOf(full)) == w.limit
 }
 
-// comparePages compares the pages of a table Query one to one. The only difference allowed is
-// the documented one at the end of the sort key range (#153, e2e/README.md "Intentional
-// divergences"): a full last page ends on the inclusive bound, where DynamoDB Local returns
-// no LastEvaluatedKey and minidyn does, followed by one more page without items or key. In
-// that case minidyn's last page is compared without its key and the extra page is dropped;
-// the extra page must be empty and end the walk, so nothing else can hide in it.
+// comparePages compares the pages of a table Query one to one. No difference is allowed: since
+// #466 minidyn returns the same LastEvaluatedKey as DynamoDB Local on a table, also at the end
+// of the sort key range.
 func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 	m, l := minidyn[1:], local[1:]
-
-	if w.extraEmptyPage(m, l) {
-		full := m[len(m)-2]
-		m = append([]traceEntry(nil), m[:len(m)-1]...)
-		stripped := maps.Clone(respOf(full))
-		delete(stripped, "LastEvaluatedKey")
-		m[len(m)-1] = traceEntry{Op: full.Op, Status: full.Status, Response: stripped}
-	}
 
 	if len(m) != len(l) {
 		return fmt.Sprintf("minidyn made %d pages, dynamodb-local %d\nminidyn:        %s\ndynamodb-local: %s",
@@ -478,8 +469,9 @@ func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 	return ""
 }
 
-// localLostTiedItems reports whether Local's walk of an index ended early in the way e2e/README.md
-// describes under #153: a full last page ends on the inclusive end of the sort key range, Local
+// localLostTiedItems reports whether Local's walk of the GSI over the table's sort key (tieAttr
+// "sk", the only index where Local loses tied items) ended early in the way e2e/README.md
+// describes under #466: a full last page ends on the inclusive end of the sort key range, Local
 // returns no LastEvaluatedKey, and items that share that index key with the last item, and
 // follow it, were never read. What it accepts: the walk has a key sort condition, Local's
 // last page is full (Limit items, or Limit scanned items on a filtered walk), every item Local returned is in the unpaged result, and every missing
@@ -494,7 +486,7 @@ func (w fuzzWalk) comparePages(minidyn, local []traceEntry) string {
 //
 // #224 tracks checking this behavior against real DynamoDB.
 func (w fuzzWalk) localLostTiedItems(unpaged []any, pages [][]any, lastScanned int) bool {
-	if w.tieAttr == "" || !w.rangeCond || len(pages) == 0 {
+	if w.tieAttr != "sk" || !w.rangeCond || len(pages) == 0 {
 		return false
 	}
 

@@ -6,10 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/stretchr/testify/require"
 )
 
 // Parity for what DynamoDB rejects in an expression without reading an item (#338): a function
@@ -461,34 +459,4 @@ func itemSuffix(withItem bool) string {
 	}
 
 	return "Empty"
-}
-
-// CONVERT is on the list of reserved words in the DynamoDB documentation, and DynamoDB Local does
-// not reject it, as a name or at any step of a path (the other 571 words of the list are rejected
-// by both). minidyn follows the documentation (D1), listed in e2e/README.md.
-func TestE2E_ConvertIsReservedOnlyInMinidyn(t *testing.T) {
-	run := func(t *testing.T, client *dynamodb.Client) string {
-		t.Helper()
-		ctx := context.Background()
-
-		fuzzSetup(ctx, t, client)
-
-		table := fuzzTable
-		_, err := client.PutItem(ctx, &dynamodb.PutItemInput{
-			TableName: &table, Item: fuzzKey("a", "1"),
-			ConditionExpression:       aws.String("a.convert = :v"),
-			ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{":v": fzS("x")},
-		})
-
-		return fuzzErrString(err)
-	}
-
-	t.Run("minidyn", func(t *testing.T) {
-		require.Contains(t, run(t, newTracedSDKClient(t, setupMinidynEndpoint(t), &traceRecorder{})),
-			"Invalid ConditionExpression: Attribute name is a reserved keyword; reserved keyword: convert")
-	})
-
-	t.Run("dynamodb-local", func(t *testing.T) {
-		require.Contains(t, run(t, newTracedSDKClient(t, setupDynamoDBLocalEndpoint(t), &traceRecorder{})), "ConditionalCheckFailedException")
-	})
 }

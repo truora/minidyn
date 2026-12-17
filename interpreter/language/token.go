@@ -178,7 +178,6 @@ var (
 		"CONSTRUCTOR":    true,
 		"CONSUMED":       true,
 		"CONTINUE":       true,
-		"CONVERT":        true,
 		"COPY":           true,
 		"CORRESPONDING":  true,
 		"COUNT":          true,

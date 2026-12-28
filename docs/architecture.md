@@ -1251,6 +1251,10 @@ ADRs for the layers:
     (Local's text plus detail), and `errors.Is(err, ErrIndexKeySize)` holds.
   - `LastEvaluatedKey` holds every attribute of the index key and of the
     table key.
+  - A page of a Query or Scan stops at `Limit` or after the item that brings
+    what it read to 1 MiB (`core/page_size.go`, #466,
+    [ADR](adr/2026-12-28-stop-a-page-at-1-mib.md)), before the filter. An index
+    weighs its entries, as it is billed.
 - **Why:** keys must sort the way DynamoDB sorts them, and two different keys
   must never collide.
 - **Check:** does new code split, parse or concatenate key strings instead of

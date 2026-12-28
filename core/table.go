@@ -2164,9 +2164,9 @@ func checkStartKeyNumbers(start map[string]*types.Item) error {
 // compares numbers by value, with the interpreter minidyn evaluates its own conditions with
 // (D6: the parse is cached).
 //
-// DynamoDB Local also rejects, on the table, a start key equal to the inclusive bound the walk
-// ends at, though it never returns one: nor does minidyn since #466. Such a key is still
-// accepted (#153), and the page after it is empty.
+// On the table, a start key equal to the inclusive bound the walk ends at is rejected too, in
+// the direction of the walk (#153, #466): no page hands it out, and nothing is left to read after
+// it. DynamoDB Local and real DynamoDB agree. An index accepts it and gives an empty page.
 func (t *Table) checkStartKeyCondition(input QueryInput) error {
 	if input.Scan || input.KeyConditionExpression == "" {
 		return nil
@@ -2184,7 +2184,7 @@ func (t *Table) checkStartKeyCondition(input QueryInput) error {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
-	if !matched {
+	if !matched || (input.Index == "" && t.endsOnBound(&input, nil, input.ExclusiveStartKey)) {
 		return validationError(msgStartKeyPredicate, startKeyDetail(input.Index,
 			"key condition", input.KeyConditionExpression)...)
 	}

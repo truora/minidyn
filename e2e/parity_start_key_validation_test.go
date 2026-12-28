@@ -305,11 +305,9 @@ func TestE2E_StartKeyValidation(t *testing.T) { //nolint:gocognit // one table o
 			},
 		},
 		{
-			// Local rejects a start key equal to the inclusive bound the walk ends at, as nothing
-			// is left to read after it. It never returns one on a table, and neither does minidyn
-			// since #466, but minidyn accepts the key when it is sent (#153).
-			name:       "TableRangePredicateAtBound",
-			knownIssue: "#153",
+			// A start key equal to the inclusive bound the walk ends at is rejected, as nothing is
+			// left to read after it (#153, #466).
+			name: "TableRangePredicateAtBound",
 			fn: func(ctx context.Context, t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				skSetup(ctx, t, client)

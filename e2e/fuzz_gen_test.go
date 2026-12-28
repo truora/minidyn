@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand/v2"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -746,26 +745,14 @@ func (g *fuzzGen) query() fuzzOp {
 }
 
 // exclusiveStartKey sometimes resumes a table query after a key, which need not belong to an
-// item. With a range condition the key can fall outside it, which DynamoDB rejects (#171).
-//
-// Outside known mode it avoids a key equal to a value of the key condition: on the inclusive
-// bound a walk ends at, DynamoDB Local rejects the key where minidyn accepts it (#153). minidyn
-// no longer hands that key out as a LastEvaluatedKey of a table (#466).
+// item. With a range condition the key can fall outside it, or sit on the inclusive bound the
+// walk ends at, which DynamoDB Local rejects (#171, #153).
 func (g *fuzzGen) exclusiveStartKey(in *dynamodb.QueryInput, e *fuzzExpr, pk dynamodbtypes.AttributeValue) {
 	if !g.chance(0.4) {
 		return
 	}
 
 	sk := g.skValue()
-
-	if !g.known {
-		for _, v := range e.values {
-			// By value: 0.5 and 0.50 are one number.
-			if reflect.TypeOf(v) == reflect.TypeOf(sk) && compareKeyValues(v, sk) == 0 {
-				return
-			}
-		}
-	}
 
 	in.ExclusiveStartKey = map[string]dynamodbtypes.AttributeValue{"pk": pk, "sk": sk}
 }

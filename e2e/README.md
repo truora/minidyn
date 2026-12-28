@@ -156,9 +156,8 @@ minidyn does today; the fixes are tracked in #463 to #472.
 
 DynamoDB Local is the parity reference, but where it disagrees with the
 documented behavior of DynamoDB, minidyn follows DynamoDB. Each divergence has
-a test that checks it on every run. Except for the `ExclusiveStartKey` of #153,
-which still carries a `knownIssue` marker (see the end of this section), the test
-asserts each engine's behavior separately:
+a test that checks it on every run. The test asserts each engine's behavior
+separately:
 
 - **#508, a request without a `TableName`** (`nilTableName` in
   `server/differential_test.go`). The AWS SDK v2 client never sends a request
@@ -313,13 +312,13 @@ asserts each engine's behavior separately:
   No answer is fixed, so minidyn's merge stays. Records:
   [R2OrderBatchGetARN](../docs/verification/real-dynamodb-2026-12-10/R2OrderBatchGetARN.json.gz),
   [CapTableARNAndNameInBatch](../docs/verification/real-dynamodb-2026-12-10/CapTableARNAndNameInBatch.json.gz).
-- **#153 and #466, the end of the sort key range**
-  (`TestE2E_StartKeyValidation/TableRangePredicateAtBound`). Two divergences
-  remain.
-  - `ExclusiveStartKey` at the bound (#153): Local rejects, on a table, a start
-    key equal to the inclusive end of the sort key range in the direction of the
-    walk, as nothing is left to read after it. minidyn accepts it and returns an
-    empty page, so a paging loop never fails on a key it was given.
+- **#466, the end of the sort key range.** One divergence remains, the
+  `LastEvaluatedKey` on an index. The `ExclusiveStartKey` at the bound (#153,
+  `TestE2E_StartKeyRangeEnd`) is no divergence: on a table a start key equal to
+  the inclusive end of the sort key range in the direction of the walk is
+  rejected with `The provided starting key does not match the range key
+  predicate`, as on Local and real DynamoDB, and an index accepts it. (With `=`
+  minidyn follows Local, which accepts the key.)
   - `LastEvaluatedKey` on an index over the table's sort key (#466): on every
     other `Query` minidyn follows Local: on a table it omits the key when the last
     item read (filtered or not) equals the inclusive end of the sort key range in
@@ -1026,12 +1025,8 @@ its entry says, and fails if either changes. If one fails, minidyn has stopped
 following DynamoDB's documented behavior, or Local changed: fix minidyn, don't
 loosen the test.
 
-#153 works the other way. Its `ExclusiveStartKey` case compares the two engines
-and fails because they differ, so it keeps `knownIssue: "#153"` even though the
-issue is closed.
-The harness treats the marker like any other: a skip links to the issue. If that
-test ever reports that the issue "appears FIXED", minidyn has stopped following
-DynamoDB's documented behavior: fix minidyn, don't remove the marker.
+No marker is kept for the `ExclusiveStartKey` at the bound (#153): minidyn
+rejects it as Local does, so `TableRangePredicateAtBound` passes.
 
 ## Finding new gaps
 

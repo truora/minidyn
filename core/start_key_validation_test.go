@@ -177,8 +177,9 @@ func TestSearchData_startKeyRangePredicate(t *testing.T) {
 
 	// Probed against DynamoDB Local in both directions. A start key at the inclusive bound the
 	// walk ends at (<= or the upper bound of BETWEEN going forward, >= or its lower bound going
-	// backward) is accepted, though Local rejects it (#153): it gives an empty page. No
-	// page hands that key out on a table (#466); an index's can.
+	// backward) is rejected as Local does (#153, #466): no page hands that key out on a table, as
+	// nothing is left to read after it. An index accepts it and gives an empty page. Real
+	// DynamoDB agrees (R2PageHandout, R2PageTable*).
 	cases := []struct {
 		name     string
 		cond     string
@@ -189,23 +190,23 @@ func TestSearchData_startKeyRangePredicate(t *testing.T) {
 		{"> and start below", "pk = :p AND sk > :s", "a", skPredicateMsg, skPredicateMsg},
 		{"> and start equal", "pk = :p AND sk > :s", "b", skPredicateMsg, skPredicateMsg},
 		{"> and start above", "pk = :p AND sk > :s", "c", "", ""},
-		{">= and start equal", "pk = :p AND sk >= :s", "b", "", ""},
+		{">= and start equal", "pk = :p AND sk >= :s", "b", "", skPredicateMsg},
 		{">= and start below", "pk = :p AND sk >= :s", "a", skPredicateMsg, skPredicateMsg},
 		{">= and start above", "pk = :p AND sk >= :s", "c", "", ""},
 		{"< and start above", "pk = :p AND sk < :s", "c", skPredicateMsg, skPredicateMsg},
 		{"< and start equal", "pk = :p AND sk < :s", "b", skPredicateMsg, skPredicateMsg},
 		{"< and start below", "pk = :p AND sk < :s", "a", "", ""},
 		{"<= and start above", "pk = :p AND sk <= :s", "c", skPredicateMsg, skPredicateMsg},
-		{"<= and start equal", "pk = :p AND sk <= :s", "b", "", ""},
+		{"<= and start equal", "pk = :p AND sk <= :s", "b", skPredicateMsg, ""},
 		{"<= and start below", "pk = :p AND sk <= :s", "a", "", ""},
-		{"operands reversed, <=", "pk = :p AND :s >= sk", "b", "", ""},
-		{"operands reversed, >=", "pk = :p AND :s <= sk", "b", "", ""},
+		{"operands reversed, <=", "pk = :p AND :s >= sk", "b", skPredicateMsg, ""},
+		{"operands reversed, >=", "pk = :p AND :s <= sk", "b", "", skPredicateMsg},
 		{"= and another start", "pk = :p AND sk = :s", "a", skPredicateMsg, skPredicateMsg},
 		{"= and start equal", "pk = :p AND sk = :s", "b", "", ""},
 		{"between and start below", "pk = :p AND sk BETWEEN :s AND :t", "a", skPredicateMsg, skPredicateMsg},
-		{"between and start at the lower bound", "pk = :p AND sk BETWEEN :s AND :t", "b", "", ""},
+		{"between and start at the lower bound", "pk = :p AND sk BETWEEN :s AND :t", "b", "", skPredicateMsg},
 		{"between and start inside", "pk = :p AND sk BETWEEN :s AND :t", "c", "", ""},
-		{"between and start at the upper bound", "pk = :p AND sk BETWEEN :s AND :t", "d", "", ""},
+		{"between and start at the upper bound", "pk = :p AND sk BETWEEN :s AND :t", "d", skPredicateMsg, ""},
 		{"between and start above", "pk = :p AND sk BETWEEN :s AND :t", "e", skPredicateMsg, skPredicateMsg},
 		{"begins_with and start outside", "pk = :p AND begins_with(sk, :s)", "a", skPredicateMsg, skPredicateMsg},
 		{"begins_with and start inside", "pk = :p AND begins_with(sk, :s)", "bb", "", ""},
@@ -315,7 +316,7 @@ func TestSearchData_startKeyOnLocalIndex(t *testing.T) {
 		{"wrong type before empty", q, skItem{"pk": skS("p"), "sk": skS(""), "l": skN("1")}, skTypeMsg},
 		{"index range predicate, start below", skLSIQuery("pk = :p AND l > :s", skItem{":s": skS("2")}), skLSIKey("c", "1"), skPredicateMsg},
 		{"index range predicate, start above", skLSIQuery("pk = :p AND l > :s", skItem{":s": skS("2")}), skLSIKey("a", "3"), ""},
-		// The bound its walk ends at is accepted, as on the table (#153).
+		// An index accepts the bound its walk ends at, unlike the table (#153, #466).
 		{"index range predicate, start at the upper bound going forward", skLSIQuery("pk = :p AND l <= :s", skItem{":s": skS("2")}), skLSIKey("b", "2"), ""},
 		{
 			"index range predicate, another partition", skLSIQuery("pk = :p AND l > :s", skItem{":s": skS("2")}),

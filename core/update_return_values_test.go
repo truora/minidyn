@@ -181,9 +181,9 @@ func TestUpdateUpdatedValuesPaths(t *testing.T) {
 			wantOld: []string{"n", "s", "set"}, wantNew: []string{"created", "n", "set"},
 		},
 		{
-			name: "nested set returns top level attribute", expr: "SET m.n = :one", wantOld: []string{"m"}, wantNew: []string{"m"},
+			name: "nested set returns only the written path", expr: "SET m.n = :one", wantOld: []string{"m"}, wantNew: []string{"m"},
 			checkNew: func(c *require.Assertions, out map[string]*types.Item) {
-				c.Len(out["m"].M, 2)
+				c.Equal([]string{"n"}, sortedKeys(out["m"].M))
 			},
 		},
 		{name: "nested set creating key", expr: "SET m.fresh = :str", wantOld: nil, wantNew: []string{"m"}},
@@ -223,6 +223,45 @@ func TestUpdateUpdatedValuesPaths(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The written paths of the elements of a list share its entry in the answer, which keeps the order
+// of the list, and nothing in the answer is the stored value (#465).
+func TestUpdateUpdatedValuesNestedInListElements(t *testing.T) {
+	c := require.New(t)
+
+	element := func(a, b string) *types.Item {
+		return &types.Item{M: map[string]*types.Item{"a": {S: aws.String(a)}, "b": {S: aws.String(b)}}}
+	}
+	base := updatedValuesItem()
+	base["l"] = &types.Item{L: []*types.Item{element("a0", "b0"), element("a1", "b1"), element("a2", "b2"), {L: []*types.Item{{S: aws.String("x")}, {S: aws.String("y")}}}}}
+
+	table, err := createPokemonTable()
+	c.NoError(err)
+
+	_, err = table.Put(&types.PutItemInput{Item: base, TableName: &table.Name})
+	c.NoError(err)
+
+	key := map[string]*types.Item{"id": {S: aws.String("a")}, "name": {S: aws.String("b")}}
+	out, err := table.Update(&types.UpdateItemInput{
+		TableName: &table.Name, Key: key, ReturnValues: aws.String("UPDATED_NEW"),
+		UpdateExpression:          "SET l[3][1] = :v, l[2].a = :v, l[0].b = :v, l[2].b = :v",
+		ExpressionAttributeValues: map[string]*types.Item{":v": {S: aws.String("new")}},
+	})
+	c.NoError(err)
+
+	updated := &types.Item{S: aws.String("new")}
+	c.Equal(map[string]*types.Item{"l": {L: []*types.Item{
+		{M: map[string]*types.Item{"b": updated}},
+		{M: map[string]*types.Item{"a": updated, "b": updated}},
+		{L: []*types.Item{updated}},
+	}}}, out)
+
+	*out["l"].L[0].M["b"].S = "changed"
+
+	stored, err := table.GetItem(key, nil, nil)
+	c.NoError(err)
+	c.Equal("new", *stored.Stored["l"].L[0].M["b"].S)
 }
 
 // The ReturnValues enums: absent or empty means the default; values are case sensitive.

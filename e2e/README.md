@@ -373,6 +373,15 @@ separately:
 
   **Real DynamoDB (2026-12-28):** does the same as minidyn. Record:
   [R4IntegerValues](../docs/verification/real-dynamodb-2026-12-10/R4IntegerValues.json.gz).
+- **`UPDATED_OLD` and `UPDATED_NEW` of a write to a nested path**
+  (`TestE2E_UpdatedValuesNestedDivergence`, #465). minidyn returns only the
+  written paths: `SET m.a.b = :v` returns `{m: {a: {b}}}`, and a list holds only
+  the written elements, in list order. DynamoDB Local returns the whole
+  top-level attribute. The fuzzer asks for neither on a nested write.
+
+  **Real DynamoDB (2026-12-10, #224):** does the same as minidyn. Records:
+  [R2WriteUpdatedValues](../docs/verification/real-dynamodb-2026-12-10/R2WriteUpdatedValues.json.gz),
+  [ItemUpdatedValuesNested](../docs/verification/real-dynamodb-2026-12-10/ItemUpdatedValuesNested.json.gz).
 - **Trailing zeros in numbers** (`TestE2E_NumberPrecision/TrailingZerosAreTrimmed`).
   DynamoDB Local keeps the `BigDecimal` scale in arithmetic and the text as
   sent in the values `UpdateItem` writes and inside lists and maps:

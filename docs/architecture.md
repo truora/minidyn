@@ -113,7 +113,7 @@ ADRs for the layers:
   When the reference minidyn follows and Local disagree:
   - Write a parity test that asserts each engine's behavior separately, so
     the harness checks the divergence on every run. Such a test needs no
-    `knownIssue` marker. #153 (the `ExclusiveStartKey` at the bound) is the one entry that still carries one.
+    `knownIssue` marker. No entry needs one since #466 (#153, the `ExclusiveStartKey` at the bound, was the last).
   - Record it under "Intentional divergences" in `e2e/README.md`, citing the
     record or, when there is none, the doc.
 - **Why:** users test code that will run against real DynamoDB. Local has
@@ -606,9 +606,10 @@ ADRs for the layers:
     key condition and before the index checks below and `Select`: a number it
     cannot store, then its size, each key attribute (present and of the declared
     type, the table's first), empty values and, for a Query, the key condition.
-    It need not name an existing item (#258) and may sit on the inclusive bound
-    the walk ends at, which Local rejects and minidyn accepts (#153), though minidyn
-    no longer hands that key out on a table (#466). An empty map
+    It need not name an existing item (#258). On a table it must not sit on the
+    inclusive bound the walk ends at (`endsOnBound`): Local and real DynamoDB reject it
+    with the predicate text, and no page hands it out (#153, #466); an index accepts it
+    and returns an empty page. An empty map
     is not none: Local rejects it as invalid, so both front ends hand it to core (#277);
   - the `ProjectionExpression` of a Query or Scan (its syntax, then undeclared
     `#names`), before the key condition, then a map lookup or list index on a
@@ -1250,6 +1251,10 @@ ADRs for the layers:
     (Local's text plus detail), and `errors.Is(err, ErrIndexKeySize)` holds.
   - `LastEvaluatedKey` holds every attribute of the index key and of the
     table key.
+  - A page of a Query or Scan stops at `Limit` or after the item that brings
+    what it read to 1 MiB (`core/page_size.go`, #466,
+    [ADR](adr/2026-12-28-stop-a-page-at-1-mib.md)), before the filter. An index
+    weighs its entries, as it is billed.
 - **Why:** keys must sort the way DynamoDB sorts them, and two different keys
   must never collide.
 - **Check:** does new code split, parse or concatenate key strings instead of
@@ -1298,10 +1303,9 @@ ADRs for the layers:
   - Parity tests are never weakened. When an issue is fixed, remove its
     `knownIssue` markers, fuzzer restrictions (`e2e/fuzz_gen_test.go`) and
     `parity-surface` allowlist entries. The exception is an intentional
-    divergence (D1): its test asserts each engine, and the one marker
-    that is kept (#153, the `ExclusiveStartKey` at the bound) stays. A Query's
-    `LastEvaluatedKey` follows Local (#466), except on an index over the table's
-    sort key.
+    divergence (D1): its test asserts each engine. A Query's `LastEvaluatedKey`
+    and the `ExclusiveStartKey` at the bound follow Local (#466), except
+    the `LastEvaluatedKey` on an index over the table's sort key.
   - Run the differential fuzzer (see `e2e/README.md`) when request handling,
     key encoding or validation order changes. Skip it after a rebase with no
     conflicts.

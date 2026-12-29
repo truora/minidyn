@@ -2164,9 +2164,9 @@ func checkStartKeyNumbers(start map[string]*types.Item) error {
 // compares numbers by value, with the interpreter minidyn evaluates its own conditions with
 // (D6: the parse is cached).
 //
-// DynamoDB Local also rejects, on the table, a start key equal to the inclusive bound the walk
-// ends at, though it never returns one: nor does minidyn since #466. Such a key is still
-// accepted (#153), and the page after it is empty.
+// On the table, a start key equal to the inclusive bound the walk ends at is rejected too, in
+// the direction of the walk (#153, #466): no page hands it out, and nothing is left to read after
+// it. DynamoDB Local and real DynamoDB agree. An index accepts it and gives an empty page.
 func (t *Table) checkStartKeyCondition(input QueryInput) error {
 	if input.Scan || input.KeyConditionExpression == "" {
 		return nil
@@ -2184,7 +2184,7 @@ func (t *Table) checkStartKeyCondition(input QueryInput) error {
 		return types.NewError("ValidationException", err.Error(), nil)
 	}
 
-	if !matched {
+	if !matched || (input.Index == "" && t.endsOnBound(&input, nil, input.ExclusiveStartKey)) {
 		return validationError(msgStartKeyPredicate, startKeyDetail(input.Index,
 			"key condition", input.KeyConditionExpression)...)
 	}
@@ -2869,6 +2869,8 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 		count   int64
 		scanned = int64(skip)
 		read    readTrace
+		size    int
+		more    bool
 	)
 
 	for pos := skip; pos < len(sortedKeys); pos++ {
@@ -2907,17 +2909,29 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 			if input.TrackRead {
 				read.add(&input, index, keyItem)
 			}
+
+			size += readSize(&input, index, keyItem)
 		}
 
 		if shouldBreakPage(count, limit) {
 			break
 		}
+
+		if size >= pageSizeLimit {
+			more, err = t.itemFollows(input, index, segment, sortedKeys, pos+1)
+			if err != nil {
+				return SearchResult{}, err
+			}
+
+			break
+		}
 	}
 
 	// A page that Limit stops has a next page, as in DynamoDB Local (#153, #466), except where
-	// the last item read ends a table Query's range.
+	// the last item read ends a table Query's range. One that its size stops has a next page when
+	// another item follows.
 	var lastKey map[string]*types.Item
-	if shouldReturnNextKey(last, count, scanned, limit, sortedKeysSize) && !t.endsOnBound(&input, index, last) {
+	if more || (shouldReturnNextKey(last, count, scanned, limit, sortedKeysSize) && !t.endsOnBound(&input, index, last)) {
 		lastKey = t.getLastKey(last, index)
 	}
 

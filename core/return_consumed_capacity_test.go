@@ -22,94 +22,45 @@ func TestValidateReturnConsumedCapacity(t *testing.T) {
 	}
 }
 
-// PutItem and DeleteItem reject an invalid mode, which Local never checks, only after the condition's
-// own problems, the names and values it does not use, and the condition itself, right before the
-// write (#243).
-func TestPutAndDeleteReturnConsumedCapacityIsTheLastCheck(t *testing.T) {
-	table := orderTable(t)
-	item := map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}}
-	key := map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}}
-	unused := map[string]*types.Item{":u": {S: new("y")}}
-	badMode := new("FOO")
-
-	_, err := table.Put(&types.PutItemInput{
-		TableName: &table.Name, Item: item, ConditionExpression: new("attribute_not_exists(id)"),
-		ExpressionAttributeValues: unused, ReturnConsumedCapacity: badMode,
-	})
-	require.ErrorContains(t, err, unusedValueText)
-
-	_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: item, ConditionExpression: new("n = "), ReturnConsumedCapacity: badMode})
-	require.ErrorContains(t, err, "Invalid ConditionExpression: Syntax error")
-
-	_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: item, ReturnConsumedCapacity: badMode})
-	require.ErrorContains(t, err, "'FOO' at 'returnConsumedCapacity'")
-	require.Empty(t, table.Data, "a rejected put writes nothing")
-
-	_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: item})
-	require.NoError(t, err)
-
-	_, err = table.Delete(&types.DeleteItemInput{
-		TableName: &table.Name, Key: key, ConditionExpression: new("attribute_exists(id)"),
-		ExpressionAttributeValues: unused, ReturnConsumedCapacity: badMode,
-	})
-	require.ErrorContains(t, err, unusedValueText)
-
-	_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: key, ReturnConsumedCapacity: badMode})
-	require.ErrorContains(t, err, "'FOO' at 'returnConsumedCapacity'")
-	require.Len(t, table.Data, 1, "a rejected delete removes nothing")
-}
-
-// DynamoDB Local does not report an invalid ReturnConsumedCapacity at all, so minidyn rejects it, as
-// the docs say, only when nothing else in the request fails: a failing condition, or an update that
-// fails when it is evaluated, is reported instead, and a rejected write leaves the item as it was.
-func TestReturnConsumedCapacityIsRejectedRightBeforeTheWrite(t *testing.T) {
+// PutItem, UpdateItem and DeleteItem reject an invalid mode ahead of everything else in the request,
+// and a rejected write leaves the table as it was (#463).
+func TestReturnConsumedCapacityIsRejectedBeforeTheRestOfTheWrite(t *testing.T) {
 	table := orderTable(t)
 	item := map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}}
 	key := map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}}
 	badMode := new("FOO")
 	failing := new("attribute_not_exists(id)")
+	unused := map[string]*types.Item{":u": {S: new("y")}}
+	const rejected = "'FOO' at 'returnConsumedCapacity'"
 
-	_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: item})
+	_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: item, ReturnConsumedCapacity: badMode})
+	require.ErrorContains(t, err, rejected)
+	require.Empty(t, table.Data, "a rejected put writes nothing")
+
+	_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: item})
 	require.NoError(t, err)
 
 	_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: item, ConditionExpression: failing, ReturnConsumedCapacity: badMode})
-	require.ErrorContains(t, err, "The conditional request failed")
+	require.ErrorContains(t, err, rejected)
 
-	_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: key, ConditionExpression: failing, ReturnConsumedCapacity: badMode})
-	require.ErrorContains(t, err, "The conditional request failed")
+	_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: item, ConditionExpression: new("n = "), ReturnConsumedCapacity: badMode})
+	require.ErrorContains(t, err, rejected)
 
-	_, err = table.Update(&types.UpdateItemInput{
-		TableName: &table.Name, Key: key, UpdateExpression: "SET a = :v", ConditionExpression: failing,
-		ExpressionAttributeValues: map[string]*types.Item{":v": {S: new("x")}}, ReturnConsumedCapacity: badMode,
+	_, err = table.Delete(&types.DeleteItemInput{
+		TableName: &table.Name, Key: key, ConditionExpression: new("attribute_exists(id)"),
+		ExpressionAttributeValues: unused, ReturnConsumedCapacity: badMode,
 	})
-	require.ErrorContains(t, err, "The conditional request failed")
+	require.ErrorContains(t, err, rejected)
 
-	// a runtime error of the update
 	_, err = table.Update(&types.UpdateItemInput{
 		TableName: &table.Name, Key: key, UpdateExpression: "SET a = b + :v",
 		ExpressionAttributeValues: map[string]*types.Item{":v": {N: new("1")}}, ReturnConsumedCapacity: badMode,
 	})
-	require.ErrorContains(t, err, "The provided expression refers to an attribute that does not exist in the item")
-
-	// nothing else fails: the value is rejected and the item is as it was
-	_, err = table.Update(&types.UpdateItemInput{
-		TableName: &table.Name, Key: key, UpdateExpression: "SET a = :v",
-		ExpressionAttributeValues: map[string]*types.Item{":v": {S: new("x")}}, ReturnConsumedCapacity: badMode,
-	})
-	require.ErrorContains(t, err, "'FOO' at 'returnConsumedCapacity'")
+	require.ErrorContains(t, err, rejected)
 
 	got, err := table.GetItem(key, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, item, got.Stored)
-
-	_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: key, ReturnConsumedCapacity: badMode})
-	require.ErrorContains(t, err, "'FOO' at 'returnConsumedCapacity'")
-	require.Len(t, table.Data, 1)
-
-	// deleting an item that is not there is rejected too
-	missing := map[string]*types.Item{"id": {S: new("002")}, "name": {S: new("Ivysaur")}}
-	_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: missing, ReturnConsumedCapacity: badMode})
-	require.ErrorContains(t, err, "'FOO' at 'returnConsumedCapacity'")
 }
 
 // The expressions of an item of a TransactWriteItems, then the names and values they do not use, are

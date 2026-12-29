@@ -18,8 +18,11 @@ type Request struct {
 	// Table is the TableName, which may be an ARN. It is nil for a null one, which only raw JSON sends.
 	Table *string
 	// ReturnConsumedCapacity is the text of the request's ReturnConsumedCapacity, "" when it sent none.
-	// An invalid one is reported where DynamoDB Local reports it, after the checks of the request (#243).
+	// An invalid one is reported ahead of the rest of the request (#463).
 	ReturnConsumedCapacity string
+	// ReturnValues and ReturnValuesOnConditionCheckFailure are those of a write, "" when it sent none,
+	// which are checked with ReturnConsumedCapacity.
+	ReturnValues, ReturnValuesOnConditionCheckFailure string
 	// NamesEmpty and ValuesEmpty say the request sent its ExpressionAttributeNames or Values as {},
 	// which is not the same as not sending them (core.EmptyMap of the SDK's map). Operations that
 	// take no values leave ValuesEmpty false.
@@ -54,15 +57,29 @@ type GetItem struct {
 }
 
 // checkRequest runs the checks that every single-item operation makes first, in the order of D13: an
-// emulated failure, the name of the table and, when the operation takes the maps, an expression map
-// sent as {}. Callers must hold the lock.
-func (e *Engine) checkRequest(req *Request, maps bool) error {
+// emulated failure, the name of the table and the enums of the request (#463) and, when the operation
+// takes the maps, an expression map sent as {}. Callers must hold the lock.
+func (e *Engine) checkRequest(op core.Operation, req *Request, maps bool) error {
 	if ferr := e.failureErrFor(nameOf(req.Table), ""); ferr != nil {
 		return ferr
 	}
 
+	enums := core.RequestEnums{
+		ReturnValues:                        req.ReturnValues,
+		ReturnValuesOnConditionCheckFailure: req.ReturnValuesOnConditionCheckFailure,
+		ReturnConsumedCapacity:              req.ReturnConsumedCapacity,
+	}
+
 	if err := e.checkTableName(req.Table); err != nil {
+		if both := core.TableNameAndEnumsError(op, req.Table, enums); both != nil {
+			return sdkmap.MapKnownError(both)
+		}
+
 		return err
+	}
+
+	if err := core.ValidateRequestEnums(op, enums); err != nil {
+		return sdkmap.MapKnownError(err)
 	}
 
 	if !maps {
@@ -72,15 +89,14 @@ func (e *Engine) checkRequest(req *Request, maps bool) error {
 	return sdkmap.MapKnownError(core.ValidateEmptyAttributeMaps(req.NamesEmpty, req.ValuesEmpty, req.ExpressionSent))
 }
 
-// prepareWrite is the start of every write: the capacity mode, the checks of the request and the
-// table. DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the
-// docs say, only when nothing else in the request fails: core reports it right before the write
-// (#243), and the mode here is then ModeNone. maps says whether the operation takes the expression
-// maps (UpdateItem leaves them to core). Callers must hold the lock.
-func (e *Engine) prepareWrite(req *Request, maps bool) (*core.Table, capacity.Mode, error) {
+// prepareWrite is the start of every write: the checks of the request, the table and the capacity
+// mode. maps says whether the operation takes the expression maps (UpdateItem leaves them to core).
+// Callers must hold the lock.
+func (e *Engine) prepareWrite(op core.Operation, req *Request, maps bool) (*core.Table, capacity.Mode, error) {
+	// checkRequest reports an invalid mode, which is ModeNone here.
 	mode, _ := capacity.ParseMode(req.ReturnConsumedCapacity)
 
-	if err := e.checkRequest(req, maps); err != nil {
+	if err := e.checkRequest(op, req, maps); err != nil {
 		return nil, mode, err
 	}
 
@@ -90,45 +106,20 @@ func (e *Engine) prepareWrite(req *Request, maps bool) (*core.Table, capacity.Mo
 	return table, mode, err
 }
 
-// The valid modes as strings core only reads, so that the usual requests allocate nothing for them.
-var (
-	modeTotal   = "TOTAL"
-	modeIndexes = "INDEXES"
-	modeNone    = "NONE"
-)
-
-// returnConsumedCapacity is the request's ReturnConsumedCapacity as core reads it: nil when it sent none.
-func returnConsumedCapacity(req *Request) *string {
-	switch req.ReturnConsumedCapacity {
-	case "":
-		return nil
-	case modeTotal:
-		return &modeTotal
-	case modeIndexes:
-		return &modeIndexes
-	case modeNone:
-		return &modeNone
-	}
-
-	text := req.ReturnConsumedCapacity
-
-	return &text
-}
-
 // PutItem inserts or replaces an item. load maps the request once the checks before the table have
-// passed: the engine sets its TableName and ReturnConsumedCapacity from req, so load need not. done maps
+// passed: the engine sets its TableName from req, so load need not. done maps
 // the answer, under the lock, and only when the item was put.
 func (e *Engine) PutItem(req *Request, load func() types.PutItemInput, done func(Result)) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	table, mode, err := e.prepareWrite(req, true)
+	table, mode, err := e.prepareWrite(core.PutItemOperation, req, true)
 	if err != nil {
 		return err
 	}
 
 	in := load()
-	in.TableName, in.ReturnConsumedCapacity = req.Table, returnConsumedCapacity(req)
+	in.TableName = req.Table
 
 	var before map[string]*types.Item
 	if mode != capacity.ModeNone {
@@ -152,13 +143,13 @@ func (e *Engine) DeleteItem(req *Request, load func() types.DeleteItemInput, don
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	table, mode, err := e.prepareWrite(req, true)
+	table, mode, err := e.prepareWrite(core.DeleteItemOperation, req, true)
 	if err != nil {
 		return err
 	}
 
 	in := load()
-	in.TableName, in.ReturnConsumedCapacity = req.Table, returnConsumedCapacity(req)
+	in.TableName = req.Table
 
 	// Delete only returns the old item for ALL_OLD, so measure it before deleting.
 	var stored map[string]*types.Item
@@ -183,13 +174,13 @@ func (e *Engine) UpdateItem(req *Request, load func() types.UpdateItemInput, don
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	table, mode, err := e.prepareWrite(req, false)
+	table, mode, err := e.prepareWrite(core.UpdateItemOperation, req, false)
 	if err != nil {
 		return err
 	}
 
 	in := load()
-	in.TableName, in.ReturnConsumedCapacity = req.Table, returnConsumedCapacity(req)
+	in.TableName = req.Table
 
 	var before map[string]*types.Item
 	if mode != capacity.ModeNone {
@@ -218,11 +209,10 @@ func (e *Engine) GetItem(req *GetItem, key func() map[string]*types.Item, done f
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after the read answered (#243).
-	mode, modeErr := capacity.ParseMode(req.ReturnConsumedCapacity)
+	// checkRequest reports an invalid mode, which is ModeNone here.
+	mode, _ := capacity.ParseMode(req.ReturnConsumedCapacity)
 
-	if err := e.checkRequest(&req.Request, true); err != nil {
+	if err := e.checkRequest(core.GetItemOperation, &req.Request, true); err != nil {
 		return err
 	}
 
@@ -249,10 +239,6 @@ func (e *Engine) GetItem(req *GetItem, key func() map[string]*types.Item, done f
 	read, err := table.GetItem(itemKey, req.Projection, req.Names)
 	if err != nil {
 		return sdkmap.MapKnownError(err)
-	}
-
-	if modeErr != nil {
-		return sdkmap.MapKnownError(modeErr)
 	}
 
 	res := Result{Item: read.Projected}

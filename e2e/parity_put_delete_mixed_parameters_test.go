@@ -15,7 +15,15 @@ import (
 // reports it relative to the table lookup, ReturnValues, the key or item, the names and values sent
 // with no condition to use them, and the other errors of the condition. A legacy parameter on its
 // own, which Local accepts, stays rejected by minidyn (TestE2E_LegacyParametersAreRejectedOnlyInMinidyn).
+// An invalid enum of the request is what minidyn answers instead (#463).
 func TestE2E_PutDeleteLegacyParameterWithConditionExpression(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"PutExpectedInvalidRVOCCF":                    {enumOne(enumOnConditionFailure("FOO", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {Expected} Expression parameters: {ConditionExpression}"},
+		"PutExpectedInvalidReturnConsumedCapacity":    {enumOne(enumCapacity("FOO")), "api error ValidationException: Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {Expected} Expression parameters: {ConditionExpression}"},
+		"DeleteExpectedInvalidRVOCCF":                 {enumOne(enumOnConditionFailure("FOO", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {Expected} Expression parameters: {ConditionExpression}"},
+		"DeleteExpectedInvalidReturnConsumedCapacity": {enumOne(enumCapacity("FOO")), "api error ValidationException: Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {Expected} Expression parameters: {ConditionExpression}"},
+	}
+
 	tbl := aws.String(parityPokemonTable)
 	key := capacityKey("k1")
 	item := map[string]dynamodbtypes.AttributeValue{"id": capacityStrValue("k1"), "name": capacityStrValue("new")}
@@ -163,7 +171,7 @@ func TestE2E_PutDeleteLegacyParameterWithConditionExpression(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, wclRun(true, tt.call)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", wclRun(true, tt.call)) })
 	}
 }
 

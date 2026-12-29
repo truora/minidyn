@@ -28,6 +28,11 @@ type orderStep struct {
 }
 
 func TestE2E_ValidationOrderCoreSteps(t *testing.T) { //nolint:gocognit // one table of independent parity cases
+	ahead := map[string]enumAhead{
+		"PutNamesNoCondRVOCCF":    {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeNames can only be specified when using expressions"},
+		"DeleteNamesNoCondRVOCCF": {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeNames can only be specified when using expressions"},
+	}
+
 	tbl := aws.String(emptyKeyTable)
 	missing := aws.String("no-such-table")
 	okKey := ekItem{"pk": ekS("a"), "sk": ekS("1")}
@@ -95,7 +100,7 @@ func TestE2E_ValidationOrderCoreSteps(t *testing.T) { //nolint:gocognit // one t
 
 	for _, p := range puts {
 		t.Run(p.name, func(t *testing.T) {
-			RunE2EKnown(t, p.known, voRun(func(ctx context.Context, c *dynamodb.Client) string {
+			runEnumOrder(t, ahead, p.name, p.known, voRun(func(ctx context.Context, c *dynamodb.Client) string {
 				in := &dynamodb.PutItemInput{
 					TableName: p.table, Item: p.key, ExpressionAttributeNames: p.names, ExpressionAttributeValues: p.vals,
 					ReturnValues:                        dynamodbtypes.ReturnValue(p.rv),
@@ -114,7 +119,7 @@ func TestE2E_ValidationOrderCoreSteps(t *testing.T) { //nolint:gocognit // one t
 
 	for _, d := range dels {
 		t.Run(d.name, func(t *testing.T) {
-			RunE2EKnown(t, d.known, voRun(func(ctx context.Context, c *dynamodb.Client) string {
+			runEnumOrder(t, ahead, d.name, d.known, voRun(func(ctx context.Context, c *dynamodb.Client) string {
 				in := &dynamodb.DeleteItemInput{
 					TableName: d.table, Key: d.key, ExpressionAttributeNames: d.names, ExpressionAttributeValues: d.vals,
 					ReturnValues:                        dynamodbtypes.ReturnValue(d.rv),

@@ -59,12 +59,12 @@ func TestUpdateDelete_keyBeforeExpressions(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 
-		t.Run("update invalid RVOCCF "+tc.name, func(t *testing.T) {
+		t.Run("update invalid RVOCCF comes before the key "+tc.name, func(t *testing.T) {
 			_, err := table.Update(&types.UpdateItemInput{
 				Key: tc.key, UpdateExpression: "SET n = :v", ReturnValuesOnConditionCheckFailure: new("BOGUS"),
 				ExpressionAttributeValues: map[string]*types.Item{":v": {S: new("x")}},
 			})
-			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, "returnValuesOnConditionCheckFailure")
 		})
 
 		t.Run("delete undefined value "+tc.name, func(t *testing.T) {

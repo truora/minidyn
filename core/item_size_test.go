@@ -141,7 +141,7 @@ func TestPutItemSizeOrder(t *testing.T) {
 		{"over an undeclared condition name", over(nil), cond("#a = :v"), putItemSizeMsg},
 		{"over a failing condition", over(nil), cond("attribute_exists(zzz)"), putItemSizeMsg},
 		{"over a condition syntax error", over(nil), cond("a b"), putItemSizeMsg},
-		{"over a RVOCCF outside the enum", over(nil), func(in *types.PutItemInput) { in.ReturnValuesOnConditionCheckFailure = new("X") }, putItemSizeMsg},
+		{"over a RVOCCF outside the enum", over(nil), func(in *types.PutItemInput) { in.ReturnValuesOnConditionCheckFailure = new("X") }, "returnValuesOnConditionCheckFailure"},
 		{"over a condition number", over(nil), func(in *types.PutItemInput) {
 			in.ConditionExpression = new("fill = :v")
 			in.ExpressionAttributeValues = map[string]*types.Item{":v": {N: new("abc")}}

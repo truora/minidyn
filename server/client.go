@@ -187,15 +187,17 @@ func (c *Client) PutItem(ctx context.Context, input *PutItemInput) (*PutItemOutp
 
 // putItem runs a PutItem in the engine. The engine calls load and done, which map the rest of the
 // request and the answer; they are closures that only the engine calls, which is what keeps the
-// inputs on the stack. The engine sets the TableName and the ReturnConsumedCapacity of the mapped
+// inputs on the stack. The engine sets the TableName of the mapped
 // input.
 func (c *Client) putItem(input *PutItemInput) (*PutItemOutput, error) {
 	req := frontend.Request{
-		Table:                  input.TableName,
-		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
-		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
-		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
-		ExpressionSent:         core.AnySent(input.ConditionExpression),
+		Table:                               input.TableName,
+		ReturnConsumedCapacity:              string(input.ReturnConsumedCapacity),
+		ReturnValues:                        string(input.ReturnValues),
+		ReturnValuesOnConditionCheckFailure: string(input.ReturnValuesOnConditionCheckFailure),
+		NamesEmpty:                          core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:                         core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:                      core.AnySent(input.ConditionExpression),
 	}
 
 	load := func() types.PutItemInput {
@@ -239,11 +241,13 @@ func (c *Client) DeleteItem(ctx context.Context, input *DeleteItemInput) (*Delet
 // deleteItem runs a DeleteItem in the engine, as putItem does a PutItem.
 func (c *Client) deleteItem(input *DeleteItemInput) (*DeleteItemOutput, error) {
 	req := frontend.Request{
-		Table:                  input.TableName,
-		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
-		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
-		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
-		ExpressionSent:         core.AnySent(input.ConditionExpression),
+		Table:                               input.TableName,
+		ReturnConsumedCapacity:              string(input.ReturnConsumedCapacity),
+		ReturnValues:                        string(input.ReturnValues),
+		ReturnValuesOnConditionCheckFailure: string(input.ReturnValuesOnConditionCheckFailure),
+		NamesEmpty:                          core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:                         core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:                      core.AnySent(input.ConditionExpression),
 	}
 
 	load := func() types.DeleteItemInput {
@@ -285,8 +289,10 @@ func (c *Client) UpdateItem(ctx context.Context, input *UpdateItemInput) (*Updat
 
 	err := c.engine.UpdateItem(
 		&frontend.Request{
-			Table:                  input.TableName,
-			ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+			Table:                               input.TableName,
+			ReturnConsumedCapacity:              string(input.ReturnConsumedCapacity),
+			ReturnValues:                        string(input.ReturnValues),
+			ReturnValuesOnConditionCheckFailure: string(input.ReturnValuesOnConditionCheckFailure),
 		},
 		func() types.UpdateItemInput {
 			return types.UpdateItemInput{

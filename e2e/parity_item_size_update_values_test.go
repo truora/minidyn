@@ -159,6 +159,10 @@ func TestE2E_ItemSize_UpdateOperands(t *testing.T) {
 // ReturnValuesOnConditionCheckFailure, the key attributes an update may not target, and the
 // condition itself.
 func TestE2E_ItemSize_UpdateOperandsOrder(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"ReturnValuesOnConditionCheckFailure": {enumBare(enumOnConditionFailure("X", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Item size to update has exceeded the maximum allowed size"},
+	}
+
 	big := ekItem{":v": ksS(isLimit)}
 	with := func(extra ekItem) ekItem {
 		m := ekItem{":v": ksS(isLimit)}
@@ -223,7 +227,7 @@ func TestE2E_ItemSize_UpdateOperandsOrder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }
 
@@ -231,6 +235,10 @@ func TestE2E_ItemSize_UpdateOperandsOrder(t *testing.T) {
 // cancellation reason, and in the order of the items: each item's numbers, names and operands before
 // the next item, and ahead of the keys, the duplicates and the conditions of every item.
 func TestE2E_ItemSize_UpdateOperandsTransact(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"ReturnValuesOnConditionCheckFailure": {enumOne(enumOnConditionFailure("X", "transactItems.1.member.update.returnValuesOnConditionCheckFailure")), "api error ValidationException: Item size to update has exceeded the maximum allowed size"},
+	}
+
 	big := ekItem{":v": ksS(isLimit)}
 	small := ekItem{":v": ekS("x")}
 	update := func(expr string, vals ekItem, names map[string]string, cond string) dynamodbtypes.TransactWriteItem {
@@ -276,6 +284,6 @@ func TestE2E_ItemSize_UpdateOperandsTransact(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }

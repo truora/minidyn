@@ -158,6 +158,11 @@ func TestE2E_LegacyParametersAreRejectedOnlyInMinidyn(t *testing.T) {
 // error, so the errors around it are the same on both engines. Only the legacy error itself, and the
 // mixed one, differ.
 func TestE2E_LegacyParametersPosition(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"UpdateItemInvalidRVOCCFMissingTable":       {enumBare(enumOnConditionFailure("FOO", "returnValuesOnConditionCheckFailure")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"UpdateItemInvalidReturnValuesMissingTable": {enumBare("Return values set to invalid value"), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+	}
+
 	missing := aws.String("nomatch")
 	expected := map[string]dynamodbtypes.ExpectedAttributeValue{"id": {Exists: aws.Bool(false)}}
 	updates := map[string]dynamodbtypes.AttributeValueUpdate{
@@ -312,7 +317,7 @@ func TestE2E_LegacyParametersPosition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+			runEnumOrder(t, ahead, tt.name, "", func(t *testing.T, client *dynamodb.Client) string {
 				t.Helper()
 
 				ctx := context.Background()
@@ -371,7 +376,14 @@ func TestE2E_LegacyParametersWithExpressions(t *testing.T) {
 			client := newTracedSDKClient(t, setupMinidynEndpoint(t), &traceRecorder{})
 
 			legacySetup(ctx, t, client)
-			require.Contains(t, fuzzErrString(tt.call(ctx, client)), legacyRejected+tt.minidyn)
+
+			// real DynamoDB, and minidyn, report an invalid ReturnConsumedCapacity first (#463)
+			want := legacyRejected + tt.minidyn
+			if tt.name == "BatchGetItemInvalidReturnConsumedCapacity" {
+				want = enumOne(enumCapacity("FOO"))
+			}
+
+			require.Contains(t, fuzzErrString(tt.call(ctx, client)), want)
 		})
 
 		t.Run("dynamodb-local/"+tt.name, func(t *testing.T) {

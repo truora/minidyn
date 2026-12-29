@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -278,11 +279,17 @@ func TestBothFrontEndsBillConsumedCapacityOfEveryOperationWithAbsoluteValues(t *
 						require.Empty(t, got, "mode %q reports nothing", mode)
 					}
 
+					// UpdateItem's text has no prefix (#463)
+					prefix := "1 validation error detected: "
+					if op.name == "UpdateItem" {
+						prefix = ""
+					}
+
 					_, err = op.call(fresh(), "FOO")
-					requireServerAPIError(t, err, "ValidationException", invalidModeText)
+					requireServerAPIError(t, err, "ValidationException", prefix+strings.TrimPrefix(invalidModeText, "1 validation error detected: "))
 
 					_, err = op.call(fresh(), "total")
-					requireServerAPIError(t, err, "ValidationException", "1 validation error detected: Value 'total' at 'returnConsumedCapacity' failed to "+
+					requireServerAPIError(t, err, "ValidationException", prefix+"Value 'total' at 'returnConsumedCapacity' failed to "+
 						"satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]")
 				})
 			}

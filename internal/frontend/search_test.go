@@ -711,7 +711,7 @@ func TestSearchChecksInTheOrderOfDynamoDBLocal(t *testing.T) {
 
 		// every fault at once
 		c := searchCase{
-			table: "a", index: "nope", limit: new(int64(0)), mode: "BOGUS",
+			table: "a", index: "nope", limit: new(int64(0)),
 			filter: new("x = :v"), names: map[string]string{}, values: map[string]*types.Item{},
 		}
 		if !scan {
@@ -764,16 +764,16 @@ func TestSearchChecksInTheOrderOfDynamoDBLocal(t *testing.T) {
 
 		c.filter = nil
 		c.legacy.ConditionalOperator = true
+		c.mode = ""
+		check("core's legacy parameters", "ValidationException", legacyMessage, true)
 
-		// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one comes last: after the
-		// search answered (#243)
-		check("core's legacy parameters before the mode", "ValidationException", legacyMessage, true)
-
-		c.legacy = types.LegacyParameters{}
-		check("the mode", "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'", true)
+		// an invalid mode comes ahead of the table and the rest of the request (#463), so the input is
+		// mapped only to read its Limit and segments
+		c.mode = "BOGUS"
+		check("the mode before the legacy parameters", "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'", true)
 
 		c.table = "missing"
-		check("a missing table before the mode", "ResourceNotFoundException", "Cannot do operations on a non-existent table", false)
+		check("the mode before a missing table", "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'", true)
 	}
 }
 
@@ -1053,20 +1053,20 @@ func TestSearchBillsOnlyTheModeAsked(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 4.0, out.Consumed.CapacityUnits, 0, "a consistent read costs twice")
 
-	// an invalid mode is reported once the search answered, and not when the search failed
+	// an invalid mode is reported ahead of the table (#463)
 	c.mode = "FOO"
 	_, err = runQuery(e, c)
 	requireError(t, err, "ValidationException", "1 validation error detected: Value 'FOO' at 'returnConsumedCapacity' failed to satisfy constraint")
 
 	c.table = "missing"
 	_, err = runQuery(e, c)
-	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
+	requireError(t, err, "ValidationException", "Value 'FOO' at 'returnConsumedCapacity'")
 
 	_, err = runScan(e, searchCase{table: "rcap", mode: "FOO"})
 	requireError(t, err, "ValidationException", "Value 'FOO' at 'returnConsumedCapacity'")
 
 	_, err = runScan(e, searchCase{table: "missing", mode: "FOO"})
-	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
+	requireError(t, err, "ValidationException", "Value 'FOO' at 'returnConsumedCapacity'")
 }
 
 func TestSearchRunsTheFilterAndKeyConditionOfTheNativeInterpreter(t *testing.T) {

@@ -371,28 +371,44 @@ func TestTransactWriteShape(t *testing.T) {
 	}
 }
 
-// ReturnConsumedCapacity outside INDEXES, TOTAL and NONE is reported only when nothing else fails
-// (#448): after the writes and the conditions, which are rewound, and a replay is rejected by it too.
-func TestTransactWriteInvalidModeComesLast(t *testing.T) {
-	t.Run("a transaction that applies is rewound", func(t *testing.T) {
+// ReturnConsumedCapacity outside INDEXES, TOTAL and NONE is reported ahead of the items (#463), and
+// nothing is written; a replay is rejected by it too.
+func TestTransactWriteInvalidModeComesFirst(t *testing.T) {
+	t.Run("a transaction that would apply writes nothing", func(t *testing.T) {
 		e := pokemonsEngine(t)
 
 		requireError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1")}, withMode("FOO")).err, "ValidationException", "returnConsumedCapacity")
 		require.False(t, stored(t, e, "pokemons", "1"))
 	})
 
-	t.Run("a later missing table is the answer", func(t *testing.T) {
+	t.Run("before a later missing table", func(t *testing.T) {
 		e := pokemonsEngine(t)
 
-		require.ErrorContains(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1"), tput(1, "later", "2")}, withMode("FOO")).err, missingTableText)
-		require.False(t, stored(t, e, "pokemons", "1"))
+		requireError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1"), tput(1, "later", "2")}, withMode("FOO")).err,
+			"ValidationException", "returnConsumedCapacity")
 	})
 
-	t.Run("a cancelled transaction is the answer", func(t *testing.T) {
+	t.Run("before a condition that fails", func(t *testing.T) {
 		e := pokemonsEngine(t)
 
-		requireCanceled(t, write(e, []core.TransactWriteOp{tcheck(0, "pokemons", "9", there)}, withMode("FOO")).err,
-			[]string{"ConditionalCheckFailed"}, []string{"The conditional request failed."})
+		requireError(t, write(e, []core.TransactWriteOp{tcheck(0, "pokemons", "9", there)}, withMode("FOO")).err,
+			"ValidationException", "returnConsumedCapacity")
+	})
+
+	t.Run("after a table name that is not valid", func(t *testing.T) {
+		e := pokemonsEngine(t)
+
+		requireError(t, write(e, []core.TransactWriteOp{tput(0, "ab", "1")}, withMode("FOO")).err, "ValidationException", "Invalid table/index name")
+	})
+
+	t.Run("after a table ARN that is refused, at the path of its item", func(t *testing.T) {
+		ops := func() []core.TransactWriteOp {
+			return []core.TransactWriteOp{tput(0, "pokemons", "1"), tput(1, "arn:aws:dynamodb:us-east-1::table/pokemons", "2")}
+		}
+
+		for _, mode := range []string{"", "FOO"} {
+			requireError(t, write(pokemonsEngine(t), ops(), withMode(mode)).err, "ValidationException", "'transactItems.2.member.put.tableName'")
+		}
 	})
 
 	t.Run("a replay is rejected by it", func(t *testing.T) {
@@ -1222,9 +1238,10 @@ func TestTransactWriteInvalidReturnValuesOnConditionCheckFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("the token lookup comes first", func(t *testing.T) {
+	t.Run("it comes before the token lookup", func(t *testing.T) {
 		require.NoError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "t")}, withToken("tok")).err)
-		requireIdempotentMismatch(t, write(e, []core.TransactWriteOp{bogus(0, core.TransactItemPut)}, withToken("tok")).err)
+		requireError(t, write(e, []core.TransactWriteOp{bogus(0, core.TransactItemPut)}, withToken("tok")).err,
+			"ValidationException", "returnValuesOnConditionCheckFailure")
 	})
 }
 
@@ -1687,14 +1704,14 @@ func TestTransactGetReadsAndBills(t *testing.T) {
 		require.Empty(t, out.consumed)
 	})
 
-	t.Run("an invalid mode is rejected last, and done does not run", func(t *testing.T) {
+	t.Run("an invalid mode is rejected, and done does not run", func(t *testing.T) {
 		out := readAll(e, []TransactGetEntry{tget("pokemons", "001")}, withReadMode("FOO"))
 
 		requireError(t, out.err, "ValidationException", "returnConsumedCapacity")
 		require.Zero(t, out.dones)
 
-		// it is not the answer when something else fails
-		require.ErrorContains(t, readAll(e, []TransactGetEntry{tget("nope", "1")}, withReadMode("FOO")).err, missingTableText)
+		// ahead of a missing table (#463)
+		requireError(t, readAll(e, []TransactGetEntry{tget("nope", "1")}, withReadMode("FOO")).err, "ValidationException", "returnConsumedCapacity")
 	})
 
 	t.Run("load, key and done run under the lock, load and done once", func(t *testing.T) {

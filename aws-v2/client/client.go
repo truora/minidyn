@@ -282,11 +282,13 @@ func (fd *Client) PutItem(ctx context.Context, input *dynamodb.PutItemInput, opt
 // inputs on the stack.
 func (fd *Client) putItem(input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
 	req := frontend.Request{
-		Table:                  input.TableName,
-		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
-		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
-		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
-		ExpressionSent:         core.AnySent(input.ConditionExpression),
+		Table:                               input.TableName,
+		ReturnConsumedCapacity:              string(input.ReturnConsumedCapacity),
+		ReturnValues:                        string(input.ReturnValues),
+		ReturnValuesOnConditionCheckFailure: string(input.ReturnValuesOnConditionCheckFailure),
+		NamesEmpty:                          core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:                         core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:                      core.AnySent(input.ConditionExpression),
 	}
 
 	load := func() mtypes.PutItemInput { return *mapDynamoToTypesPutItemInput(input) }
@@ -326,11 +328,13 @@ func (fd *Client) DeleteItem(ctx context.Context, input *dynamodb.DeleteItemInpu
 // deleteItem runs a DeleteItem in the engine, as putItem does a PutItem.
 func (fd *Client) deleteItem(input *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
 	req := frontend.Request{
-		Table:                  input.TableName,
-		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
-		NamesEmpty:             core.EmptyMap(input.ExpressionAttributeNames),
-		ValuesEmpty:            core.EmptyMap(input.ExpressionAttributeValues),
-		ExpressionSent:         core.AnySent(input.ConditionExpression),
+		Table:                               input.TableName,
+		ReturnConsumedCapacity:              string(input.ReturnConsumedCapacity),
+		ReturnValues:                        string(input.ReturnValues),
+		ReturnValuesOnConditionCheckFailure: string(input.ReturnValuesOnConditionCheckFailure),
+		NamesEmpty:                          core.EmptyMap(input.ExpressionAttributeNames),
+		ValuesEmpty:                         core.EmptyMap(input.ExpressionAttributeValues),
+		ExpressionSent:                      core.AnySent(input.ConditionExpression),
 	}
 
 	load := func() mtypes.DeleteItemInput { return *mapDynamoToTypesDeleteItemInput(input) }
@@ -368,8 +372,10 @@ func (fd *Client) UpdateItem(ctx context.Context, input *dynamodb.UpdateItemInpu
 
 	err := fd.engine.UpdateItem(
 		&frontend.Request{
-			Table:                  input.TableName,
-			ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
+			Table:                               input.TableName,
+			ReturnConsumedCapacity:              string(input.ReturnConsumedCapacity),
+			ReturnValues:                        string(input.ReturnValues),
+			ReturnValuesOnConditionCheckFailure: string(input.ReturnValuesOnConditionCheckFailure),
 		},
 		func() mtypes.UpdateItemInput { return *mapDynamoToTypesUpdateItemInput(input) },
 		func(res frontend.Result) {

@@ -15,7 +15,8 @@ import (
 // keys of the items and ReturnValuesOnConditionCheckFailure come after the walk of every item. A
 // ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE is checked per item by minidyn and not by
 // Local (see "Intentional divergences" in e2e/README.md); a request that sends one next to a problem
-// of the walk gets the problem of the walk from both.
+// of the walk gets the problem of the walk from Local. minidyn reports the value of an item before that
+// item's expressions, as real DynamoDB does (#463).
 
 func titCheck(table, cond string, names map[string]string, rv dynamodbtypes.ReturnValuesOnConditionCheckFailure) dynamodbtypes.TransactWriteItem {
 	return dynamodbtypes.TransactWriteItem{ConditionCheck: &dynamodbtypes.ConditionCheck{
@@ -38,6 +39,13 @@ func titTransact(items ...dynamodbtypes.TransactWriteItem) func(t *testing.T, cl
 }
 
 func TestE2E_TransactItemExpressionsInTheItemsTurn(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"SameItemBadRVOCCFUnused":   {enumOne(enumOnConditionFailure("FOO", "transactItems.1.member.conditionCheck.returnValuesOnConditionCheckFailure")), "api error ValidationException: Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"},
+		"SameItemBadRVOCCFSyntax":   {enumOne(enumOnConditionFailure("FOO", "transactItems.1.member.conditionCheck.returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid ConditionExpression: Syntax error; token: \"<EOF>\", near: \"= \""},
+		"Item0BadRVOCCFItem1Unused": {enumOne(enumOnConditionFailure("FOO", "transactItems.1.member.conditionCheck.returnValuesOnConditionCheckFailure")), "api error ValidationException: Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"},
+		"Item0BadRVOCCFItem1Syntax": {enumOne(enumOnConditionFailure("FOO", "transactItems.1.member.conditionCheck.returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid ConditionExpression: Syntax error; token: \"<EOF>\", near: \"= \""},
+	}
+
 	const table = parityPokemonTable
 
 	unused := map[string]string{"#u": "u"}
@@ -87,6 +95,6 @@ func TestE2E_TransactItemExpressionsInTheItemsTurn(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, titTransact(tt.items...)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", titTransact(tt.items...)) })
 	}
 }

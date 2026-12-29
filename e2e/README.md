@@ -224,8 +224,9 @@ separately:
   request"), which is the first place it looks at them: after the table lookup and
   `ReturnValues` of a `PutItem`, `UpdateItem` and `DeleteItem`, ahead of their
   placeholders; after the table name of a `GetItem`, ahead of the table lookup; before
-  everything else in a `BatchGetItem`, `ReturnConsumedCapacity` included (Local ignores an
-  invalid one); after the index of a `Query` (Local checks `Limit` first), and after
+  everything else in a `BatchGetItem` (an invalid `ReturnConsumedCapacity`, which
+  Local ignores there, is what minidyn answers instead, as it answers any invalid
+  enum first, #463); after the index of a `Query` (Local checks `Limit` first), and after
   the index and `ConsistentRead` on a GSI of a `Scan`. A request with a legacy
   parameter and an expression, which Local rejects as mixed, gets the legacy error
   from minidyn, except in an UpdateItem, a PutItem and a DeleteItem, which answer Local's
@@ -414,33 +415,38 @@ separately:
   and answers as if it were `NONE`, on every operation (reads, writes,
   batches and transactions). minidyn rejects it with a
   `ValidationException` ("Member must satisfy enum value set: [INDEXES, TOTAL,
-  NONE]"), but only when nothing else in the request would fail: a failing
-  condition or an update that fails when it is evaluated is what both report
-  (`TestE2E_ConsumedCapacityInvalidModeAfterOtherFailures`, #243). A
-  `BatchWriteItem` reports it right before its writes and a
-  `TransactWriteItems` once its writes and conditions have passed, before
-  it commits, so an invalid item, a missing table, a failing condition, an
-  unused name, a duplicate target or too many items is what both report
-  (`TestE2E_BatchTransactWriteCapacityModeIsCheckedLast`, #448). A
-  `ClientRequestToken` replay with an invalid value is rejected too, as the
-  replay reports capacity (unit tests). It is the answer, as the
+  NONE]"), ahead of the rest of the request (#463): failing conditions, updates
+  that fail when evaluated, missing tables, keys, duplicates, unused names and
+  expression errors (`TestE2E_ConsumedCapacityInvalidModeAfterOtherFailures`,
+  `TestE2E_BatchTransactWriteCapacityModeIsCheckedLast`, named for the order
+  before #463), and a `ClientRequestToken` used with other items. The same holds
+  for an invalid `ReturnValues` or `ReturnValuesOnConditionCheckFailure` of a
+  PutItem, UpdateItem or DeleteItem, which Local checks later: the cases that
+  pair one with another problem assert each engine (`parity_enum_order_test.go`).
+  It is the answer, as the
   [Query reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html)
   requires for `ReturnConsumedCapacity` ("Valid Values: `INDEXES | TOTAL |
   NONE`"; the value is case sensitive, so `total` is
-  invalid). The test asserts the error on minidyn and the silent success on
-  Local.
+  invalid). `""` is rejected over HTTP; in the Go types it means not sent.
 
   **Real DynamoDB (2026-12-10, #224):** rejects the value with minidyn's text
   (an UpdateItem's has no `1 validation error detected: ` prefix), `""`
   included, early (57 pairs, 10 of 10 each). It is reported alone before
   conditions, missing tables, keys, duplicates, unused or invalid expressions
-  and `Select`; in one `2 validation errors detected` message with a bad
+  and `Select`; in one `validation errors detected` message with a bad
   `ReturnValues` or `ReturnValuesOnConditionCheckFailure` of a PutItem or
   DeleteItem, or a bad `TableName`; and not at all when a list length, `Limit`
-  or an UpdateItem enum fails. Records:
+  or an UpdateItem enum fails. minidyn does the same since #463. Differences
+  left, all recorded: a `TransactWriteItems` or `BatchGetItem` with a short
+  table name, and a `TransactGetItems` item without `Get`, answer it in one
+  message with the invalid `ReturnConsumedCapacity` (minidyn answers the table
+  name of the transaction, the mode of the batch and the missing `Get` alone);
+  a `ReturnValues` that is bad on its own has another text; and a `TableName`
+  sent as `""` has another text. Records:
   [R2OrderConsumedCapacityFOO](../docs/verification/real-dynamodb-2026-12-10/R2OrderConsumedCapacityFOO.json.gz),
   [CapInvalidMode](../docs/verification/real-dynamodb-2026-12-10/CapInvalidMode.json.gz),
-  [CapInvalidModeOrder](../docs/verification/real-dynamodb-2026-12-10/CapInvalidModeOrder.json.gz).
+  [CapInvalidModeOrder](../docs/verification/real-dynamodb-2026-12-10/CapInvalidModeOrder.json.gz),
+  [R4RequestEnumOrder](../docs/verification/real-dynamodb-2026-12-10/R4RequestEnumOrder.json.gz).
 - **`ReturnValuesOnConditionCheckFailure` outside `ALL_OLD` and `NONE` inside
   `TransactWriteItems`**
   (`TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue`).
@@ -466,10 +472,15 @@ separately:
   `""` included. It checks the items one by one: an item's value before its own
   expressions, an earlier item's expressions before a later item's value (10 of
   10 each). With the value invalid in two items, only the first is named.
+  An item's numbers and attribute names come before its value, its key and
+  table and the token lookup after it, and an item over the size limit after the
+  value of every item. minidyn does the same since #463
+  (`TestE2E_TransactItemExpressionsInTheItemsTurn`).
   Records:
   [R2OrderRVOCCF](../docs/verification/real-dynamodb-2026-12-10/R2OrderRVOCCF.json.gz),
   [TxnReturnValuesInvalid](../docs/verification/real-dynamodb-2026-12-10/TxnReturnValuesInvalid.json.gz),
-  [TxnReturnValuesOrder](../docs/verification/real-dynamodb-2026-12-10/TxnReturnValuesOrder.json.gz).
+  [TxnReturnValuesOrder](../docs/verification/real-dynamodb-2026-12-10/TxnReturnValuesOrder.json.gz),
+  [R4RequestEnumOrder](../docs/verification/real-dynamodb-2026-12-10/R4RequestEnumOrder.json.gz).
 - **An `X-Amz-Target` that is not `DynamoDB_20120810.<Operation>`**
   (`TestE2E_TargetPrefix`, #408). minidyn answers every such target (a wrong
   service prefix like `Foo_2012.ListTables`, `a.b.ListTables`, `.ListTables`

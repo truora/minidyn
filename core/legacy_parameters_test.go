@@ -97,6 +97,7 @@ func TestPutDeleteLegacyParameterNextToCondition(t *testing.T) {
 	const (
 		mixed = "ValidationException: Can not use both expression and non-expression parameters in the same request: " +
 			"Non-expression parameters: {Expected, ConditionalOperator} Expression parameters: {ConditionExpression}"
+		badMode    = "'FOO' at 'returnValuesOnConditionCheckFailure'"
 		legacyOnly = "ValidationException: minidyn does not support the legacy parameter Expected; use ConditionExpression"
 	)
 
@@ -111,12 +112,19 @@ func TestPutDeleteLegacyParameterNextToCondition(t *testing.T) {
 		TableName: &table.Name, Item: badNumber, Legacy: legacy, ConditionExpression: condition,
 		ReturnValuesOnConditionCheckFailure: new("FOO"), ExpressionAttributeNames: names,
 	})
-	require.ErrorContains(t, err, mixed)
+	require.ErrorContains(t, err, badMode)
 
 	_, err = table.Delete(&types.DeleteItemInput{
 		TableName: &table.Name, Key: noKey, Legacy: legacy, ConditionExpression: condition,
 		ReturnValuesOnConditionCheckFailure: new("FOO"), ExpressionAttributeNames: deleteNames,
 	})
+	require.ErrorContains(t, err, badMode)
+
+	// an invalid enum comes ahead of all of them (#463); without it, the mixed-parameter error
+	_, err = table.Put(&types.PutItemInput{TableName: &table.Name, Item: badNumber, Legacy: legacy, ConditionExpression: condition, ExpressionAttributeNames: names})
+	require.ErrorContains(t, err, mixed)
+
+	_, err = table.Delete(&types.DeleteItemInput{TableName: &table.Name, Key: noKey, Legacy: legacy, ConditionExpression: condition, ExpressionAttributeNames: deleteNames})
 	require.ErrorContains(t, err, mixed)
 
 	// names with no condition to use them come first; with the condition sent as "", so does its error

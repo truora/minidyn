@@ -3,7 +3,6 @@ package e2e
 import (
 	"context"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -32,11 +31,28 @@ func bctlRun(call func(ctx context.Context, c *dynamodb.Client) error) func(t *t
 }
 
 // DynamoDB Local accepts a ReturnConsumedCapacity outside INDEXES, TOTAL and NONE and answers as if it
-// were NONE; minidyn rejects it, as the docs say (TestE2E_ConsumedCapacityInvalidMode, "Intentional
-// divergences" in e2e/README.md), but only when nothing else in the request fails (#243, #448). Each
-// case pairs the invalid value with another problem of a BatchWriteItem or a TransactWriteItems, and
-// the answer is the one of that problem, with nothing written.
+// were NONE; minidyn rejects it (TestE2E_ConsumedCapacityInvalidMode, "Intentional divergences" in
+// e2e/README.md), ahead of the other problems of a BatchWriteItem or a TransactWriteItems, as real
+// DynamoDB does (#463). The lengths of the lists still answer alone. Each case pairs the invalid
+// value with another problem; nothing is written by either engine.
 func TestE2E_BatchTransactWriteCapacityModeIsCheckedLast(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"TransactInvalidNumber":          {enumOne(enumCapacity("FOO")), "api error ValidationException: A value provided cannot be converted into a number"},
+		"TransactMissingTable":           {enumOne(enumCapacity("FOO")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"TransactPutConditionFails":      {enumOne(enumCapacity("FOO")), "TransactionCanceledException: Transaction cancelled, please refer cancellation reasons for specific reasons [None, ConditionalCheckFailed]"},
+		"TransactConditionCheckFails":    {enumOne(enumCapacity("FOO")), "TransactionCanceledException: Transaction cancelled, please refer cancellation reasons for specific reasons [None, ConditionalCheckFailed]"},
+		"TransactUpdateConditionFails":   {enumOne(enumCapacity("FOO")), "TransactionCanceledException: Transaction cancelled, please refer cancellation reasons for specific reasons [None, ConditionalCheckFailed]"},
+		"TransactDeleteConditionFails":   {enumOne(enumCapacity("FOO")), "TransactionCanceledException: Transaction cancelled, please refer cancellation reasons for specific reasons [None, ConditionalCheckFailed]"},
+		"TransactUnusedName":             {enumOne(enumCapacity("FOO")), "api error ValidationException: ExpressionAttributeNames can only be specified when using expressions"},
+		"TransactUnusedValue":            {enumOne(enumCapacity("FOO")), "api error ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:v}"},
+		"TransactDuplicateTarget":        {enumOne(enumCapacity("FOO")), "api error ValidationException: Transaction request cannot include multiple operations on one item"},
+		"TransactTwoOperationsInOneItem": {enumOne(enumCapacity("FOO")), "api error ValidationException: TransactItems can only contain one of Check, Put, Update or Delete"},
+		"BatchItemWithoutKey":            {enumOne(enumCapacity("FOO")), "api error ValidationException: One of the required keys was not given a value"},
+		"BatchDeleteWrongKeyType":        {enumOne(enumCapacity("FOO")), "api error ValidationException: One or more parameter values were invalid: Type mismatch for key"},
+		"BatchMissingTable":              {enumOne(enumCapacity("FOO")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"BatchDuplicateKeys":             {enumOne(enumCapacity("FOO")), "api error ValidationException: Provided list of item keys contains duplicates"},
+	}
+
 	bad := dynamodbtypes.ReturnConsumedCapacity("FOO")
 	tbl := aws.String(parityPokemonTable)
 	key := capacityKey
@@ -140,15 +156,19 @@ func TestE2E_BatchTransactWriteCapacityModeIsCheckedLast(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, bctlRun(tt.call)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", bctlRun(tt.call)) })
 	}
 }
 
-// A ClientRequestToken used before with other items is an IdempotentParameterMismatchException, and
-// that wins over an invalid ReturnConsumedCapacity (#448). The message, empty on Local, is not compared
-// (#470).
+// A ClientRequestToken used before with other items is an IdempotentParameterMismatchException in
+// DynamoDB Local; real DynamoDB, and minidyn since #463, report an invalid ReturnConsumedCapacity
+// first.
 func TestE2E_TransactWriteTokenMismatchBeatsInvalidCapacityMode(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+	ahead := map[string]enumAhead{
+		"token": {enumOne(enumCapacity("FOO")), "IdempotentParameterMismatchException:"},
+	}
+
+	runEnumOrder(t, ahead, "token", "", func(t *testing.T, client *dynamodb.Client) any {
 		t.Helper()
 
 		ctx := context.Background()
@@ -169,8 +189,6 @@ func TestE2E_TransactWriteTokenMismatchBeatsInvalidCapacityMode(t *testing.T) {
 		scan, scanErr := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String(parityPokemonTable)})
 		require.NoError(t, scanErr)
 
-		mismatch := strings.Replace(fuzzErrString(err), " "+msgE2ETokenMismatch, "", 1)
-
-		return map[string]any{"error": mismatch, "items": scan.Count}
+		return map[string]any{"error": fuzzErrString(err), "items": scan.Count}
 	})
 }

@@ -2578,11 +2578,6 @@ func TestWriteItemKeyBeforeExpressions(t *testing.T) {
 			UpdateExpression:          aws.String("SET n = :v"),
 			ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{":v": str("x"), ":unused": str("y")},
 		}),
-		"update invalid RVOCCF": update(&dynamodb.UpdateItemInput{
-			UpdateExpression:                    aws.String("SET n = :v"),
-			ExpressionAttributeValues:           map[string]dynamodbtypes.AttributeValue{":v": str("x")},
-			ReturnValuesOnConditionCheckFailure: "BOGUS",
-		}),
 		"delete undefined value": del(&dynamodb.DeleteItemInput{ConditionExpression: aws.String("n = :x")}),
 		"delete undeclared name": del(&dynamodb.DeleteItemInput{ConditionExpression: aws.String("attribute_exists(#n)")}),
 	}
@@ -2598,6 +2593,15 @@ func TestWriteItemKeyBeforeExpressions(t *testing.T) {
 	t.Run("delete unused value comes first", func(t *testing.T) {
 		err := del(&dynamodb.DeleteItemInput{ExpressionAttributeValues: map[string]dynamodbtypes.AttributeValue{":unused": str("y")}})
 		require.ErrorContains(t, err, "ExpressionAttributeValues can only be specified when using expressions")
+	})
+
+	t.Run("update invalid RVOCCF comes first", func(t *testing.T) {
+		err := update(&dynamodb.UpdateItemInput{
+			UpdateExpression:                    aws.String("SET n = :v"),
+			ExpressionAttributeValues:           map[string]dynamodbtypes.AttributeValue{":v": str("x")},
+			ReturnValuesOnConditionCheckFailure: "BOGUS",
+		})
+		require.ErrorContains(t, err, "returnValuesOnConditionCheckFailure")
 	})
 
 	t.Run("delete invalid RVOCCF comes first", func(t *testing.T) {

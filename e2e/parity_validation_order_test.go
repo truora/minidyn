@@ -71,6 +71,17 @@ func voState(ctx context.Context, c *dynamodb.Client) string {
 }
 
 func TestE2E_ValidationOrder_Writes(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"UpdateInvalidRVOCCFUndefinedValue":     {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: An expression attribute value used in expression is not defined; attribute value: :x"},
+		"UpdateInvalidRVOCCFUnusedValue":        {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:unused}"},
+		"UpdateInvalidRVOCCFUndeclaredName":     {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: An expression attribute name used in the document path is not defined; attribute name: #n"},
+		"UpdateInvalidRVOCCFSyntaxError":        {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: Syntax error; token: \"<EOF>\", near: \"SET\""},
+		"UpdateEmptyKeyInvalidRVOCCF":           {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: One or more parameter values are not valid. The AttributeValue for a key attribute cannot contain an empty string value. Key: sk"},
+		"UpdateMissingRangeKeyInvalidRVOCCF":    {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: The number of conditions on the keys is invalid"},
+		"UpdateValidKeyInvalidRVOCCF":           {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure"))},
+		"UpdateInvalidReturnValuesUnknownTable": {enumBare("Return values set to invalid value"), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+	}
+
 	tbl := aws.String(emptyKeyTable)
 	e := ekS("")
 	okKey := ekItem{"pk": ekS("a"), "sk": ekS("1")}
@@ -191,7 +202,7 @@ func TestE2E_ValidationOrder_Writes(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", voRun(tt.fn)) })
 	}
 }
 

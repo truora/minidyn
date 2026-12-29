@@ -57,8 +57,6 @@ func (e *Engine) search(req *Search, scan bool, load func() core.QueryInput, don
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after the search answered (#243).
 	mode, modeErr := capacity.ParseMode(req.ReturnConsumedCapacity)
 	name := nameOf(req.Table)
 
@@ -68,7 +66,22 @@ func (e *Engine) search(req *Search, scan bool, load func() core.QueryInput, don
 	}
 
 	if err := e.checkTableName(req.Table); err != nil {
+		enums := core.RequestEnums{ReturnConsumedCapacity: req.ReturnConsumedCapacity}
+		if both := core.TableNameAndEnumsError(core.OtherOperation, req.Table, enums); both != nil {
+			return sdkmap.MapKnownError(both)
+		}
+
 		return err
+	}
+
+	// An invalid mode is reported ahead of the table and the rest of the request, but for a Limit or a
+	// TotalSegments out of range (#463).
+	if modeErr != nil {
+		if err := load().ValidateBounds(); err != nil {
+			return sdkmap.MapKnownError(err)
+		}
+
+		return sdkmap.MapKnownError(modeErr)
 	}
 
 	table, err := e.getTable(name)
@@ -91,10 +104,6 @@ func (e *Engine) search(req *Search, scan bool, load func() core.QueryInput, don
 	res, err := table.SearchData(in)
 	if err != nil {
 		return sdkmap.MapKnownError(err)
-	}
-
-	if modeErr != nil {
-		return sdkmap.MapKnownError(modeErr)
 	}
 
 	page := SearchResult{Items: res.Items, LastEvaluatedKey: res.LastEvaluatedKey, ScannedCount: res.ScannedCount}

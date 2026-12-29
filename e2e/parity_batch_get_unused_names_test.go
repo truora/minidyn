@@ -58,6 +58,13 @@ func bgWithCapacity(body string) string {
 }
 
 func TestE2E_BatchGetUnusedNames(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"NamesNoProjectionCapacityInvalid":             {enumOne(enumCapacity("FOO")), "api error ValidationException: ExpressionAttributeNames can only be specified when using expressions"},
+		"NamesNoProjectionBadNumberCapacityInvalid":    {enumOne(enumCapacity("FOO")), "api error ValidationException: ExpressionAttributeNames can only be specified when using expressions"},
+		"NamesNoProjectionMissingTableCapacityInvalid": {enumOne(enumCapacity("FOO")), "api error ValidationException: ExpressionAttributeNames can only be specified when using expressions"},
+		"UnusedCapacityInvalid":                        {enumOne(enumCapacity("FOO")), "api error ValidationException: Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"},
+	}
+
 	const (
 		// "First" and "Second" in the names of the cases are the places on the wire; Local
 		// visits ekeys2 before ekeys, so a table's place on the wire is not its turn.
@@ -221,7 +228,7 @@ func TestE2E_BatchGetUnusedNames(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, voRun(func(ctx context.Context, client *dynamodb.Client) string {
+			runEnumOrder(t, ahead, tt.name, "", voRun(func(ctx context.Context, client *dynamodb.Client) string {
 				bdCreateSecondTable(ctx, t, client)
 
 				_, err := bgRawClient(t, client, tt.body).BatchGetItem(ctx, &dynamodb.BatchGetItemInput{

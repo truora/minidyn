@@ -118,6 +118,30 @@ func TestBillWriteWithoutATableChargesTheBaseItemOnly(t *testing.T) {
 	}
 }
 
+// A ConditionCheck bills the item it checks (its key, when there is none) and no index (#464).
+func TestWriteTargetBillsAConditionCheckByTheStoredItem(t *testing.T) {
+	big := pokemonItem("1", "grass", 5000)
+	idKey := map[string]*types.Item{"id": {S: new("1")}}
+	table := newBillingTable(t)
+	target := WriteTarget{Table: "pokemons", Kind: WriteCheck, Key: idKey}
+
+	target.Snapshot(lookup(table))
+
+	if size, indexes := target.Bill(lookup(table)); size != Size(idKey) || indexes != nil {
+		t.Fatalf("Bill of a missing item = %d, %#v", size, indexes)
+	}
+
+	if _, err := table.Put(&types.PutItemInput{Item: big}); err != nil {
+		t.Fatal(err)
+	}
+
+	target.Snapshot(lookup(table))
+
+	if size, indexes := target.Bill(lookup(table)); size != Size(big) || indexes != nil {
+		t.Fatalf("Bill = %d, %#v", size, indexes)
+	}
+}
+
 // A write is billed by the item as it was before and as it is after, so the stored item has to
 // be measured ahead of the write.
 func TestWriteTargetBillsTheItemBeforeAndAfter(t *testing.T) {
@@ -172,19 +196,6 @@ func TestWriteTargetBillsTheItemBeforeAndAfter(t *testing.T) {
 
 		if size, _ := target.Bill(lookup(table)); size != Size(big) {
 			t.Fatalf("size = %d, want %d", size, Size(big))
-		}
-	})
-
-	t.Run("condition check is billed by its key", func(t *testing.T) {
-		table := newBillingTable(t)
-		put(t, table, big)
-
-		target := WriteTarget{Table: "pokemons", Kind: WriteCheck, Key: idKey}
-		target.Snapshot(lookup(table))
-
-		size, indexes := target.Bill(lookup(table))
-		if size != Size(idKey) || indexes != nil {
-			t.Fatalf("Bill = %d, %#v", size, indexes)
 		}
 	})
 

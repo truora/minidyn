@@ -258,8 +258,19 @@ func TestBothFrontEndsBillConsumedCapacityOfEveryOperationWithAbsoluteValues(t *
 					require.Equal(t, "plain", aws.ToString(got[0].TableName))
 					require.Equal(t, op.units, aws.ToFloat64(got[0].CapacityUnits))
 					require.Nil(t, got[0].Table, "TOTAL has no breakdown")
-					require.Nil(t, got[0].ReadCapacityUnits, "DynamoDB reports only CapacityUnits")
-					require.Nil(t, got[0].WriteCapacityUnits, "DynamoDB reports only CapacityUnits")
+
+					// DynamoDB reports the read or write units of the transactional operations only.
+					var read, write *float64
+
+					switch op.name {
+					case "TransactGetItems":
+						read = &op.units
+					case "TransactWriteItems":
+						write = &op.units
+					}
+
+					require.Equal(t, read, got[0].ReadCapacityUnits)
+					require.Equal(t, write, got[0].WriteCapacityUnits)
 
 					for _, mode := range []ddbtypes.ReturnConsumedCapacity{"", ddbtypes.ReturnConsumedCapacityNone} {
 						got, err = op.call(fresh(), mode)
@@ -381,9 +392,13 @@ func TestBothFrontEndsBreakDownConsumedCapacityByIndexWithAbsoluteValues(t *test
 				})
 				require.NoError(t, err)
 				require.Len(t, txn.ConsumedCapacity, 1)
-				require.Equal(t, 4.0, aws.ToFloat64(txn.ConsumedCapacity[0].CapacityUnits))
-				require.Equal(t, 2.0, aws.ToFloat64(txn.ConsumedCapacity[0].Table.CapacityUnits))
-				require.Equal(t, 2.0, aws.ToFloat64(txn.ConsumedCapacity[0].GlobalSecondaryIndexes["by-type"].CapacityUnits))
+				require.Equal(t, []ddbtypes.ConsumedCapacity{{
+					TableName: aws.String("pokemons"), CapacityUnits: aws.Float64(3), WriteCapacityUnits: aws.Float64(3),
+					Table: &ddbtypes.Capacity{CapacityUnits: aws.Float64(2), WriteCapacityUnits: aws.Float64(2)},
+					GlobalSecondaryIndexes: map[string]ddbtypes.Capacity{
+						"by-type": {CapacityUnits: aws.Float64(1), WriteCapacityUnits: aws.Float64(1)},
+					},
+				}}, txn.ConsumedCapacity)
 			})
 		})
 	}

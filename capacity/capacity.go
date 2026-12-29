@@ -132,7 +132,23 @@ type Consumed struct {
 	Breakdown     bool
 	TableUnits    float64
 	Indexes       []IndexUnits
+	// Side says whether the units are also reported as read or write units.
+	Side Side
 }
+
+// Side tells which field a consumed capacity repeats its units in, at every level of the answer:
+// ReadCapacityUnits or WriteCapacityUnits. DynamoDB fills them for the transactional operations
+// only (#464, records R2CapConditionCheckBilling and R2CapTokenReplayBilling).
+type Side int
+
+const (
+	// SideNone reports CapacityUnits alone, as every operation that is not transactional does.
+	SideNone Side = iota
+	// SideRead is a TransactGetItems, or a repeat of a TransactWriteItems.
+	SideRead
+	// SideWrite is a TransactWriteItems.
+	SideWrite
+)
 
 func newConsumed(mode Mode, table string, total float64) *Consumed {
 	if mode == ModeNone {
@@ -227,6 +243,17 @@ func ConsumedByTable(mode Mode, unitsByTable map[string]float64) []*Consumed {
 	return out
 }
 
+// TransactReadsByTable is ConsumedByTable for the reads of a TransactGetItems, or of a repeated
+// TransactWriteItems, whose units are also reported as read units.
+func TransactReadsByTable(mode Mode, unitsByTable map[string]float64) []*Consumed {
+	out := ConsumedByTable(mode, unitsByTable)
+	for _, c := range out {
+		c.Side = SideRead
+	}
+
+	return out
+}
+
 // forUnits builds a table-level Consumed from already-aggregated units. At the INDEXES level the
 // units are attributed to the base-table sub-object; batch and transactional operations report
 // table totals only, not a per-index breakdown.
@@ -253,6 +280,7 @@ func TransactReadUnits(size int) float64 {
 // per-index split (which single-item writes derive directly).
 type WriteAccumulator struct {
 	tables map[string]*tableWrite
+	side   Side
 }
 
 type tableWrite struct {
@@ -269,13 +297,17 @@ func NewWriteAccumulator() *WriteAccumulator {
 // Add records a single write to table: its base item size plus the per-index write footprint.
 // factor scales the units (1 for batch writes).
 func (a *WriteAccumulator) Add(table string, size int, indexes []IndexWrite, factor float64) {
+	a.add(table, size, indexes, factor, factor)
+}
+
+func (a *WriteAccumulator) add(table string, size int, indexes []IndexWrite, tableFactor, indexFactor float64) {
 	tw, ok := a.tables[table]
 	if !ok {
 		tw = &tableWrite{indexes: map[string]*IndexUnits{}}
 		a.tables[table] = tw
 	}
 
-	tw.table += factor * WriteUnits(size)
+	tw.table += tableFactor * WriteUnits(size)
 
 	for _, iw := range indexes {
 		e, ok := tw.indexes[iw.Name]
@@ -285,13 +317,16 @@ func (a *WriteAccumulator) Add(table string, size int, indexes []IndexWrite, fac
 			tw.order = append(tw.order, iw.Name)
 		}
 
-		e.Units += factor * iw.units()
+		e.Units += indexFactor * iw.units()
 	}
 }
 
-// AddTransact records one write of a TransactWriteItems call, which costs twice a plain write.
+// AddTransact records one write of a TransactWriteItems call, which costs the table twice a plain
+// write and each index a plain one: real DynamoDB bills a 5 KB Put that enters an index 10 and 5
+// (#464).
 func (a *WriteAccumulator) AddTransact(table string, size int, indexes []IndexWrite) {
-	a.Add(table, size, indexes, transactFactor)
+	a.side = SideWrite
+	a.add(table, size, indexes, transactFactor, 1)
 }
 
 // Consumed builds the per-table Consumed list for the given mode: nil for ModeNone or when
@@ -313,6 +348,7 @@ func (a *WriteAccumulator) Consumed(mode Mode) []*Consumed {
 
 	for _, table := range names {
 		if c := a.tables[table].consumed(mode, table); c != nil {
+			c.Side = a.side
 			out = append(out, c)
 		}
 	}
@@ -370,16 +406,14 @@ func WriteBilling(key, before, after map[string]*types.Item) int {
 // is what DynamoDB bills: every item evaluated, before the FilterExpression and the projection,
 // summed and then rounded up to 4 KB. An index read is billed by the index entries. An LSI Query
 // that fetched from the table is also billed to the table, each fetched item on its own. A search
-// that read nothing costs nothing, unlike a GetItem of a missing item, which is a read of its key.
+// that read nothing costs the minimum read (#464). The items count as one partition, which is what
+// a provisioned table bills; an on-demand table bills a Scan for each of its partitions.
 func ForSearch(mode Mode, table, index, indexKind string, res core.SearchResult, consistent bool) *Consumed {
 	if mode == ModeNone {
 		return nil
 	}
 
-	var units float64
-	if len(res.ReadItems) > 0 {
-		units = ReadUnits(SumSize(res.ReadItems), consistent)
-	}
+	units := ReadUnits(SumSize(res.ReadItems), consistent)
 
 	var fetched float64
 	for _, item := range res.FetchedItems {

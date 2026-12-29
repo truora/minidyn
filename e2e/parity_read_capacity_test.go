@@ -327,7 +327,6 @@ func TestE2E_ReadCapacityBillsItemsRead(t *testing.T) {
 		"QueryLimitBackward":      {Key: "p", Limit: 1, Backward: true, Filter: keep1},
 		"QueryStartKeyFilter":     {Key: "p", Filter: keep1, Start: startAfterS1},
 		"QueryRangeFilter":        {Key: "p", KeyRange: "s2", Filter: keep1},
-		"QueryNoMatch":            {Key: "zz"},
 		"QueryFilterDropsAll":     {Key: "p", Filter: keepNone, Start: startAfterS1},
 		"QueryLimitStartKey":      {Key: "p", Limit: 1, Start: startAfterS1, Filter: keep1},
 		"QueryProjectionOnly":     {Key: "p", Limit: 1, Projection: proj},
@@ -372,20 +371,7 @@ func TestE2E_ReadCapacityBillsItemsRead(t *testing.T) {
 		"QueryLSIIncludeLimit":       {Index: "l-inc", Key: "p", Projection: proj, Limit: 2},
 		"QueryLSIIncludeStartKey":    {Index: "l-inc", Key: "p", Projection: proj, Start: startAfterS1L},
 		"QueryLSIIncludeRange":       {Index: "l-inc", Key: "p", KeyRange: "l2", Projection: proj},
-		// Nothing read bills nothing.
-		"QueryEmptyTable":          {Key: "p", Empty: true},
-		"ScanEmptyTable":           {Empty: true},
-		"ScanEmptyGSI":             {Index: "g-all", Empty: true},
-		"ScanEmptyLSI":             {Index: "l-inc", Empty: true},
-		"QueryEmptyGSI":            {Index: "g-all", Key: "g", Empty: true},
-		"QueryEmptyLSI":            {Index: "l-inc", Key: "p", Projection: proj, Empty: true},
-		"QueryNoMatchGSI":          {Index: "g-all", Key: "zz"},
-		"QueryNoMatchLSI":          {Index: "l-inc", Key: "zz", Projection: proj},
-		"QueryStartKeyPastLast":    {Key: "p", PastLast: true},
-		"ScanStartKeyPastLast":     {PastLast: true},
-		"QueryGSIStartKeyPastLast": {Index: "g-all", Key: "g", PastLast: true},
-		"QueryLSIStartKeyPastLast": {Index: "l-inc", Key: "p", Projection: proj, PastLast: true},
-		"ScanLSIAllFilterProj":     {Index: "l-all", Filter: keep1, Projection: proj},
+		"ScanLSIAllFilterProj":       {Index: "l-all", Filter: keep1, Projection: proj},
 	}
 
 	for name, req := range cases {
@@ -400,6 +386,64 @@ func TestE2E_ReadCapacityBillsItemsRead(t *testing.T) {
 				t.Logf("%s = %+v", name, got)
 
 				return got
+			})
+		})
+	}
+}
+
+// TestE2E_ReadCapacityOfAnEmptyRead pins an intentional divergence from DynamoDB Local (#464). A
+// Query or Scan that reads no item costs the minimum read on minidyn, 0.5, or 1 with
+// ConsistentRead, as on real DynamoDB (R2CapScanProvisioned). DynamoDB Local bills 0.
+func TestE2E_ReadCapacityOfAnEmptyRead(t *testing.T) {
+	const proj = "#p"
+
+	cases := map[string]readCapRequest{
+		"QueryNoMatch":             {Key: "zz"},
+		"QueryNoMatchConsistent":   {Key: "zz", Consistent: true},
+		"QueryEmptyTable":          {Key: "p", Empty: true},
+		"ScanEmptyTable":           {Empty: true},
+		"ScanEmptyGSI":             {Index: "g-all", Empty: true},
+		"ScanEmptyLSI":             {Index: "l-inc", Empty: true},
+		"QueryEmptyGSI":            {Index: "g-all", Key: "g", Empty: true},
+		"QueryEmptyLSI":            {Index: "l-inc", Key: "p", Projection: proj, Empty: true},
+		"QueryNoMatchGSI":          {Index: "g-all", Key: "zz"},
+		"QueryNoMatchLSI":          {Index: "l-inc", Key: "zz", Projection: proj},
+		"QueryStartKeyPastLast":    {Key: "p", PastLast: true},
+		"ScanStartKeyPastLast":     {PastLast: true},
+		"QueryGSIStartKeyPastLast": {Index: "g-all", Key: "g", PastLast: true},
+		"QueryLSIStartKeyPastLast": {Index: "l-inc", Key: "p", Projection: proj, PastLast: true},
+	}
+
+	// want bills units to the table, or to the index that is read.
+	want := func(req readCapRequest, units float64) readCapDetail {
+		d := readCapDetail{Total: units, Indexes: capacityDetailWithLSI{Present: true, Total: units}}
+
+		switch {
+		case strings.HasPrefix(req.Index, "g-"):
+			d.Indexes.GSI = map[string]float64{req.Index: units}
+		case strings.HasPrefix(req.Index, "l-"):
+			d.Indexes.LSI = map[string]float64{req.Index: units}
+		default:
+			d.Indexes.Table = units
+		}
+
+		return d
+	}
+
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			minimum := 0.5
+			if req.Consistent {
+				minimum = 1
+			}
+
+			runPerEngine(t, want(req, minimum), want(req, 0), func(t *testing.T, client *dynamodb.Client) readCapDetail {
+				t.Helper()
+
+				ctx := context.Background()
+				parityCreateReadCapTable(ctx, t, client, req.Empty)
+
+				return req.run(ctx, t, client)
 			})
 		})
 	}

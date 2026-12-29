@@ -81,7 +81,8 @@ func TestForWriteChargesTheReplacedIndexEntry(t *testing.T) {
 	a := NewWriteAccumulator()
 	a.AddTransact("t", 100, []IndexWrite{{Name: "i", Kind: "GSI", Size: 100, ReplacedSize: 2000}})
 
-	if got := a.Consumed(ModeIndexes)[0]; got.CapacityUnits != 8 || got.Indexes[0].Units != 6 {
+	// a transaction doubles the table write only (#464)
+	if got := a.Consumed(ModeIndexes)[0]; got.CapacityUnits != 5 || got.Indexes[0].Units != 3 {
 		t.Fatalf("unexpected accumulated capacity: %#v", got)
 	}
 }

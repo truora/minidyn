@@ -274,7 +274,7 @@ func (e *Engine) checkTransactReturnValues(ops []core.TransactWriteOp) error {
 }
 
 // writeTargets describes every write of the transaction for billing. A ConditionCheck is billed by
-// its key. The items are valid in shape: each sets one operation.
+// the item it checks. The items are valid in shape: each sets one operation.
 func writeTargets(ops []core.TransactWriteOp) []capacity.WriteTarget {
 	targets := make([]capacity.WriteTarget, len(ops))
 
@@ -332,7 +332,7 @@ func (e *Engine) replayConsumed(mode capacity.Mode, ops []core.TransactWriteOp) 
 		unitsByTable[targets[i].Table] += targets[i].TransactReadUnits(e.tableOrNil)
 	}
 
-	return capacity.ConsumedByTable(mode, unitsByTable)
+	return capacity.TransactReadsByTable(mode, unitsByTable)
 }
 
 // tableOrNil is the table of that name, nil when there is none.
@@ -584,7 +584,7 @@ func (e *Engine) TransactGetItems(req *TransactGet, load func() []TransactGetEnt
 		return sdkmap.MapKnownError(modeErr)
 	}
 
-	done(entries, capacity.ConsumedByTable(mode, unitsByTable))
+	done(entries, capacity.TransactReadsByTable(mode, unitsByTable))
 
 	return nil
 }

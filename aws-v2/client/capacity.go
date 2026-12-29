@@ -19,6 +19,7 @@ func toSDKConsumed(c *capacity.Consumed) *types.ConsumedCapacity {
 		TableName:     aws.String(c.TableName),
 		CapacityUnits: aws.Float64(c.CapacityUnits),
 	}
+	cc.ReadCapacityUnits, cc.WriteCapacityUnits = sdkmap.SideUnits(c.CapacityUnits, c.Side)
 
 	if c.Breakdown {
 		applySDKBreakdown(cc, c)
@@ -30,16 +31,18 @@ func toSDKConsumed(c *capacity.Consumed) *types.ConsumedCapacity {
 // applySDKBreakdown renders the INDEXES-level per-table/index breakdown. DynamoDB always reports
 // the Table sub-object (even when an index served the request) plus an entry per affected index.
 func applySDKBreakdown(cc *types.ConsumedCapacity, c *capacity.Consumed) {
-	table, gsi, lsi := sdkmap.Breakdown(c, sdkCapacityEntry)
+	table, gsi, lsi := sdkmap.Breakdown(c, func(units float64) types.Capacity { return sdkCapacityEntry(units, c.Side) })
 	cc.Table = &table
 	cc.GlobalSecondaryIndexes = gsi
 	cc.LocalSecondaryIndexes = lsi
 }
 
-// sdkCapacityEntry builds a single Capacity sub-object carrying the given units. DynamoDB Local reports only
-// CapacityUnits there, and the ConsumedCapacity reference marks the read and write fields optional.
-func sdkCapacityEntry(units float64) types.Capacity {
-	return types.Capacity{CapacityUnits: aws.Float64(units)}
+// sdkCapacityEntry builds a single Capacity sub-object carrying the given units, which side repeats as
+// read or write units.
+func sdkCapacityEntry(units float64, side capacity.Side) types.Capacity {
+	read, write := sdkmap.SideUnits(units, side)
+
+	return types.Capacity{CapacityUnits: aws.Float64(units), ReadCapacityUnits: read, WriteCapacityUnits: write}
 }
 
 // sdkConsumedList maps a per-table Consumed list (e.g. a WriteAccumulator's output) into the SDK

@@ -982,10 +982,11 @@ func TestQueryAndScanBillTheItemsRead(t *testing.T) {
 		{name: "QueryLSIProjectionFetches", items: true, index: "lko", key: "p", projection: true, want: units{3.5, 3, 0.5}},
 		{name: "QueryLSIAllAttributesFetches", items: true, index: "lko", key: "p", selectType: "ALL_ATTRIBUTES", want: units{3.5, 3, 0.5}},
 		{name: "QueryLSIDefaultDoesNotFetch", items: true, index: "lko", key: "p", want: units{0.5, 0, 0.5}},
-		// reading nothing is free
-		{name: "QueryEmptyTable", key: "p", want: units{}},
-		{name: "ScanEmptyTable", want: units{}},
-		{name: "QueryOtherKey", items: true, key: "zz", want: units{}},
+		// reading nothing costs the minimum read (#464)
+		{name: "QueryEmptyTable", key: "p", want: units{0.5, 0.5, 0}},
+		{name: "ScanEmptyTable", want: units{0.5, 0.5, 0}},
+		{name: "ScanEmptyIndex", index: "gko", want: units{0.5, 0, 0.5}},
+		{name: "QueryOtherKey", items: true, key: "zz", want: units{0.5, 0.5, 0}},
 	}
 
 	for _, tt := range tests {

@@ -564,8 +564,8 @@ separately:
   invalid key: Syntax error`); minidyn answers the mismatch first.
 
   **Real DynamoDB (2026-12-10, #224):** bills the first call of a 5 KB and a 9
-  KB put 28 write units and each repeat 10 `ReadCapacityUnits`, the numbers
-  minidyn bills without the field names. It treats a token as new 10 minutes
+  KB put 28 write units and each repeat 10 `ReadCapacityUnits`, as
+  minidyn. It treats a token as new 10 minutes
   after its first call, a replay not extending it, as minidyn; reports an unused
   name or a bad placeholder key before the token, as Local; and answers a repeat
   that changes only `ReturnConsumedCapacity` with
@@ -577,20 +577,40 @@ separately:
   [TxnTokenExpiry](../docs/verification/real-dynamodb-2026-12-10/TxnTokenExpiry.json.gz),
   [TxnTokenMismatchVsUnusedName](../docs/verification/real-dynamodb-2026-12-10/TxnTokenMismatchVsUnusedName.json.gz).
 - **Transactional `ConditionCheck` billing**
-  (`TestE2E_ConsumedCapacityConditionCheck`). DynamoDB Local bills 2 x the
-  read units of the checked item (20 KB item: 10). The
-  [transactions guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html#transaction-capacity-handling)
-  only says that "DynamoDB performs two underlying reads or writes of every
-  item in the transaction" and does not say which a `ConditionCheck` is, so
-  minidyn keeps its approximation: 2 x the write units of the key (2). The
-  test asserts both numbers.
+  (`TestE2E_ConsumedCapacityConditionCheck`, #464). minidyn bills a check as a
+  transactional write of the checked item: 2 x its size in KB, rounded up, and
+  at least 2 (20 KB item: 40), to no index. DynamoDB Local bills 2 x the read
+  units of the item (10).
 
-  **Real DynamoDB (2026-12-10, #224):** bills a check as a write of the checked
-  item, 2 x ceil(size / 1 KB) and at least 2 (5 KB: 10, 9 KB: 18, 3 of 3 times),
-  reported as `WriteCapacityUnits` with no index part: neither engine's number.
-  Records:
+  **Real DynamoDB (2026-12-10, #224):** does the same as minidyn (5 KB: 10,
+  9 KB: 18, 3 of 3 times). Records:
   [R2CapConditionCheckBilling](../docs/verification/real-dynamodb-2026-12-10/R2CapConditionCheckBilling.json.gz),
   [CapConditionCheck](../docs/verification/real-dynamodb-2026-12-10/CapConditionCheck.json.gz).
+- **Capacity of a transactional write to a table with an index, and the fields
+  of a transaction's capacity**
+  (`TestE2E_ConsumedCapacitySparseGSIWrites/*/TransactUpdate*`,
+  `TestE2E_ConsumedCapacityTransactReportedFields`, #464). A transaction costs
+  the table twice a plain write, and each index a plain one in minidyn; DynamoDB
+  Local doubles the index too. minidyn also repeats the units of a
+  `TransactGetItems`, or of a repeated token, as `ReadCapacityUnits` and those
+  of a `TransactWriteItems` as `WriteCapacityUnits`, at every level. Local
+  never reports those fields, and neither engine does for other operations.
+
+  **Real DynamoDB (2026-12-29):** does the same as minidyn, for a GSI and an
+  LSI. Records:
+  [R4TransactIndexBilling](../docs/verification/real-dynamodb-2026-12-10/R4TransactIndexBilling.json.gz),
+  [R2CapTokenReplayBilling](../docs/verification/real-dynamodb-2026-12-10/R2CapTokenReplayBilling.json.gz).
+- **A `Query` or `Scan` that reads no item**
+  (`TestE2E_ReadCapacityOfAnEmptyRead`, #464). minidyn bills the minimum read:
+  0.5, or 1 with `ConsistentRead`. DynamoDB Local bills 0.
+
+  **Real DynamoDB (2026-12-10, #224):** does the same as minidyn on an empty
+  provisioned table and for a key with no items; a start key past the last item
+  and an empty LSI are not recorded and follow the same rule. A `Scan` of an on-demand table bills each of its
+  partitions, 4 on a new table, so at least 2 units; minidyn bills one partition
+  on every table. Records:
+  [R2CapScanProvisioned](../docs/verification/real-dynamodb-2026-12-10/R2CapScanProvisioned.json.gz),
+  [R2CapScanOnDemand](../docs/verification/real-dynamodb-2026-12-10/R2CapScanOnDemand.json.gz).
 - **Batch and transactional billing of small or missing items**
   (`TestE2E_ConsumedCapacityBatchGetMissingItem`,
   `TestE2E_ConsumedCapacityBatchDeleteMissingItem`,

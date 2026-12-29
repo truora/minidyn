@@ -59,7 +59,8 @@ const (
 	WriteUpdate
 	// WriteDelete removes the item stored under Key.
 	WriteDelete
-	// WriteCheck only checks a condition on Key and is billed by the key.
+	// WriteCheck only checks a condition on the item stored under Key. It is billed as a write of
+	// that item, or of the key when there is none, and to no index (#464).
 	WriteCheck
 )
 
@@ -77,10 +78,6 @@ type WriteTarget struct {
 
 // Snapshot measures the item stored under the target's key. It must run before the write.
 func (t *WriteTarget) Snapshot(tables TableLookup) {
-	if t.Kind == WriteCheck {
-		return
-	}
-
 	if table := tables(t.Table); table != nil {
 		t.before = table.StoredItem(t.Key)
 	}
@@ -88,6 +85,10 @@ func (t *WriteTarget) Snapshot(tables TableLookup) {
 
 // Bill returns the base size and per-index footprint of the write once it has been applied.
 func (t *WriteTarget) Bill(tables TableLookup) (int, []IndexWrite) {
+	if t.Kind == WriteCheck {
+		return WriteBilling(t.Key, t.before, nil), nil
+	}
+
 	table := tables(t.Table)
 
 	var after map[string]*types.Item
@@ -99,7 +100,7 @@ func (t *WriteTarget) Bill(tables TableLookup) (int, []IndexWrite) {
 		if table != nil {
 			after = table.StoredItem(t.Key)
 		}
-	case WriteDelete, WriteCheck:
+	case WriteDelete, WriteCheck: // nothing is left after a delete; a check returned above
 	}
 
 	return BillWrite(table, t.Key, t.before, after)

@@ -353,6 +353,31 @@ func detailCapacity(cc *dynamodbtypes.ConsumedCapacity) capacityDetail {
 	return d
 }
 
+// runPerEngine runs fn on each engine and compares its result with that engine's own answer, for an
+// intentional divergence.
+func runPerEngine[T any](t *testing.T, wantMinidyn, wantLocal T, fn func(t *testing.T, client *dynamodb.Client) T) {
+	t.Helper()
+
+	t.Run("minidyn", func(t *testing.T) {
+		require.Equal(t, wantMinidyn, fn(t, newTracedSDKClient(t, setupMinidynEndpoint(t), &traceRecorder{})))
+	})
+
+	t.Run("dynamodb-local", func(t *testing.T) {
+		require.Equal(t, wantLocal, fn(t, newTracedSDKClient(t, setupDynamoDBLocalEndpoint(t), &traceRecorder{})))
+	})
+}
+
+// transactIndexDetail is the capacity of a small transactional write that touches the by-type index,
+// billed indexUnits there: 1 on minidyn, as on real DynamoDB (R4TransactIndexBilling), and 2 on
+// DynamoDB Local, which doubles the index write too. It is an intentional divergence (#464).
+func transactIndexDetail(mode dynamodbtypes.ReturnConsumedCapacity, indexUnits float64) capacityDetail {
+	if mode == dynamodbtypes.ReturnConsumedCapacityTotal {
+		return capacityDetail{Present: true, Total: 2 + indexUnits}
+	}
+
+	return capacityDetail{Present: true, Total: 2 + indexUnits, Table: 2, GSI: map[string]float64{parityByTypeIndexName: indexUnits}}
+}
+
 // TestE2E_ConsumedCapacitySparseGSIWrites pins the exact units of writes against a table with
 // a sparse GSI (by-type is keyed on the optional "type" attribute): the total is the base
 // table plus every affected index, including an update that moves an item into, out of or
@@ -511,7 +536,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 		})
 
 		t.Run(string(mode)+"/TransactUpdateMovesIntoIndex", func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			runPerEngine(t, transactIndexDetail(mode, 1), transactIndexDetail(mode, 2), func(t *testing.T, client *dynamodb.Client) capacityDetail {
 				t.Helper()
 				ctx := context.Background()
 				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
@@ -535,7 +560,7 @@ func TestE2E_ConsumedCapacitySparseGSIWrites(t *testing.T) {
 		})
 
 		t.Run(string(mode)+"/TransactUpdateMovesOutOfIndex", func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			runPerEngine(t, transactIndexDetail(mode, 1), transactIndexDetail(mode, 2), func(t *testing.T, client *dynamodb.Client) capacityDetail {
 				t.Helper()
 				ctx := context.Background()
 				parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
@@ -809,12 +834,10 @@ func indexProjectionItem(other, title string) map[string]dynamodbtypes.Attribute
 	}
 }
 
-// TestE2E_ConsumedCapacityConditionCheck pins an intentional divergence from DynamoDB Local. A
-// transactional ConditionCheck on a 20 KB item is billed by minidyn as a write of the key: the
-// "Capacity management for transactions" section of the developer guide says only that "DynamoDB
-// performs two underlying reads or writes of every item in the transaction", without saying which
-// a ConditionCheck is, so minidyn keeps its approximation of 2 x 1 WCU for the key. DynamoDB Local
-// bills 2 x the read units of the checked item (2 x 5 RCU).
+// TestE2E_ConsumedCapacityConditionCheck pins an intentional divergence from DynamoDB Local (#464).
+// minidyn bills a transactional ConditionCheck as a transactional write of the checked item, as real
+// DynamoDB does (R2CapConditionCheckBilling): 2 x 20 WCU for a 20 KB item. DynamoDB Local bills 2 x
+// the read units of the item (2 x 5 RCU).
 func TestE2E_ConsumedCapacityConditionCheck(t *testing.T) {
 	check := func(t *testing.T, client *dynamodb.Client) float64 {
 		t.Helper()
@@ -836,7 +859,7 @@ func TestE2E_ConsumedCapacityConditionCheck(t *testing.T) {
 	}
 
 	t.Run("minidyn", func(t *testing.T) {
-		require.Equal(t, 2.0, check(t, newTracedSDKClient(t, setupMinidynEndpoint(t), &traceRecorder{})))
+		require.Equal(t, 40.0, check(t, newTracedSDKClient(t, setupMinidynEndpoint(t), &traceRecorder{})))
 	})
 
 	t.Run("dynamodb-local", func(t *testing.T) {
@@ -892,7 +915,8 @@ func consumedFieldsOf(cc *dynamodbtypes.ConsumedCapacity) consumedFields {
 // reports. The ConsumedCapacity API reference lists ReadCapacityUnits and WriteCapacityUnits as
 // optional, and the sample response in the Query reference for ReturnConsumedCapacity=TOTAL is
 // {"CapacityUnits": 1, "TableName": "Reply"}. DynamoDB Local never reports them, at the top level
-// or inside Table and the index entries, so neither does minidyn.
+// or inside Table and the index entries, and real DynamoDB only for the transactional operations:
+// see TestE2E_ConsumedCapacityTransactReportedFields.
 func TestE2E_ConsumedCapacityReportedFields(t *testing.T) {
 	for _, mode := range []dynamodbtypes.ReturnConsumedCapacity{
 		dynamodbtypes.ReturnConsumedCapacityTotal, dynamodbtypes.ReturnConsumedCapacityIndexes,
@@ -941,27 +965,64 @@ func TestE2E_ConsumedCapacityReportedFields(t *testing.T) {
 				})
 				require.NoError(t, err)
 
-				transactGet, err := client.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{
-					ReturnConsumedCapacity: mode,
-					TransactItems:          []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: table, Key: capacityKey("001")}}},
-				})
-				require.NoError(t, err)
-
-				transactWrite, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
-					ReturnConsumedCapacity: mode,
-					TransactItems: []dynamodbtypes.TransactWriteItem{{Put: &dynamodbtypes.Put{
-						TableName: table, Item: parityMarshalPokemon(t, parityPokemon{ID: "004", Type: "y", Name: "e"}),
-					}}},
-				})
-				require.NoError(t, err)
-
 				return []consumedFields{
 					consumedFieldsOf(put.ConsumedCapacity), consumedFieldsOf(get.ConsumedCapacity),
 					consumedFieldsOf(query.ConsumedCapacity), consumedFieldsOf(scan.ConsumedCapacity),
 					consumedFieldsOf(&batchWrite.ConsumedCapacity[0]), consumedFieldsOf(&batchGet.ConsumedCapacity[0]),
-					consumedFieldsOf(&transactGet.ConsumedCapacity[0]), consumedFieldsOf(&transactWrite.ConsumedCapacity[0]),
 				}
 			})
 		})
 	}
+}
+
+// TestE2E_ConsumedCapacityTransactReportedFields pins an intentional divergence from DynamoDB Local
+// (#464): a TransactGetItems repeats its units as ReadCapacityUnits and a TransactWriteItems as
+// WriteCapacityUnits, at every level, as real DynamoDB does (R2CapConditionCheckBilling,
+// R4TransactIndexBilling). Local leaves both fields out.
+func TestE2E_ConsumedCapacityTransactReportedFields(t *testing.T) {
+	table := aws.String(parityPokemonTable)
+	units := aws.Float64
+
+	run := func(t *testing.T, client *dynamodb.Client) []consumedFields {
+		t.Helper()
+		ctx := context.Background()
+		parityCreatePokemonTableWithByTypeIndex(ctx, t, client)
+		parityCreatePokemon(ctx, t, client, parityPokemon{ID: "001", Type: "grass", Name: "b"})
+
+		get, err := client.TransactGetItems(ctx, &dynamodb.TransactGetItemsInput{
+			ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacityIndexes,
+			TransactItems:          []dynamodbtypes.TransactGetItem{{Get: &dynamodbtypes.Get{TableName: table, Key: capacityKey("001")}}},
+		})
+		require.NoError(t, err)
+
+		write, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+			ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacityIndexes,
+			TransactItems: []dynamodbtypes.TransactWriteItem{{Put: &dynamodbtypes.Put{
+				TableName: table, Item: parityMarshalPokemon(t, parityPokemon{ID: "004", Type: "y", Name: "e"}),
+			}}},
+		})
+		require.NoError(t, err)
+
+		return []consumedFields{consumedFieldsOf(&get.ConsumedCapacity[0]), consumedFieldsOf(&write.ConsumedCapacity[0])}
+	}
+
+	runPerEngine(t,
+		[]consumedFields{
+			{
+				Present: true, Table: parityPokemonTable, Total: units(2), Read: units(2),
+				OnTable: &capacityFields{Total: units(2), Read: units(2)},
+			},
+			{
+				Present: true, Table: parityPokemonTable, Total: units(3), Write: units(3),
+				OnTable: &capacityFields{Total: units(2), Write: units(2)},
+				GSI:     map[string]capacityFields{parityByTypeIndexName: {Total: units(1), Write: units(1)}},
+			},
+		},
+		[]consumedFields{
+			{Present: true, Table: parityPokemonTable, Total: units(2), OnTable: &capacityFields{Total: units(2)}},
+			{
+				Present: true, Table: parityPokemonTable, Total: units(4), OnTable: &capacityFields{Total: units(2)},
+				GSI: map[string]capacityFields{parityByTypeIndexName: {Total: units(2)}},
+			},
+		}, run)
 }

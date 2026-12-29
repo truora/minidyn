@@ -1417,7 +1417,8 @@ ADRs for the layers:
     short one alone. A name sent as `""` is reported alone.
   - The lengths of lists, `Limit` and a `TotalSegments` out of range are
     reported alone, ahead of `ReturnConsumedCapacity`; a `Segment` that is not
-    under `TotalSegments`, or has none, comes after it.
+    under `TotalSegments`, or has none, comes after it, and so does a
+    `TotalSegments` without a `Segment` (not recorded).
   - In a `TransactWriteItems`, an item's numbers and attribute names come
     before its `ReturnValuesOnConditionCheckFailure`; its expressions, key and
     table, and the token lookup, after it; and an item over the size limit

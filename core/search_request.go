@@ -36,14 +36,18 @@ func (in QueryInput) searchKeyCondition() string {
 
 // ValidateBounds checks what DynamoDB reports ahead of an invalid ReturnConsumedCapacity (#463):
 // the Limit and the ranges of the Segment and TotalSegments of a Scan. A Segment that is not under
-// TotalSegments, or has none, comes after it (record R4RequestEnumOrder).
+// TotalSegments, or has none, comes after it (record R4RequestEnumOrder). Not recorded, and taken from
+// those: a TotalSegments without a Segment comes after it, and one over its limit before it.
 func (in QueryInput) ValidateBounds() error {
 	if err := validateSearchLimit(in); err != nil || !in.Scan {
 		return err
 	}
 
-	if in.Segment != nil && *in.Segment >= 0 &&
-		(in.TotalSegments == nil || (*in.TotalSegments > 0 && *in.Segment >= *in.TotalSegments)) {
+	if in.TotalSegments != nil && *in.TotalSegments > maxTotalSegments {
+		return segmentConstraintError("totalSegments", int64(*in.TotalSegments), maxTotalSegments)
+	}
+
+	if in.Segment == nil || in.TotalSegments == nil || (*in.TotalSegments > 0 && *in.Segment >= *in.TotalSegments) {
 		return nil
 	}
 

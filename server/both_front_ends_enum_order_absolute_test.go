@@ -373,6 +373,12 @@ func eoCombinedCases() []eoCase { //nolint:gocognit // one table of independent 
 			in.Segment, in.TotalSegments = aws.Int32(2), aws.Int32(2)
 		}), eoPrefix + eoCap},
 		eoCase{"scan segment without a total", eoScan(func(in *dynamodb.ScanInput) { in.Segment = aws.Int32(0) }), eoPrefix + eoCap},
+		// Not recorded (#530): what follows from the two above and the one below.
+		eoCase{"scan total without a segment", eoScan(func(in *dynamodb.ScanInput) { in.TotalSegments = aws.Int32(2) }), eoPrefix + eoCap},
+		eoCase{"scan negative segment without a total", eoScan(func(in *dynamodb.ScanInput) { in.Segment = aws.Int32(-1) }), eoPrefix + eoCap},
+		eoCase{"scan segment and total over the limit", eoScan(func(in *dynamodb.ScanInput) {
+			in.Segment, in.TotalSegments = aws.Int32(2000000), aws.Int32(2000000)
+		}), eoPrefix + "Value '2000000' at 'totalSegments' failed to satisfy constraint: Member must have value less than or equal to 1000000"},
 		eoCase{"scan total of 0", eoScan(func(in *dynamodb.ScanInput) {
 			in.Segment, in.TotalSegments = aws.Int32(0), aws.Int32(0)
 		}), eoPrefix + "Value '0' at 'segment' failed to satisfy constraint: Member must have value less than or equal to -1"},

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -12,16 +13,21 @@ func init() {
 	register(Case{Name: "R4RequestEnumOrder", Issue: "#463 request enums against the errors round 2 left out, 3 repeats per pair", Run: r4RequestEnumOrder})
 }
 
-// r4enumWinners names the errors an answer reports: the enums among them, or OTHER.
+// r4enumWinners names the errors an answer reports: the enums among them, or OTHER. A ReturnValues has
+// two wordings, the second one next to a missing TableName. The record was made before the second was
+// matched, so its PAIR lines of "no TableName + RV" say OTHER: read the answers above them.
 func r4enumWinners(answer string) string {
 	var won []string
 
-	for _, e := range []struct{ name, text string }{
-		{"RCC", "'returnConsumedCapacity'"},
-		{"RV", "[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]"},
-		{"RVOCCF", "eturnValuesOnConditionCheckFailure'"},
+	for _, e := range []struct {
+		name  string
+		texts []string
+	}{
+		{"RCC", []string{"'returnConsumedCapacity'"}},
+		{"RV", []string{"[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]", "'returnValues'"}},
+		{"RVOCCF", []string{"eturnValuesOnConditionCheckFailure'"}},
 	} {
-		if strings.Contains(answer, e.text) {
+		if slices.ContainsFunc(e.texts, func(text string) bool { return strings.Contains(answer, text) }) {
 			won = append(won, e.name)
 		}
 	}

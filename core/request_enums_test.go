@@ -124,7 +124,15 @@ func TestChecksAheadOfTheCapacityMode(t *testing.T) {
 	require.NoError(t, QueryInput{Scan: true}.ValidateBounds())
 	require.NoError(t, QueryInput{Scan: true, Segment: new(int32(2)), TotalSegments: new(int32(2))}.ValidateBounds(), "reported after it")
 	require.NoError(t, QueryInput{Scan: true, Segment: new(int32(0))}.ValidateBounds(), "reported after it")
+	require.NoError(t, QueryInput{Scan: true, Segment: new(int32(-1))}.ValidateBounds(), "reported after it")
+	require.NoError(t, QueryInput{Scan: true, TotalSegments: new(int32(2))}.ValidateBounds(), "reported after it")
 	require.Error(t, QueryInput{Scan: true, Segment: new(int32(0)), TotalSegments: new(int32(0))}.ValidateBounds())
+	require.Error(t, QueryInput{Scan: true, Segment: new(int32(-1)), TotalSegments: new(int32(2))}.ValidateBounds())
+
+	for _, segment := range []*int32{nil, new(int32(0)), new(int32(maxTotalSegments * 2))} {
+		in := QueryInput{Scan: true, Segment: segment, TotalSegments: new(int32(maxTotalSegments * 2))}
+		require.ErrorContains(t, in.ValidateBounds(), "at 'totalSegments' failed to satisfy constraint")
+	}
 
 	require.ErrorContains(t, ValidateBatchWriteEntries(nil), msgBatchWriteNoRequests)
 	require.Error(t, ValidateBatchWriteEntries(map[string]int{"orders": 0}))

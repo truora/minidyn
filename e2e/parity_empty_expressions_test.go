@@ -618,7 +618,7 @@ func TestE2E_EmptyExpressionOrder(t *testing.T) {
 
 // Local reads "" at the syntax step of the expression, so the checks that come before it win.
 func TestE2E_EmptyExpressionAfterKeyOrSyntax(t *testing.T) {
-	RunE2E(t, emptyExpressionRun(emptyOrderCases(true), []string{""}))
+	RunE2E(t, recordedTexts(emptyExpressionRun(emptyOrderCases(true), []string{""})))
 }
 
 // dropFuzzTable deletes the fuzz table, so the next state starts clean.

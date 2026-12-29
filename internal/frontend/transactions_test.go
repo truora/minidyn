@@ -136,8 +136,8 @@ func requireIdempotentMismatch(t *testing.T, err error) {
 
 	mismatch, ok := errorsAs[*ddbtypes.IdempotentParameterMismatchException](err)
 	require.True(t, ok, "%T is an IdempotentParameterMismatchException: %v", err, err)
-	// DynamoDB Local answers it with an empty message (e2e/README.md).
-	require.Equal(t, "", core.CancellationReasonMessage(&types.ConditionalCheckFailedException{MessageText: aws.ToString(mismatch.Message)}))
+	// real DynamoDB's text (#470); DynamoDB Local's is empty (e2e/README.md)
+	require.Equal(t, "Specified idempotent token was used with different request parameters within the idempotency window", core.CancellationReasonMessage(&types.ConditionalCheckFailedException{MessageText: aws.ToString(mismatch.Message)}))
 }
 
 // tokenEngine is an engine with the table pokemons and a clock the test moves.
@@ -468,8 +468,6 @@ func TestTransactWriteTokenReplaysAndRejectsOtherParameters(t *testing.T) {
 		"TheUpdateExpressionIsSeen": {tupdate(0, "1", "")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// the mode and an unused-name error are not parameters of the token either way: only the
-			// mismatch is the answer
 			_, err := e.TransactWriteItems(&TransactWrite{Items: len(ops), Token: new("tok")}, func() []core.TransactWriteOp { return slices.Clone(ops) })
 
 			requireIdempotentMismatch(t, err)
@@ -489,28 +487,33 @@ func TestTransactWriteTokenReplaysAndRejectsOtherParameters(t *testing.T) {
 		require.NoError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "2")}, withToken("tok-2")).err)
 	})
 
-	t.Run("the call-level options are not parameters", func(t *testing.T) {
+	t.Run("ReturnConsumedCapacity is a parameter, absent and NONE the same one", func(t *testing.T) {
 		e, _ := tokenEngine(t)
+		with := func(mode string) func(req *TransactWrite) {
+			return func(req *TransactWrite) { withToken("tok")(req); withMode(mode)(req) }
+		}
 
 		require.NoError(t, write(e, first, withToken("tok")).err)
-		require.NoError(t, write(e, first, func(req *TransactWrite) { withToken("tok")(req); withMode("TOTAL")(req) }).err)
+		require.NoError(t, write(e, first, with("NONE")).err)
+		requireIdempotentMismatch(t, write(e, first, with("TOTAL")).err)
+		requireIdempotentMismatch(t, write(e, first, with("INDEXES")).err)
 	})
 }
 
-// The token is bound to the references as written, as in DynamoDB Local: the name and the ARN of one
-// table are other parameters (#345), and everything else goes by the name (#348).
-func TestTransactWriteTokenIsBoundToTheTableReferencesAsWritten(t *testing.T) {
+// The name and the ARN of one table are the same parameter of a token, as in real DynamoDB (#470),
+// and everything goes by the name (#348).
+func TestTransactWriteTokenTakesTheNameAndTheARNOfATableAsOne(t *testing.T) {
 	e, _ := tokenEngine(t)
 
 	require.NoError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1")}, withToken("tok")).err)
-	requireIdempotentMismatch(t, write(e, []core.TransactWriteOp{tput(0, arnOfPokemons, "1")}, withToken("tok")).err)
+	require.NoError(t, write(e, []core.TransactWriteOp{tput(0, arnOfPokemons, "1")}, withToken("tok")).err)
 
 	require.NoError(t, write(e, []core.TransactWriteOp{tput(0, arnOfPokemons, "2")}, withToken("tok-arn")).err)
 	require.True(t, stored(t, e, "pokemons", "2"), "the ARN names the table")
 	require.NoError(t, write(e, []core.TransactWriteOp{tput(0, arnOfPokemons, "2")}, withToken("tok-arn")).err, "the same ARN replays")
-	requireIdempotentMismatch(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "2")}, withToken("tok-arn")).err)
+	require.NoError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "2")}, withToken("tok-arn")).err, "the name replays")
 
-	t.Run("the engine names the tables in place, after the token", func(t *testing.T) {
+	t.Run("the engine names the tables in place", func(t *testing.T) {
 		e := pokemonsEngine(t)
 		ops := []core.TransactWriteOp{tput(0, arnOfPokemons, "1")}
 
@@ -637,7 +640,7 @@ func TestTransactWriteReplayBillsReads(t *testing.T) {
 		return map[string]*types.Item{"id": str(id), "name": str(strings.Repeat("x", 20000))}
 	}
 
-	t.Run("the item as stored now, in the mode of the repeat", func(t *testing.T) {
+	t.Run("the item as stored now, in the mode of the call", func(t *testing.T) {
 		e, _ := tokenEngine(t)
 		put := core.TransactWriteOp{Index: 0, Kind: core.TransactItemPut, Table: "pokemons", Item: big("big")}
 
@@ -646,11 +649,17 @@ func TestTransactWriteReplayBillsReads(t *testing.T) {
 		require.Len(t, first.consumed, 1)
 		require.Equal(t, 40.0, first.consumed[0].CapacityUnits, "the first call bills the write")
 
-		repeat := func(mode string) written {
-			return write(e, []core.TransactWriteOp{put}, func(req *TransactWrite) { withToken("tok")(req); withMode(mode)(req) })
+		// each mode has its own token, as a repeat in another mode is a mismatch (#470)
+		for _, mode := range []string{"INDEXES", "NONE"} {
+			with := func(req *TransactWrite) { withToken("tok-" + mode)(req); withMode(mode)(req) }
+			require.NoError(t, write(e, []core.TransactWriteOp{put}, with).err)
 		}
 
-		out := repeat("TOTAL")
+		repeat := func(token, mode string) written {
+			return write(e, []core.TransactWriteOp{put}, func(req *TransactWrite) { withToken(token)(req); withMode(mode)(req) })
+		}
+
+		out := repeat("tok", "TOTAL")
 		require.NoError(t, out.err)
 		require.Len(t, out.consumed, 1)
 		require.Equal(t, "pokemons", out.consumed[0].TableName)
@@ -660,16 +669,16 @@ func TestTransactWriteReplayBillsReads(t *testing.T) {
 		_, err := del(e, types.DeleteItemInput{TableName: new("pokemons"), Key: idKey("big")})
 		require.NoError(t, err)
 
-		out = repeat("TOTAL")
+		out = repeat("tok", "TOTAL")
 		require.NoError(t, out.err)
 		require.Equal(t, 2.0, out.consumed[0].CapacityUnits, "two reads of the minimum size")
 
-		out = repeat("INDEXES")
+		out = repeat("tok-INDEXES", "INDEXES")
 		require.NoError(t, out.err)
 		require.True(t, out.consumed[0].Breakdown)
 		require.Equal(t, 2.0, out.consumed[0].CapacityUnits)
 
-		out = repeat("NONE")
+		out = repeat("tok-NONE", "NONE")
 		require.NoError(t, out.err)
 		require.Empty(t, out.consumed)
 	})
@@ -678,9 +687,10 @@ func TestTransactWriteReplayBillsReads(t *testing.T) {
 		e, _ := tokenEngine(t)
 		ops := []core.TransactWriteOp{tput(0, "pokemons", "1"), tdelete(1, "pokemons", "2"), tcheck(2, "pokemons", "3", notThere)}
 
-		require.NoError(t, write(e, ops, withToken("tok")).err)
+		total := func(req *TransactWrite) { withToken("tok")(req); withMode("TOTAL")(req) }
+		require.NoError(t, write(e, ops, total).err)
 
-		out := write(e, ops, func(req *TransactWrite) { withToken("tok")(req); withMode("TOTAL")(req) })
+		out := write(e, ops, total)
 		require.NoError(t, out.err)
 		require.Len(t, out.consumed, 1)
 		// Three keys, two reads each of the minimum size.
@@ -1150,15 +1160,24 @@ func TestTransactWriteUnusedNamesInTheItemsTurn(t *testing.T) {
 
 	require.ErrorContains(t, run([]core.TransactWriteOp{late}, nil), "TransactWriteRequest should contain Delete or Put or Update request")
 
-	// the token lookup comes before an error of an item's expressions or unused names, as the API
-	// reference says (D1), which Local does not do
+	// an unused name comes before the token lookup, as in real DynamoDB (#470); the lookup comes before
+	// any other error of an item's expressions, as the API reference says (D1), which Local does not do
 	e, _ := tokenEngine(t)
 
 	require.NoError(t, write(e, []core.TransactWriteOp{tput(0, "pokemons", "1")}, withToken("tok")).err)
 
-	_, err := e.TransactWriteItems(&TransactWrite{Items: 1, Token: new("tok")}, func() []core.TransactWriteOp { return []core.TransactWriteOp{check} })
+	repeat := func(op core.TransactWriteOp) error {
+		_, err := e.TransactWriteItems(&TransactWrite{Items: 1, Token: new("tok")}, func() []core.TransactWriteOp { return []core.TransactWriteOp{op} })
 
-	requireIdempotentMismatch(t, err)
+		return err
+	}
+
+	require.ErrorContains(t, repeat(check), unusedText)
+
+	unfinished := tput(0, "pokemons", "1")
+	unfinished.ConditionExpression = new("attribute_exists(")
+
+	requireIdempotentMismatch(t, repeat(unfinished))
 }
 
 // ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE rejects the whole transaction before any

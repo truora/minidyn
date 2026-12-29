@@ -3530,19 +3530,20 @@ func ValidateWriteValues(ops []WriteValues) error {
 
 		// The item's own expressions, then the names and values they do not use, are checked in the
 		// item's turn, ahead of the shape and the numbers of the items after it, of the tables and of
-		// RVOCCF (#243, #444). The walk stops there.
+		// RVOCCF (#243, #444). The walk stops there. A problem of an expression waits for the token
+		// lookup; an unused name or value does not (#470).
 		if err := op.expressionProblems(); err != nil {
-			return inItemTurn{err}
+			return err
 		}
 	}
 
 	return nil
 }
 
-// inItemTurn is the error of the expressions of an item of a TransactWriteItems, or of the names
-// and values they do not use. It ends the walk of ValidateWriteValues, and a front end reports it
-// after the ClientRequestToken lookup, not before: a repeated token with other parameters is an
-// IdempotentParameterMismatch first, as the API reference says (D1), which Local does not do.
+// inItemTurn is the error of the expressions of an item of a TransactWriteItems. It ends the walk of
+// ValidateWriteValues, and a front end reports it after the ClientRequestToken lookup, not before: a
+// repeated token with other parameters is an IdempotentParameterMismatch first, as the API reference
+// says (D1), which Local does not do.
 type inItemTurn struct{ err error }
 
 func (e inItemTurn) Error() string { return e.err.Error() }
@@ -3550,8 +3551,7 @@ func (e inItemTurn) Error() string { return e.err.Error() }
 func (e inItemTurn) Unwrap() error { return e.err }
 
 // IsInItemTurn reports whether err, an error of ValidateWriteValues, is a problem of the
-// expressions of an item, or of its unused names or values, which the caller reports after the
-// ClientRequestToken lookup (#345).
+// expressions of an item, which the caller reports after the ClientRequestToken lookup (#345).
 func IsInItemTurn(err error) bool {
 	_, ok := errors.AsType[inItemTurn](err)
 
@@ -3561,17 +3561,17 @@ func IsInItemTurn(err error) bool {
 // expressionProblems is what DynamoDB Local finds in an item's own expressions in the item's turn:
 // the problems of the expressions themselves (their syntax, the functions and reserved words, the
 // placeholders they use that are not declared, the targets of an update that overlap), then the
-// names and values no expression uses. An item with no expression is skipped, as for its keys: its
-// names and values are rejected for that, after the numbers of every item. A matcher or an updater
-// of the native interpreter is not DynamoDB syntax: the front end marks it in Sized
-// (LabeledWriteExpressionsFor). It allocates only to build an error.
+// names and values no expression uses. The first are inItemTurn. An item with no expression is
+// skipped, as for its keys: its names and values are rejected for that, after the numbers of every
+// item. A matcher or an updater of the native interpreter is not DynamoDB syntax: the front end marks
+// it in Sized (LabeledWriteExpressionsFor). It allocates only to build an error.
 func (op WriteValues) expressionProblems() error {
 	if !op.hasExpression() {
 		return nil
 	}
 
 	if err := validateWriteExpressions(op.Names, op.Expression, op.Sized...); err != nil {
-		return err
+		return inItemTurn{err}
 	}
 
 	if len(op.Names) == 0 && len(op.Expression) == 0 {

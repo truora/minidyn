@@ -14,7 +14,7 @@ import (
 // calls the engine; these cases call each single-table operation with the ARN and assert what the
 // same call by name gives, on both front ends, with absolute values.
 
-// arnOfOrders is the ARN of the table orders: the region and the account are not checked.
+// arnOfOrders is the ARN of the table orders: any region and account are accepted.
 const arnOfOrders = "arn:aws:dynamodb:us-east-1:123456789012:table/orders"
 
 func orderItem(sk, status string) map[string]ddbtypes.AttributeValue {

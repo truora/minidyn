@@ -108,8 +108,35 @@ func requireIdempotentMismatch(t *testing.T, err error) {
 	verr, ok := errors.AsType[types.Error](err)
 	require.True(t, ok)
 	require.Equal(t, "IdempotentParameterMismatchException", verr.Code())
-	// DynamoDB Local's message is empty; only minidyn's detail follows the separator.
-	require.Equal(t, "", CancellationReasonMessage(err))
+	// real DynamoDB's text (#470); only minidyn's detail follows the separator
+	require.Equal(t, "Specified idempotent token was used with different request parameters within the idempotency window",
+		CancellationReasonMessage(err))
+}
+
+// ReturnConsumedCapacity is a parameter the token is bound to (#470). "" is not compared: it is
+// what a call with a value outside the enum passes, which fails for that instead.
+func TestTransactTokensCompareReturnConsumedCapacity(t *testing.T) {
+	tokens, _ := newTokensWithClock()
+	fp := FingerprintTransactWrite([]TransactWriteOp{putOp("a", "1")})
+
+	tokens.RememberCall(str("tok"), fp, "NONE")
+
+	replay, err := tokens.CheckCall(str("tok"), fp, "NONE")
+	require.NoError(t, err)
+	require.True(t, replay)
+
+	_, err = tokens.CheckCall(str("tok"), fp, "TOTAL")
+	requireIdempotentMismatch(t, err)
+
+	replay, err = tokens.CheckCall(str("tok"), fp, "")
+	require.NoError(t, err)
+	require.True(t, replay)
+
+	tokens.Remember(str("no mode"), fp)
+
+	replay, err = tokens.CheckCall(str("no mode"), fp, "TOTAL")
+	require.NoError(t, err)
+	require.True(t, replay, "a call remembered without its mode replays under any")
 }
 
 func TestTransactTokensNilTokenIsNoToken(t *testing.T) {

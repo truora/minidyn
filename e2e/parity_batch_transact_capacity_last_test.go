@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -144,7 +145,8 @@ func TestE2E_BatchTransactWriteCapacityModeIsCheckedLast(t *testing.T) {
 }
 
 // A ClientRequestToken used before with other items is an IdempotentParameterMismatchException, and
-// that wins over an invalid ReturnConsumedCapacity (#448).
+// that wins over an invalid ReturnConsumedCapacity (#448). The message, empty on Local, is not compared
+// (#470).
 func TestE2E_TransactWriteTokenMismatchBeatsInvalidCapacityMode(t *testing.T) {
 	RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
 		t.Helper()
@@ -167,6 +169,8 @@ func TestE2E_TransactWriteTokenMismatchBeatsInvalidCapacityMode(t *testing.T) {
 		scan, scanErr := client.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String(parityPokemonTable)})
 		require.NoError(t, scanErr)
 
-		return map[string]any{"error": fuzzErrString(err), "items": scan.Count}
+		mismatch := strings.Replace(fuzzErrString(err), " "+msgE2ETokenMismatch, "", 1)
+
+		return map[string]any{"error": mismatch, "items": scan.Count}
 	})
 }

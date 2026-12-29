@@ -168,16 +168,13 @@ func arnScenario(ctx context.Context, t *testing.T, client *dynamodb.Client, ref
 }
 
 // TestE2E_TableARNs pins every operation that takes a table ARN on Local, and what they answer: the
-// plain name of the table, in the capacity, in the keys of Responses and in the description. The
-// region and the account of the ARN are not looked at.
+// plain name of the table, in the capacity, in the keys of Responses and in the description. Any
+// region and account are taken, but for an empty one on minidyn.
 func TestE2E_TableARNs(t *testing.T) {
 	refs := map[string]string{
 		"RegionAndAccountOfTheSDK": arnOfOrders,
 		"ARNOfLocal":               "arn:aws:dynamodb:ddblocal:000000000000:table/orders",
 		"OtherRegionAndAccount":    "arn:aws:dynamodb:eu-west-1:123456789012:table/orders",
-		"EmptyRegion":              "arn:aws:dynamodb::000000000000:table/orders",
-		"EmptyAccount":             "arn:aws:dynamodb:us-east-1::table/orders",
-		"EmptyRegionAndAccount":    "arn:aws:dynamodb:::table/orders",
 		"RegionWithSpaces":         "arn:aws:dynamodb:a b:c/d:table/orders",
 	}
 
@@ -187,6 +184,27 @@ func TestE2E_TableARNs(t *testing.T) {
 				t.Helper()
 
 				return arnScenario(context.Background(), t, client, ref)
+			})
+		})
+	}
+
+	// Local takes an empty region or account too; minidyn refuses it, as real DynamoDB does whoever
+	// calls (#470).
+	empty := map[string]struct{ ref, constraint string }{
+		"EmptyRegion":           {"arn:aws:dynamodb::000000000000:table/orders", arnE2EFormatConstraint},
+		"EmptyAccount":          {"arn:aws:dynamodb:us-east-1::table/orders", "Invalid subscriber ID"},
+		"EmptyRegionAndAccount": {"arn:aws:dynamodb:::table/orders", arnE2EFormatConstraint},
+	}
+
+	for label, tt := range empty {
+		t.Run(label, func(t *testing.T) {
+			arnRefusedOnMinidyn(t, tt.ref, tt.constraint)
+
+			t.Run("dynamodb-local-accepts", func(t *testing.T) {
+				ctx := context.Background()
+				client := newTracedSDKClient(t, setupDynamoDBLocalEndpoint(t), &traceRecorder{})
+
+				require.Equal(t, arnScenario(ctx, t, client, arnOfOrders), arnScenario(ctx, t, client, tt.ref))
 			})
 		})
 	}
@@ -248,7 +266,6 @@ func TestE2E_TableARNMalformed(t *testing.T) {
 	refs := map[string]string{
 		"JustThePrefix":     "arn:",
 		"Foo":               "arn:foo",
-		"OtherPartition":    "arn:aws-cn:dynamodb:us-east-1:000000000000:table/orders",
 		"OtherService":      "arn:aws:s3:us-east-1:000000000000:table/orders",
 		"UpperCaseService":  "arn:aws:DynamoDB:us-east-1:000000000000:table/orders",
 		"IndexResource":     "arn:aws:dynamodb:us-east-1:000000000000:index/orders",
@@ -261,8 +278,6 @@ func TestE2E_TableARNMalformed(t *testing.T) {
 		"EmptyName":         "arn:aws:dynamodb:us-east-1:000000000000:table/",
 		"SpaceInName":       "arn:aws:dynamodb:us-east-1:000000000000:table/or ders",
 		"TrailingSpace":     "arn:aws:dynamodb:us-east-1:000000000000:table/orders ",
-		"IndexOfATable":     "arn:aws:dynamodb:us-east-1:000000000000:table/orders/index/by-g",
-		"StreamOfATable":    "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2026",
 		"NameTooLong":       "arn:aws:dynamodb:us-east-1:000000000000:table/" + strings.Repeat("a", 256),
 		"LongestName":       "arn:aws:dynamodb:us-east-1:000000000000:table/" + strings.Repeat("a", 255),
 		"LeadingSpace":      " arn:aws:dynamodb:us-east-1:000000000000:table/orders",
@@ -278,6 +293,58 @@ func TestE2E_TableARNMalformed(t *testing.T) {
 			})
 		})
 	}
+
+	// The ARNs real DynamoDB refuses whoever calls, which minidyn follows (#470) and Local does not.
+	refused := map[string]struct{ ref, constraint string }{
+		"OtherPartition": {"arn:aws-cn:dynamodb:us-east-1:000000000000:table/orders", "Invalid AWS partition"},
+		"IndexOfATable":  {"arn:aws:dynamodb:us-east-1:000000000000:table/orders/index/by-g", arnE2EFormatConstraint},
+		"StreamOfATable": {"arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2026", arnE2EFormatConstraint},
+	}
+
+	for label, tt := range refused {
+		t.Run(label, func(t *testing.T) { arnRefusedOnMinidyn(t, tt.ref, tt.constraint) })
+	}
+}
+
+const arnE2EFormatConstraint = "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', " +
+	"where Resource name must have length less than or equal to 255, Resource name must have length greater than or equal to 3, " +
+	"Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+"
+
+// arnRefusedOnMinidyn asserts that every operation that takes a table answers real DynamoDB's refusal
+// of ref on minidyn, and that Local, on a database with no table, never says it. CreateTable and
+// ListTables take no ARN, so they are not asked.
+func arnRefusedOnMinidyn(t *testing.T, ref, constraint string) {
+	t.Helper()
+
+	operations := func(endpoint string) map[string]string {
+		got := tableNameOperations(context.Background(), newTracedSDKClient(t, endpoint, &traceRecorder{}), ref)
+		delete(got, "CreateTable")
+		delete(got, "ListTables")
+
+		return got
+	}
+
+	t.Run("minidyn", func(t *testing.T) {
+		paths := map[string]string{
+			"TransactWriteItems": "transactItems.1.member.put.tableName",
+			"TransactGetItems":   "transactItems.1.member.get.tableName",
+		}
+
+		for op, got := range operations(setupMinidynEndpoint(t)) {
+			path, ok := paths[op]
+			if !ok {
+				path = "tableName"
+			}
+
+			require.Contains(t, got, "1 validation error detected: Value '"+ref+"' at '"+path+"' failed to satisfy constraint: "+constraint, op)
+		}
+	})
+
+	t.Run("dynamodb-local", func(t *testing.T) {
+		for op, got := range operations(setupDynamoDBLocalEndpoint(t)) {
+			require.NotContains(t, got, "failed to satisfy constraint: "+constraint, op)
+		}
+	})
 }
 
 // arnAnswer is answer without the operation and the status the SDK puts before the error.

@@ -23,6 +23,9 @@ minidyn accepted table names and index counts that DynamoDB and DynamoDB Local r
   answers with a missing table. The region and the account are not looked at, as in Local; what
   starts with `arn:` and is not the ARN of a table answers Local's "Valid ARN format is ..."
   error. See `docs/architecture.md` (D3) and `e2e/README.md`.
+  **Update 2026-12-29 (#470):** an empty region or account, and the ARNs real DynamoDB refuses
+  whoever calls, are refused; see
+  [follow real DynamoDB for table ARNs and token parameters](2026-12-29-follow-real-dynamodb-for-table-arns-and-token-parameters.md).
 - **Index counts.** The
   [service quotas](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html)
   give a table at most 5 local and 20 global secondary indexes by default. Local rejects a

@@ -38,8 +38,9 @@ type TransactWrite struct {
 //  3. the walk of the members in request order (core.ValidateWriteValues, #291): for each its
 //     operation count, empty maps, placeholder keys, numbers and values, then its own expressions,
 //     then the names and values it does not use;
-//  4. the ClientRequestToken lookup, which an error of the walk's numbers or operation count
-//     precedes but one of an item's expressions or unused names follows (#345);
+//  4. the ClientRequestToken lookup, which an error of the walk's numbers, operation count,
+//     placeholder keys or unused names and values precedes but one of an item's expressions follows
+//     (#345, #470);
 //  5. ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE, per item: an intentional
 //     divergence from Local, which does not check the value in a transaction (see e2e/README.md,
 //     "Intentional divergences", TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue);
@@ -56,9 +57,9 @@ type TransactWrite struct {
 // per operation, in request order. The contract the engine relies on: every Index is less than
 // req.Items, and the operations are grouped by ascending Index (the operations of an item are next
 // to each other; an item that sets none has none). The engine names the table of every operation
-// by its name where the request wrote an ARN (#348), in place, once the token has been bound to
-// the references as written, as in DynamoDB Local (#345). It returns the capacity of the call, or
-// of the call it replays.
+// by its name where the request wrote an ARN (#348), in place, before the token is bound to the
+// request: the name and the ARN of a table are the same parameter (#470). It returns the capacity of
+// the call, or of the call it replays.
 func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.TransactWriteOp) ([]*capacity.Consumed, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -83,11 +84,16 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 
 	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
 	// item by item, before the ClientRequestToken is looked up and before any other problem (#345).
-	// The names or values an item does not use are in that walk too, in the item's turn, but they are
-	// reported after the token lookup (core.IsInItemTurn, #243).
+	// The names or values an item does not use are in that walk too, as real DynamoDB reports them
+	// (#470). A problem of an item's expressions is reported after the lookup (core.IsInItemTurn).
 	valuesErr := core.ValidateWriteValues(e.writeValues(req.Items, ops))
 	if valuesErr != nil && !core.IsInItemTurn(valuesErr) {
 		return nil, sdkmap.MapKnownError(valuesErr)
+	}
+
+	// Everything from here on, the token included, goes by the name of the table.
+	for i := range ops {
+		ops[i].Table = core.TableNameOf(ops[i].Table)
 	}
 
 	var fingerprint core.Fingerprint
@@ -96,12 +102,13 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 		fingerprint = core.FingerprintTransactWriteItems(operationsByItem(req.Items, ops))
 	}
 
-	// The token is bound to the references as written; everything else goes by the name.
-	for i := range ops {
-		ops[i].Table = core.TableNameOf(ops[i].Table)
+	// The mode is part of the request (#470), unless it is invalid, which fails for itself.
+	compared := string(mode)
+	if modeErr != nil {
+		compared = ""
 	}
 
-	replay, tokenErr := e.tokens.Check(req.Token, fingerprint)
+	replay, tokenErr := e.tokens.CheckCall(req.Token, fingerprint, compared)
 	if tokenErr != nil {
 		return nil, sdkmap.MapKnownError(tokenErr)
 	}
@@ -147,7 +154,7 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 	}
 
 	// A call that fails is not remembered, so the retry of an emulated failure applies.
-	e.tokens.Remember(req.Token, fingerprint)
+	e.tokens.RememberCall(req.Token, fingerprint, compared)
 
 	return e.billTargets(mode, targets), nil
 }
@@ -348,6 +355,11 @@ type transactRun struct {
 // Table looks up the table of item i, where DynamoDB Local does: a name it does not accept fails
 // first.
 func (r *transactRun) Table(i int) (*core.Table, error) {
+	op := &r.ops[i]
+	if err := core.ValidateTransactTableARN(op.Table, op.Index, shapeNames[op.Kind]); err != nil {
+		return nil, sdkmap.MapKnownError(err)
+	}
+
 	if err := r.e.checkTableName(&r.ops[i].Table); err != nil {
 		return nil, err
 	}
@@ -617,6 +629,12 @@ func (e *Engine) checkTransactGet(entries []TransactGetEntry, key func(i int) ma
 		entry := &entries[i]
 		if entry.NoGet {
 			return sdkmap.MapKnownError(core.TransactGetNoGetError(i)), nil
+		}
+
+		// A TransactGetItems does not check the format of a name (Local), but the ARNs real DynamoDB
+		// refuses are refused (#470).
+		if arnErr := core.ValidateTransactTableARN(entry.Table, i, "get"); arnErr != nil {
+			return nil, sdkmap.MapKnownError(arnErr)
 		}
 
 		table, err := e.getTable(entry.Table)

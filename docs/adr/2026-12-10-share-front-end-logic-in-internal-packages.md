@@ -129,8 +129,8 @@ not DynamoDB behavior lives in a package under `internal/`, which both import.
   it. Cheap fields go in `load`; mapped values go behind a hook at the old
   mapping point. Per-entry engine state goes in unexported entry fields. The engine does
   everything else: the request-level checks, the token ledger and its
-  fingerprint (computed over the table references as written, with the ARNs
-  resolved in place only after it), the walk of the items in Local's order
+  fingerprint (computed, since #470, once the ARNs are resolved in place to
+  table names), the walk of the items in Local's order
   (#450, `core.ApplyTransactWrite` with its undo log), the capacity, the
   cancellation reasons, and the finished SDK errors through `sdkmap`. What
   needs no mapping runs first. `TransactWriteItems` has one `load`, which the

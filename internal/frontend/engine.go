@@ -228,7 +228,7 @@ func (e *Engine) getTable(name string) (*core.Table, error) {
 // checkTableName rejects the name of a table that DynamoDB would not accept (#342). It is the first
 // check of a table operation after an emulated failure (D13), ahead of the lookup of the table. A
 // front end resolves a valid table ARN to the name of its table before it calls the engine, with
-// sdkmap.WithTableARN (#348), so this check rejects only a malformed ARN, as DynamoDB Local does. A
+// sdkmap.WithTableARN (#348), so this check rejects only a malformed or refused ARN (#470). A
 // null name, which only raw JSON sends, is not the same as an empty one (#417).
 func (e *Engine) checkTableName(name *string) error {
 	return sdkmap.MapKnownError(core.ValidateTableReferenceOf(name))

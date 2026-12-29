@@ -384,11 +384,17 @@ ADRs for the layers:
     it only to name the tables of a batch answer;
     everything
     after it (the failures armed for the table, the lookup, the capacity and the
-    names in the answer) goes by the plain name, as Local answers. The region
-    and the account are not looked at, as in Local, even when empty.
-    `ResolveTableReference` checks what starts with `arn:` as Local does: the
-    ARN format error when it is not the ARN of a table, the name error when the
-    name inside is not valid. Local reads an ARN in every operation but the two
+    names in the answer) goes by the plain name, as Local answers. minidyn has no
+    region or account, so it accepts any region and any non-empty account, and
+    refuses what real DynamoDB refuses whoever calls (#470,
+    [ADR](adr/2026-12-29-follow-real-dynamodb-for-table-arns-and-token-parameters.md)):
+    the `aws-cn` and `aws-us-gov` partitions, an empty region or account, and the
+    ARN of an index or a stream. `ResolveTableReference` answers those with real
+    DynamoDB's text at `tableName`, and `core.ValidateTransactTableARN` at the
+    path of a transaction's member (in a `TransactGetItems` too). Anything else
+    that starts with `arn:` is checked as Local does: the ARN format error when
+    it is not the ARN of a table, the name error when the name inside is not
+    valid. Local reads an ARN in every operation but the two
     transactions, which answer a missing table (awslabs/amazon-dynamodb-local-samples#34);
     minidyn follows the API reference there. A batch that names one table twice,
     by its name and by an ARN, is one table: each entry is checked and read with its
@@ -869,12 +875,14 @@ ADRs for the layers:
     undefined placeholders, update targets that overlap or conflict), then
     its unused names and values, are checked in `core.ValidateWriteValues`,
     in the item's turn, so they come before the shape of the items after it
-    and before the tables and RVOCCF (`inItemTurn`, `core.IsInItemTurn`). A
+    and before the tables and RVOCCF. A
     native matcher or updater has no DynamoDB syntax to check
     (`core.LabeledWriteExpressionsFor`). The walk stops there and the engine
-    reports the error after the `ClientRequestToken` lookup: a repeated
-    token with other parameters is an `IdempotentParameterMismatchException`
-    first, as the API reference says (D1;
+    reports an error of an expression (`inItemTurn`, `core.IsInItemTurn`)
+    after the `ClientRequestToken` lookup: a repeated token with other
+    parameters is an `IdempotentParameterMismatchException` first, as the API
+    reference says (D1). An unused name or value comes before the lookup, as on
+    real DynamoDB for a name and on Local for both (#470;
     `TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`).
   - UpdateItem, PutItem and DeleteItem: an expression sent as `""` is that
     expression's error and comes before a legacy parameter
@@ -1423,8 +1431,8 @@ ADRs for the layers:
   order (`core.ValidateWriteValues`), after the emulated failure, because
   Local reports an invalid number in an earlier item before the shape of a
   later one. Both come before the table lookup and before the
-  `ClientRequestToken` lookup (#345), except an error of an item's own
-  expressions or of its unused names and values (`core.IsInItemTurn`, #243):
+  `ClientRequestToken` lookup (#345), as do an item's unused names and values
+  (#470), except an error of an item's own expressions (`core.IsInItemTurn`, #243):
   Local reports it in the walk too, but the engine reports it after the
   `ClientRequestToken` lookup, so a repeated token with other parameters is an
   `IdempotentParameterMismatchException` first. After that the items are
@@ -1478,10 +1486,11 @@ ADRs for the layers:
   `IdempotentParameterMismatchException`, and only a call that applied its
   writes is remembered, for 10 minutes. The tests' clock is
   `SetClientRequestTokenClock`, one per front end. The fingerprint is taken over
-  the table references as the request wrote them (a name and an ARN of one
-  table are other parameters, as in Local); the replay's consumed capacity goes
-  by the plain table name (#348).
-  [ADR](adr/2026-12-04-emulate-transact-write-idempotency-with-a-token-ledger-in-core.md).
+  the items with their tables by name, so a name and an ARN of one table are the
+  same parameter; `ReturnConsumedCapacity` is compared beside it (#470). The
+  replay's consumed capacity goes by the plain table name (#348).
+  [ADR](adr/2026-12-04-emulate-transact-write-idempotency-with-a-token-ledger-in-core.md),
+  [ADR](adr/2026-12-29-follow-real-dynamodb-for-table-arns-and-token-parameters.md).
 - **Indexes:** GSIs are written synchronously and are strongly consistent. The
   only emulated delay is `Table.IndexActivationDelay`:
   - `Description` reports a new index as `CREATING` until the delay has

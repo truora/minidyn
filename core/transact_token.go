@@ -15,18 +15,19 @@ import (
 const ClientRequestTokenWindow = 10 * time.Minute
 
 // msgIdempotentParameterMismatch is the message of the IdempotentParameterMismatchException.
-// DynamoDB Local answers it with an empty message and the API reference gives none, so the text
-// is empty and minidyn's context goes after the separator (D4).
-const msgIdempotentParameterMismatch = ""
+// It is real DynamoDB's (#470); DynamoDB Local answers it with an empty message. minidyn's context
+// goes after the separator (D4).
+const msgIdempotentParameterMismatch = "Specified idempotent token was used with different request parameters within the idempotency window"
 
 // Fingerprint identifies the parameters of a TransactWriteItems request that a ClientRequestToken
 // is bound to.
 type Fingerprint [sha256.Size]byte
 
 // TransactWriteOp is one operation of a TransactWriteItems member: every field the request carries
-// for it, apart from the call-level ReturnConsumedCapacity and ReturnItemCollectionMetrics, which
-// DynamoDB Local does not compare. A front end maps its request once into a list of them, one per
-// operation a member sets, and the engine runs the request over that list.
+// for it. The call-level ReturnConsumedCapacity is compared apart (TransactTokens.CheckCall), and
+// ReturnItemCollectionMetrics is not compared, as DynamoDB Local does. A front end maps its request
+// once into a list of them, one per operation a member sets, and the engine runs the request over
+// that list.
 //
 // The idempotency fingerprint hashes every field but Index, which only says where the operation
 // goes in the request.
@@ -36,7 +37,8 @@ type TransactWriteOp struct {
 	// less than the number of members, and the list is grouped by ascending Index.
 	Index int
 	Kind  TransactItemKind
-	// Table is the table as the request wrote it, a name or an ARN.
+	// Table is the table as the request wrote it, a name or an ARN. The engine names it by its name
+	// before it takes the fingerprint, so both are the same parameter (#470).
 	Table string
 	// Item is the item of a Put and the key of the other operations.
 	Item                                map[string]*types.Item
@@ -50,7 +52,9 @@ type TransactWriteOp struct {
 // tokenEntry is what a live token remembers.
 type tokenEntry struct {
 	fingerprint Fingerprint
-	expires     time.Time
+	// mode is the ReturnConsumedCapacity of the call, "" when it is not compared.
+	mode    string
+	expires time.Time
 }
 
 // tokenExpiry queues an entry in the order the tokens were used, so the expired ones are dropped
@@ -66,7 +70,8 @@ type tokenExpiry struct {
 // and reads the wall clock.
 //
 // Memory is bounded by the number of calls of the last window: an entry holds the token (at most
-// 36 characters) and a 32 byte fingerprint, and every call drops the entries that have expired.
+// 36 characters), a 32 byte fingerprint and a constant mode, and every call drops the entries that
+// have expired.
 type TransactTokens struct {
 	now     func() time.Time
 	entries map[string]tokenEntry
@@ -127,8 +132,15 @@ func (t *TransactTokens) dropExpired(now time.Time) {
 // Check looks the token up. It reports replay when the token is live and was used with the same
 // parameters, in which case the caller must not apply the writes again. It fails with an
 // IdempotentParameterMismatchException when the token is live and was used with other parameters.
-// A nil token is no token.
+// A nil token is no token. It does not compare the ReturnConsumedCapacity (CheckCall).
 func (t *TransactTokens) Check(token *string, fp Fingerprint) (replay bool, err error) {
+	return t.CheckCall(token, fp, "")
+}
+
+// CheckCall is Check for a call with a ReturnConsumedCapacity, which is a parameter the token is
+// bound to (#470): "NONE" (which an absent one is too), "TOTAL" or "INDEXES". "" is not compared,
+// for a value outside those, which fails the call for itself.
+func (t *TransactTokens) CheckCall(token *string, fp Fingerprint, mode string) (replay bool, err error) {
 	if token == nil {
 		return false, nil
 	}
@@ -148,7 +160,7 @@ func (t *TransactTokens) Check(token *string, fp Fingerprint) (replay bool, err 
 		return false, nil
 	}
 
-	if entry.fingerprint != fp {
+	if entry.fingerprint != fp || (mode != "" && entry.mode != "" && entry.mode != mode) {
 		return false, types.NewError("IdempotentParameterMismatchException",
 			types.WithDetail(msgIdempotentParameterMismatch,
 				"reason", "ClientRequestToken was used by an earlier call with other parameters",
@@ -162,6 +174,11 @@ func (t *TransactTokens) Check(token *string, fp Fingerprint) (replay bool, err 
 // ClientRequestTokenWindow. A failed call must not be remembered: DynamoDB lets a token be reused
 // after a call that did not apply (a cancelled transaction or a rejected request).
 func (t *TransactTokens) Remember(token *string, fp Fingerprint) {
+	t.RememberCall(token, fp, "")
+}
+
+// RememberCall is Remember for a call with a ReturnConsumedCapacity, as CheckCall takes it.
+func (t *TransactTokens) RememberCall(token *string, fp Fingerprint, mode string) {
 	if token == nil {
 		return
 	}
@@ -174,7 +191,7 @@ func (t *TransactTokens) Remember(token *string, fp Fingerprint) {
 	}
 
 	expires := now.Add(ClientRequestTokenWindow)
-	t.entries[*token] = tokenEntry{fingerprint: fp, expires: expires}
+	t.entries[*token] = tokenEntry{fingerprint: fp, mode: mode, expires: expires}
 	t.queue = append(t.queue, tokenExpiry{token: *token, expires: expires})
 }
 

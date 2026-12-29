@@ -1,6 +1,8 @@
 package core
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -19,15 +21,30 @@ const (
 )
 
 // msgInvalidTableARN is what DynamoDB Local answers to a table name that starts with "arn:" and is
-// not the ARN of a table. The missing space in "satisfyregular" is Local's.
-const msgInvalidTableARN = "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', " +
-	"where Resource name must have length less than or equal to 255, Resource name must have length greater than or equal to 3, " +
-	"Resource name must satisfyregular expression pattern: [a-zA-Z0-9_.-]+"
+// not the ARN of a table. The missing space in "satisfyregular" is Local's. minidyn keeps it where
+// what real DynamoDB answers is not recorded (refusedTableARN).
+const msgInvalidTableARN = arnFormatStart + "satisfyregular" + arnFormatEnd
+
+const (
+	arnFormatStart = "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', " +
+		"where Resource name must have length less than or equal to 255, Resource name must have length greater than or equal to 3, " +
+		"Resource name must "
+	arnFormatEnd = " expression pattern: [a-zA-Z0-9_.-]+"
+)
+
+// What real DynamoDB says a table ARN fails to satisfy (#470).
+const (
+	arnConstraintFormat     = arnFormatStart + "satisfy regular" + arnFormatEnd
+	arnConstraintPartition  = "Invalid AWS partition"
+	arnConstraintSubscriber = "Invalid subscriber ID"
+
+	msgRefusedTableARN = "1 validation error detected: Value '%s' at '%s' failed to satisfy constraint: %s"
+)
 
 // Table ARNs are accepted wherever DynamoDB takes a table name but CreateTable and ListTables (#348).
-// DynamoDB Local reads "arn:aws:dynamodb:<region>:<account>:table/<name>" and ignores the region and
-// the account, whatever they are, even empty; so does minidyn, which has no region or account of its
-// own to compare them with.
+// minidyn reads "arn:aws:dynamodb:<region>:<account>:table/<name>". It has no region or account of
+// its own, so it accepts any region and any non-empty account, where real DynamoDB refuses all but
+// the caller's (#470). What real DynamoDB refuses whoever calls is refused.
 const (
 	tableARNPrefix   = "arn:"
 	tableARNService  = "arn:aws:dynamodb:"
@@ -45,31 +62,98 @@ func ValidateTableName(name string) error {
 	return nil
 }
 
-// tableARNName returns the table a table ARN names, and false when s is not one. Local's rules: the
-// partition is "aws", the service "dynamodb", the resource "table/" and a name with no ':'; the
-// region and the account are anything but a ':'. The name itself is not checked.
+// tableARNName returns the table a table ARN names, and false when s is not one: the partition is
+// "aws", the service "dynamodb", the resource "table/" and a name with no ':' that is not the path of
+// an index or of a stream; the region and the account are anything but a ':', and not empty. The name
+// itself is not checked.
 func tableARNName(s string) (string, bool) {
 	rest, ok := strings.CutPrefix(s, tableARNService)
 	if !ok {
 		return "", false
 	}
 
-	_, rest, ok = strings.Cut(rest, ":") // region
-	if !ok {
+	region, rest, ok := strings.Cut(rest, ":")
+	if !ok || region == "" {
 		return "", false
 	}
 
-	_, rest, ok = strings.Cut(rest, ":") // account
-	if !ok {
+	account, rest, ok := strings.Cut(rest, ":")
+	if !ok || account == "" {
 		return "", false
 	}
 
 	name, ok := strings.CutPrefix(rest, tableARNResource)
-	if !ok || strings.Contains(name, ":") {
+	if !ok || strings.Contains(name, ":") || isIndexOrStreamPath(name) {
 		return "", false
 	}
 
 	return name, true
+}
+
+// isIndexOrStreamPath reports whether what follows "table/" in an ARN names an index or a stream of a
+// table.
+func isIndexOrStreamPath(path string) bool {
+	_, sub, ok := strings.Cut(path, "/")
+
+	return ok && (strings.HasPrefix(sub, "index/") || strings.HasPrefix(sub, "stream/"))
+}
+
+// refusedTableARN is the constraint real DynamoDB says a reference fails, "" when what it answers is
+// not recorded or the reference is not refused without knowing the caller. The records (#470) are of
+// an ARN of a table that exists with one thing changed: the partition, an empty region, an empty
+// account, or the ARN of an index or a stream of it. An empty region comes before an empty account.
+func refusedTableARN(ref string) string {
+	if !strings.HasPrefix(ref, tableARNPrefix) {
+		return ""
+	}
+
+	partition, rest, _ := strings.Cut(ref[len(tableARNPrefix):], ":")
+	service, rest, _ := strings.Cut(rest, ":")
+	region, rest, _ := strings.Cut(rest, ":")
+	account, rest, _ := strings.Cut(rest, ":")
+
+	path, ok := strings.CutPrefix(rest, tableARNResource)
+	if !ok || service != "dynamodb" {
+		return ""
+	}
+
+	plain := !strings.ContainsAny(path, ":/")
+
+	switch partition {
+	case "aws-cn", "aws-us-gov":
+		if plain && region != "" && account != "" {
+			return arnConstraintPartition
+		}
+	case "aws":
+		switch {
+		case plain && region == "":
+			return arnConstraintFormat
+		case plain && account == "":
+			return arnConstraintSubscriber
+		case region != "" && account != "" && isIndexOrStreamPath(path):
+			return arnConstraintFormat
+		}
+	}
+
+	return ""
+}
+
+func refusedTableARNError(ref, path, constraint string) error {
+	return validationError(fmt.Sprintf(msgRefusedTableARN, ref, path, constraint))
+}
+
+// ValidateTransactTableARN reports a table ARN that real DynamoDB refuses in the operation of the
+// member at index of TransactItems (put, update, delete, conditionCheck or get), and nil for
+// anything else, a malformed reference of another kind included. It allocates only for an error.
+func ValidateTransactTableARN(ref string, index int, member string) error {
+	constraint := refusedTableARN(ref)
+	if constraint == "" {
+		return nil
+	}
+
+	path := "transactItems." + strconv.Itoa(index+1) + ".member." + member + ".tableName"
+
+	return refusedTableARNError(ref, path, constraint)
 }
 
 // TableNameOf returns the name of the table a table reference stands for: the name of the table
@@ -92,7 +176,8 @@ func TableNameOf(name string) string {
 // ResolveTableReference checks the table an operation works on and returns its name, or "" and
 // the error. A table reference is a table name or, in every operation but CreateTable and ListTables, the ARN of a
 // table, which DynamoDB documents for every TableName. It is ValidateTableName for a name. For
-// something that starts with "arn:" it is Local's answer: the ARN format error when it is not the
+// something that starts with "arn:" it is real DynamoDB's answer where it is recorded
+// (refusedTableARN, at 'tableName'), and Local's otherwise: the ARN format error when it is not the
 // ARN of a table, and the table name error when the name inside is not valid. What the ARN names
 // is up to the lookup of the table.
 func ResolveTableReference(name string) (string, error) {
@@ -102,6 +187,10 @@ func ResolveTableReference(name string) (string, error) {
 		var ok bool
 
 		if table, ok = tableARNName(name); !ok {
+			if constraint := refusedTableARN(name); constraint != "" {
+				return "", refusedTableARNError(name, "tableName", constraint)
+			}
+
 			return "", validationError(msgInvalidTableARN)
 		}
 	}

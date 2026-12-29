@@ -255,35 +255,50 @@ separately:
   ([awslabs/amazon-dynamodb-local-samples#34](https://github.com/awslabs/amazon-dynamodb-local-samples/issues/34)).
   minidyn follows the API reference, which says of the `TableName` of every
   `Put`, `Update`, `Delete`, `ConditionCheck` and `Get`: "You can also provide
-  the Amazon Resource Name (ARN) of the table in this parameter". The region and
-  the account of the ARN are not looked at, as in Local. A transaction that
-  writes one item through the name and through the ARN is the same item twice,
-  and fails as such. Malformed ARNs get Local's answers everywhere else, and a
-  `TransactGetItems` does not check the format of a name, an ARN included
-  (`TestE2E_TableARNMalformed`).
+  the Amazon Resource Name (ARN) of the table in this parameter". A transaction
+  that writes one item through the name and through the ARN is the same item
+  twice, and fails as such. Malformed ARNs get Local's answers everywhere else,
+  and a `TransactGetItems` does not check the format of a name, an ARN included,
+  but for the ARNs of the next entry (`TestE2E_TableARNMalformed`).
 
-  **Real DynamoDB (2026-12-10, #224):** accepts the ARN, as minidyn, but checks
-  it, 3 of 3 times: any other region, valid or not, is `Invalid AWS region`;
-  `aws-cn` and `aws-us-gov`, `Invalid AWS partition`; an empty account, `Invalid
-  subscriber ID`; another account, `AccessDeniedException`; an index or stream
-  ARN, the `Valid ARN format is ...` error. Both engines ignore the region and
-  the account. Records:
+  **Real DynamoDB (2026-12-10, #224):** accepts the ARN, as minidyn.
+  Records:
+  [TxnTableARN](../docs/verification/real-dynamodb-2026-12-10/TxnTableARN.json.gz).
+- **#470, the ARNs real DynamoDB refuses** (`TestE2E_TableARNMalformed`, the
+  cases `OtherPartition`, `IndexOfATable` and `StreamOfATable`, and
+  `TestE2E_TableARNs`, the cases with an empty region or account). Real DynamoDB
+  answers `1 validation error detected: Value '<arn>' at '<path>' failed to
+  satisfy constraint: ` and then `Invalid AWS partition` (`aws-cn`,
+  `aws-us-gov`), `Invalid subscriber ID` (an empty account) or the `Valid ARN
+  format is ...` text (an empty region, or the ARN of an index or a stream).
+  minidyn answers the same in every operation that takes a table; the path is
+  `tableName`, or `transactItems.N.member.<put|update|delete|conditionCheck|get>.tableName`
+  in a transaction. Only `GetItem`, `TransactGetItems` and, for some,
+  `TransactWriteItems` puts are recorded: the other operations and paths are
+  extrapolated, the batches among them. Where real DynamoDB places this error among the others is not
+  recorded: minidyn reports it where it checks the table name, which in a
+  transaction is after the token lookup and the expressions. Local answers its own texts, takes an
+  empty region or account, and reads an index ARN as a bad table name. minidyn
+  has no region or account, so it accepts any region and any non-empty account,
+  where real DynamoDB answers `Invalid AWS region` to another region and
+  `AccessDeniedException` to another account
+  ([ADR](../docs/adr/2026-12-29-follow-real-dynamodb-for-table-arns-and-token-parameters.md)).
+  Records:
   [R2TableARNRegionAccount](../docs/verification/real-dynamodb-2026-12-10/R2TableARNRegionAccount.json.gz),
   [TxnTableARN](../docs/verification/real-dynamodb-2026-12-10/TxnTableARN.json.gz).
-- **#348 with #345, a table ARN under a `ClientRequestToken`**
-  (`TestE2E_TransactWriteClientRequestTokenNameThenTableARN` is a parity case:
-  the name and then the ARN of one table under one token answer
-  `IdempotentParameterMismatchException` on both engines, so the token is bound
-  to the reference as written). `TestE2E_TransactWriteClientRequestTokenTableARNDivergence`
-  asserts each engine for the ARN first: Local answers the missing table to the
-  call by ARN and keeps no token, so the name after it applies (`OK`) and the
-  ARN twice is a missing table twice; minidyn takes the ARN and remembers the
-  token, so the name after it is the mismatch and the ARN twice replays, with
-  the capacity under the plain table name.
-
-  **Real DynamoDB (2026-12-10, #224):** takes the name and the ARN of one table
-  as the same parameter: a repeat by the other reference replays, in either
-  order. Records:
+- **#348 with #345, a table ARN under a `ClientRequestToken`** (#470). Real
+  DynamoDB takes the name and the ARN of one table as the same parameter: a
+  repeat by the other reference replays, in either order. minidyn follows it,
+  and reports the replay's capacity under the plain table name, as everywhere
+  (#348), where real DynamoDB reports it under the reference as written. Local
+  binds the token to the reference as written, and takes no ARN in a
+  transaction. `TestE2E_TransactWriteClientRequestTokenNameThenTableARN` asserts
+  each engine: the name then the ARN replays on minidyn and is
+  `IdempotentParameterMismatchException` on Local.
+  `TestE2E_TransactWriteClientRequestTokenTableARNDivergence` asserts each engine
+  for the ARN first: Local answers the missing table to the call by ARN and keeps
+  no token, so the name after it applies (`OK`) and the ARN twice is a missing
+  table twice; minidyn replays both. Records:
   [TxnTokenTableARN](../docs/verification/real-dynamodb-2026-12-10/TxnTokenTableARN.json.gz).
 - **#348, one table named by its name and by its ARN in a batch**
   (`TestE2E_TableARNAndNameOfOneTableInABatch`). Both engines take the ARN as a
@@ -522,12 +537,19 @@ separately:
   [TxnEmptyToken](../docs/verification/real-dynamodb-2026-12-10/TxnEmptyToken.json.gz).
 - **`ClientRequestToken` idempotency of `TransactWriteItems` (#345)**
   (`TestE2E_TransactWriteClientRequestTokenReplay`, `...Mismatch`,
-  `...IgnoresCallLevelOptions`, `...IsKeptOnlyOnSuccess`, `...ReplayBillsReads`
-  are plain parity cases: both engines replay a token with the same parameters,
-  answer `IdempotentParameterMismatchException` with an empty message for other
-  ones, leave a token free after a call that applied nothing, and bill a repeat
-  of one item as two reads of it). Three differences remain, each with a
-  per-engine test (the third is the last sentence below):
+  `...IsKeptOnlyOnSuccess`, `...ReplayBillsReads`: both engines replay a token
+  with the same parameters, answer `IdempotentParameterMismatchException` for
+  other ones, leave a token free after a call that applied nothing, and bill a
+  repeat of one item as two reads of it). Differences, each with a per-engine
+  test:
+  - *The mismatch message* (`...Mismatch/Message`, #470): minidyn gives real
+    DynamoDB's `Specified idempotent token was used with different request
+    parameters within the idempotency window`; Local's is empty.
+  - *A repeat that changes only `ReturnConsumedCapacity`*
+    (`...IgnoresCallLevelOptions/ConsumedCapacity`, #470): a mismatch on minidyn,
+    as on real DynamoDB; Local replays it. An absent one and `NONE` are treated
+    as the same, which is not recorded. `ReturnItemCollectionMetrics` is not
+    compared by either engine (real DynamoDB's answer is not recorded).
   - *A repeat of several items of one table*
     (`TestE2E_TransactWriteClientRequestTokenReplayBillsEveryItem`). The
     [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
@@ -556,20 +578,18 @@ separately:
   that ValidationException, not a mismatch, in both engines
   (`...Mismatch` cases `EmptyItemAppended`, `TwoOperationsInOneItem`,
   `NumberBeforeALaterEmptyItem`, `EmptyItemBeforeALaterNumber`,
-  `EmptyNameValue`). Two request-level checks of the expressions still come
-  before the token in Local and after it in minidyn: an unused name
-  (`TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`) and a
-  placeholder key without its `#` or `:` (`ExpressionAttributeNames contains
-  invalid key: Syntax error`); minidyn answers the mismatch first.
+  `EmptyNameValue`). So is an unused name or value and a placeholder key without
+  its `#` or `:`
+  (`TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName`, #470). Real
+  DynamoDB answers the same for the name and the keys; the unused value is not
+  recorded there and follows Local.
 
   **Real DynamoDB (2026-12-10, #224):** bills the first call of a 5 KB and a 9
-  KB put 28 write units and each repeat 10 `ReadCapacityUnits`, as
-  minidyn. It treats a token as new 10 minutes
-  after its first call, a replay not extending it, as minidyn; reports an unused
-  name or a bad placeholder key before the token, as Local; and answers a repeat
+  KB put 28 write units and each repeat 10 `ReadCapacityUnits`, treats a token
+  as new 10 minutes after its first call, a replay not extending it, reports an
+  unused name or a bad placeholder key before the token, and answers a repeat
   that changes only `ReturnConsumedCapacity` with
-  `IdempotentParameterMismatchException` (`Specified idempotent token was used
-  with different request parameters within the idempotency window`). Records:
+  `IdempotentParameterMismatchException`. minidyn does the same. Records:
   [R2CapTokenReplayBilling](../docs/verification/real-dynamodb-2026-12-10/R2CapTokenReplayBilling.json.gz),
   [R2CapTokenWindow](../docs/verification/real-dynamodb-2026-12-10/R2CapTokenWindow.json.gz),
   [TxnTokenReplayCapacity](../docs/verification/real-dynamodb-2026-12-10/TxnTokenReplayCapacity.json.gz),

@@ -2,6 +2,7 @@ package language
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -77,25 +78,57 @@ func CheckConditionOperands(e Expression, chk OperandChecker) error {
 	return operatorCountError(operators)
 }
 
+type operandWalker struct {
+	chk OperandChecker
+}
+
 // CheckUpdateOperands is CheckConditionOperands for an update expression, with its + and - and
 // functions counted action by action, last to first, against the same 300. Local checks the
 // actions of an update from the last to the first, each one from left to right: an undefined
 // value, a call with the wrong number of operands, a document path that is not one, and an operand
 // of a type that ADD, DELETE, +, - or list_append do not take, whichever the action is, and an
 // undeclared #name of an operand is one more of those problems, found where it stands (#407). The
-// #names of the targets are CheckUpdateTargets', which comes first.
+// #names of the targets are CheckUpdateTargets', which comes first. When the problem is an undeclared
+// #name or :value, the one reported is the first of the operands, as on real DynamoDB (#473); Local
+// reports the last.
 func CheckUpdateOperands(stmt *UpdateStatement, chk OperandChecker) error {
 	if stmt == nil {
 		return nil
 	}
 
+	w := operandWalker{chk: chk}
 	operators := 0
 
-	return operandWalker{chk: chk}.updateActions(stmt.Expression, &operators)
+	err := w.updateActions(stmt.Expression, &operators)
+	if err == nil {
+		return nil // before errors.As, whose target is allocated
+	}
+
+	var undeclared *UndeclaredPlaceholderError
+	if errors.As(err, &undeclared) {
+		return w.firstUndeclared(stmt)
+	}
+
+	return err
 }
 
-type operandWalker struct {
-	chk OperandChecker
+// firstUndeclared is the error of the first #name or :value in the operands of an update that the
+// request does not declare.
+func (w operandWalker) firstUndeclared(stmt *UpdateStatement) error {
+	for _, action := range appendActions(nil, stmt.Expression) {
+		err := walkPostOrder(action.Right, func(e Expression) error {
+			if id, ok := e.(*Identifier); ok {
+				return w.placeholder(id.Value)
+			}
+
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // updateActions is the check of the actions of an update from the last to the first, each from
@@ -364,8 +397,14 @@ func attributeValueText(item *types.Item) string {
 	}
 }
 
-// attributeTypeNames are the names of the types attribute_type takes, in the order Local lists them.
-const attributeTypeNames = "{N,BS,L,B,NULL,M,S,SS,NS,BOOL}"
+const (
+	// attributeTypeNames are the names of the types attribute_type takes, in the order real DynamoDB
+	// lists them (#473). Local lists them in another.
+	attributeTypeNames = "{S,SS,N,NS,B,BS,BOOL,NULL,L,M}"
+	// pathOperandTypes is the operand type real DynamoDB prints for a path given as the type of
+	// attribute_type: every type it knows, since that of a path is not known (#473).
+	pathOperandTypes ObjectType = "{S,SS,N,NS,B,BS,BOOL,NULL,L,M,HD,DOUBLE,FLOAT,HDS,FS,DOUBLESET,DICT,DECIMAL,INT,DECIMALSET,INTSET}"
+)
 
 // call walks the operands of a call, then judges the call: its operand count, its document paths
 // and the types of its operands. The checks of a function Local does not know are the static
@@ -407,11 +446,11 @@ func (w operandWalker) call(call *CallExpression) error {
 	case "contains":
 		return w.distinct(fn.Name, args[0], args[1:]...)
 	case "attribute_type":
-		if err := w.attributeType(args[1]); err != nil {
+		if err := w.distinct(fn.Name, args[0], args[1:]...); err != nil {
 			return err
 		}
 
-		return w.distinct(fn.Name, args[0], args[1:]...)
+		return w.attributeType(args[1])
 	case "list_append":
 		return w.firstOtherThan(fn.Name, onlyList, args...)
 	}
@@ -419,9 +458,14 @@ func (w operandWalker) call(call *CallExpression) error {
 	return nil
 }
 
-// attributeType is the check of the second operand of attribute_type: a string, and the name of
-// a type.
+// attributeType is the check of the second operand of attribute_type: a value, not a path, that is a
+// string and the name of a type. A path is rejected without being read, with every type in
+// the message, in an order that is fixed on real DynamoDB (#473) and random on Local.
 func (w operandWalker) attributeType(name Expression) error {
+	if isDocumentPath(name) {
+		return typeError("attribute_type", pathOperandTypes)
+	}
+
 	if err := w.firstOtherThan("attribute_type", onlyString, name); err != nil {
 		return err
 	}

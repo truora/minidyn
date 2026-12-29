@@ -63,18 +63,24 @@ func (li *Language) Match(input MatchInput) (bool, error) {
 	}
 
 	if result.Type() == language.ObjectTypeError {
-		if err := bareEvaluationError(matchExpressionLabel(input.ExpressionType), result); err != nil {
-			return false, err
-		}
-
-		if input.ExpressionType == ExpressionTypeKey {
-			return false, fmt.Errorf("Invalid KeyConditionExpression: %w; %s", ErrSyntaxError, result.Inspect()) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
-		}
-
-		return false, fmt.Errorf("%w: %s", ErrSyntaxError, result.Inspect())
+		return false, conditionEvaluationError(input.ExpressionType, result)
 	}
 
 	return result == language.TRUE, nil
+}
+
+// conditionEvaluationError is the error of a condition whose evaluation failed with result: DynamoDB's
+// own text, or a syntax error for one the checks before the evaluation should have found.
+func conditionEvaluationError(expressionType ExpressionType, result language.Object) error {
+	if err := bareEvaluationError(matchExpressionLabel(expressionType), result); err != nil {
+		return err
+	}
+
+	if expressionType == ExpressionTypeKey {
+		return fmt.Errorf("Invalid KeyConditionExpression: %w; %s", ErrSyntaxError, result.Inspect()) //nolint:staticcheck,ST1005 // DynamoDB ValidationException wording (parity)
+	}
+
+	return fmt.Errorf("%w: %s", ErrSyntaxError, result.Inspect())
 }
 
 // bareEvaluationError is the error of an evaluation that failed with DynamoDB's own text, labeled
@@ -135,8 +141,8 @@ type CheckedProjection struct {
 // CheckProjection returns the error DynamoDB reports for a projection expression: the syntax
 // first, then a #name missing from aliases, two paths that overlap ("Two document paths overlap
 // with each other") or two paths that conflict, one stepping into a map and the other into a list
-// ("Two document paths conflict with each other"), found from the last path to the first (#435). It
-// needs no item, so a request can reject a bad projection up front and project with the result
+// ("Two document paths conflict with each other"). Which of them wins is decided from the last path to
+// the first (#435), and the pair named is the first of the text (#473). It needs no item, so a request can reject a bad projection up front and project with the result
 // afterwards.
 func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection, error) {
 	if err := CheckExpressionSize("ProjectionExpression", expr); err != nil {
@@ -153,7 +159,7 @@ func CheckProjection(expr string, aliases map[string]string) (*CheckedProjection
 		return nil, &expressionMessageError{expressionType: "ProjectionExpression", message: pp.staticErr}
 	}
 
-	// The paths come last to first: a #name the request does not declare and two paths that overlap
+	// Which error wins is decided from the last path to the first: a #name the request does not declare and two paths that overlap
 	// are found in the one walk, as Local does (#435).
 	if err := wrapOperandError(language.CheckDocumentPaths(pp.exprs, aliases), "ProjectionExpression"); err != nil {
 		return nil, err

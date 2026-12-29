@@ -1,6 +1,7 @@
 package language
 
 import (
+	"errors"
 	"iter"
 	"slices"
 	"strconv"
@@ -19,13 +20,31 @@ import (
 // Local names the two paths of an update of two actions, in the order of the text. With more it
 // names the paths of its own hash order (#341), so only the pair this walk reaches first is named
 // here: it goes from the last action to the first, so path one is the first of the overlapping
-// pair as Local reports it. It allocates nothing for an update that passes.
+// pair as Local reports it, and real DynamoDB does the same (#473). Of several undeclared #names it
+// reports the first of the text. It allocates nothing for an update that passes.
 func CheckUpdateTargets(stmt *UpdateStatement, aliases map[string]string) error {
 	if stmt == nil {
 		return nil
 	}
 
-	return checkPaths(countTargets(stmt.Expression), updateTargets(stmt.Expression, false), updateTargets(stmt.Expression, true), aliases)
+	forward := updateTargets(stmt.Expression, false)
+
+	_, err := checkPaths(countTargets(stmt.Expression), forward, updateTargets(stmt.Expression, true), aliases)
+	if err == nil {
+		return nil // before errors.As, whose target is allocated
+	}
+
+	var undeclared *UndeclaredPlaceholderError
+	if errors.As(err, &undeclared) {
+		// The first of the text, as real DynamoDB names it (#473); Local names the last.
+		for target := range forward {
+			if name := undeclaredTargetName(target, aliases); name != "" {
+				return &UndeclaredPlaceholderError{Name: name}
+			}
+		}
+	}
+
+	return err
 }
 
 // countTargets is the number of targets updateTargets reads.
@@ -47,29 +66,56 @@ func countTargets(expr Expression) int {
 	return 0
 }
 
-// CheckDocumentPaths returns the first problem DynamoDB finds in a list of document paths, the
-// targets of an update or the paths of a ProjectionExpression, or nil: the walk goes from the last
+// CheckDocumentPaths returns the first problem DynamoDB finds in the paths of a
+// ProjectionExpression, or nil (CheckUpdateTargets is that of an update): the walk goes from the last
 // path to the first, and for each one resolves its #names (an UndeclaredPlaceholderError for one the
 // request does not declare) and then compares it with the paths after it (an OperandMessageError):
 // "Two document paths overlap with each other" when one path is the other or lies inside it, and
 // "Two document paths conflict with each other" when, at the first step where they differ, one
 // steps into a map (.b) and the other into a list ([0]). Local reads a projection in the same order
 // (#435), and names the paths of a list of two in the order of the text: with more it names a pair
-// of its own (#341), which is not reproducible. It allocates nothing for a list that passes.
+// of its own (#341), which is not reproducible. Real DynamoDB names the first pair it finds from the
+// first path to the last (#473), so that is the pair named here. A list with both an overlap and a
+// conflict is not recorded: it gives the kind Local gives, the first of its walk. It allocates nothing
+// for a list that passes.
 func CheckDocumentPaths(paths []Expression, aliases map[string]string) error {
-	return checkPaths(len(paths), pathsInOrder(paths, false), pathsInOrder(paths, true), aliases)
+	relation, err := checkPaths(len(paths), pathsInOrder(paths, false), pathsInOrder(paths, true), aliases)
+	if relation == pathsApart {
+		return err
+	}
+
+	return firstRelatedPaths(paths, relation, aliases)
+}
+
+// firstRelatedPaths is the error of the first path that has relation, an overlap or a conflict, with
+// one before it. A path with an undeclared #name is not compared: its names are not known.
+func firstRelatedPaths(paths []Expression, relation pathRelation, aliases map[string]string) error {
+	for i, path := range paths {
+		if undeclaredTargetName(path, aliases) != "" {
+			continue
+		}
+
+		for _, earlier := range paths[:i] {
+			if undeclaredTargetName(earlier, aliases) == "" && relatePaths(earlier, path, aliases) == relation {
+				return pathsError(relation, earlier, path, aliases)
+			}
+		}
+	}
+
+	return nil
 }
 
 // checkPaths is the walk of CheckUpdateTargets and CheckDocumentPaths over total paths read from the
 // last to the first (backward) and from the first to the last (forward), so neither copies them.
 // The path being checked is located by its position, not by its value: the paths behind it are the
-// seen ones already walked, so the forward walk skips the first total-seen and compares the rest.
-func checkPaths(total int, forward, backward iter.Seq[Expression], aliases map[string]string) error {
+// seen ones already walked, so the forward walk skips the first total-seen and compares the rest. The
+// relation is that of the error, pathsApart for an undeclared name or none.
+func checkPaths(total int, forward, backward iter.Seq[Expression], aliases map[string]string) (pathRelation, error) {
 	seen := 0
 
 	for path := range backward {
 		if name := undeclaredTargetName(path, aliases); name != "" {
-			return &UndeclaredPlaceholderError{Name: name}
+			return pathsApart, &UndeclaredPlaceholderError{Name: name}
 		}
 
 		if seen > 0 {
@@ -84,12 +130,8 @@ func checkPaths(total int, forward, backward iter.Seq[Expression], aliases map[s
 					continue
 				}
 
-				switch relatePaths(path, later, aliases) {
-				case pathsOverlapping:
-					return pathsError("overlap", path, later, aliases)
-				case pathsConflicting:
-					return pathsError("conflict", path, later, aliases)
-				case pathsApart:
+				if relation := relatePaths(path, later, aliases); relation != pathsApart {
+					return relation, pathsError(relation, path, later, aliases)
 				}
 			}
 		}
@@ -97,10 +139,16 @@ func checkPaths(total int, forward, backward iter.Seq[Expression], aliases map[s
 		seen++
 	}
 
-	return nil
+	return pathsApart, nil
 }
 
-func pathsError(kind string, one, two Expression, aliases map[string]string) error {
+// pathsError is the error of two paths that overlap or conflict.
+func pathsError(relation pathRelation, one, two Expression, aliases map[string]string) error {
+	kind := "overlap"
+	if relation == pathsConflicting {
+		kind = "conflict"
+	}
+
 	return &OperandMessageError{Message: "Two document paths " + kind + " with each other; must remove or rewrite one of these paths; path one: [" +
 		pathText(one, aliases) + "], path two: [" + pathText(two, aliases) + "]"}
 }

@@ -141,7 +141,7 @@ func TestCheckProjection(t *testing.T) {
 
 // Two paths of a projection where one is the other or lies inside it are rejected, as Local does
 // (#435): the walk goes from the last path to the first, a #name the request does not declare
-// before the overlap of the paths up to it.
+// before the overlap of the paths up to it. The pair named is the first of the text (#473).
 func TestCheckProjectionOverlap(t *testing.T) {
 	aliases := map[string]string{"#a": "a", "#b": "a"}
 	overlap := func(one, two string) string {
@@ -176,7 +176,9 @@ func TestCheckProjectionOverlap(t *testing.T) {
 		"a.b, a[0]":        conflict("a, b", "a, [0]"),
 		"a[0].b, a[0][1]":  conflict("a, [0], b", "a, [0], [1]"),
 		"a.b[0], a.b.c":    conflict("a, b, [0]", "a, b, c"),
-		"a.b.c, a.b[1], a": overlap("a, b, [1]", "a"),
+		"a.b.c, a.b[1], a": overlap("a, b, c", "a"),
+		"b, a, b, a":       overlap("b", "b"),
+		"a.b.c, a.b, a":    overlap("a, b, c", "a, b"),
 		"#x, a[0], a.b":    conflict("a, [0]", "a, b"),
 		"a[0].b, a[1].c":   "ok",
 		"a.b[0], a.c.d":    "ok",

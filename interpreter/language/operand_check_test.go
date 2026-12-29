@@ -71,9 +71,9 @@ var conditionOperandCases = []struct{ input, want string }{
 	{"attribute_type(a, :l)", typeText + "attribute_type, operand type: L"},
 	{"attribute_type(a, size(b))", typeText + "attribute_type, operand type: N"},
 	{"attribute_type(a, :tn) AND attribute_type(a, :x1)", undeclaredValue(":x1")},
-	{"attribute_type(a, b)", ""},
-	{"attribute_type(a, :v)", "Invalid attribute type name found; type: x, valid types: {N,BS,L,B,NULL,M,S,SS,NS,BOOL}"},
-	{"attribute_type(size(a), :v)", "Invalid attribute type name found; type: x, valid types: {N,BS,L,B,NULL,M,S,SS,NS,BOOL}"},
+	{"attribute_type(a, b)", typeText + "attribute_type, operand type: " + string(pathOperandTypes)},
+	{"attribute_type(a, :v)", "Invalid attribute type name found; type: x, valid types: {S,SS,N,NS,B,BS,BOOL,NULL,L,M}"},
+	{"attribute_type(size(a), :v)", "Invalid attribute type name found; type: x, valid types: {S,SS,N,NS,B,BS,BOOL,NULL,L,M}"},
 	{"a < :l", typeText + "<, operand type: L"},
 	{"a <= :t", typeText + "<=, operand type: BOOL"},
 	{"a > :nl", typeText + ">, operand type: NULL"},
@@ -248,11 +248,11 @@ var updateOperandCases = []struct{ input, want string }{
 	{"SET b = :x ADD zz :v", "Incorrect operand type for operator or function; operator: ADD, operand type: STRING, typeSet: ALLOWED_FOR_ADD_OPERAND"},
 	{"SET a = :v + :v ADD zz :ss", typeText + "+, operand type: S"},
 	{"ADD n :w, m :x", undeclaredValue(":x")},
-	{"ADD m :x, n :y", undeclaredValue(":y")},
+	{"ADD m :x, n :y", undeclaredValue(":x")},
 	{"SET c = if_not_exists(c, :x) + :y", undeclaredValue(":x")},
 	{"SET c = :y + if_not_exists(c)", undeclaredValue(":y")},
 	{"SET c = if_not_exists(c) + :y", countText("if_not_exists", "1")},
-	{"SET c = :x, d = :y", undeclaredValue(":y")},
+	{"SET c = :x, d = :y", undeclaredValue(":x")},
 	{"SET c = list_append(:v, :x)", undeclaredValue(":x")},
 }
 
@@ -304,19 +304,19 @@ func TestCheckUpdateOperandsLeavesNamesToTheCaller(t *testing.T) {
 	}
 }
 
-// With the names of the request to check, an undeclared #name of an operand is found where it
-// stands in the walk, from the last action to the first, together with the values (#407).
+// With the names of the request to check, an undeclared #name of an operand is found by the walk of
+// the values (#407), and the one reported is the first of the text (#473).
 func TestCheckUpdateOperandsNamesAndValuesInOneWalk(t *testing.T) {
 	chk := OperandChecker{Names: map[string]string{"#n": "n"}, CheckNames: true, Values: operandValues()}
 
 	for input, want := range map[string]string{
-		"SET a = #b, c = #c":             undeclaredName("#c"),
-		"SET a = #b, b = :x":             undeclaredValue(":x"),
-		"SET a = :x, b = #b":             undeclaredName("#b"),
+		"SET a = #b, c = #c":             undeclaredName("#b"),
+		"SET a = #b, b = :x":             undeclaredName("#b"),
+		"SET a = :x, b = #b":             undeclaredValue(":x"),
 		"SET a = :x + #b":                undeclaredValue(":x"),
 		"SET a = #b + :x":                undeclaredName("#b"),
 		"SET a = if_not_exists(:x, #b)":  undeclaredValue(":x"),
-		"SET a = #b REMOVE c ADD d :x":   undeclaredValue(":x"),
+		"SET a = #b REMOVE c ADD d :x":   undeclaredName("#b"),
 		"ADD d :w REMOVE c SET a = #b":   undeclaredName("#b"),
 		"SET a = #n, b = :v REMOVE c.#n": "",
 	} {
@@ -383,16 +383,17 @@ func TestCheckConditionOperandsKeyConditionBetweenBounds(t *testing.T) {
 	}
 }
 
-// attribute_type takes the name of its type from a :value only: an identifier that is a path is not
-// looked up in the values of the request.
+// attribute_type takes the name of its type from a :value only: an identifier that is a path is
+// rejected without being looked up in the values of the request (#473).
 func TestCheckConditionOperandsAttributeTypeLooksUpValuesOnly(t *testing.T) {
 	p := NewParser(NewLexer("attribute_type(a, b)"))
 	cond := p.ParseConditionalExpression()
 
 	values := map[string]*types.Item{"b": {S: new("nope")}}
 
-	if err := CheckConditionOperands(cond.Expression, OperandChecker{CheckNames: true, Values: values}); err != nil {
-		t.Fatalf("got %v", err)
+	want := typeText + "attribute_type, operand type: " + string(pathOperandTypes)
+	if got := operandErrorText(CheckConditionOperands(cond.Expression, OperandChecker{CheckNames: true, Values: values})); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
@@ -521,9 +522,8 @@ func TestCheckDocumentPathsLocatesPathsByPosition(t *testing.T) {
 		paths []Expression
 		want  string
 	}{
-		// a repeated node: the last copy has no path after it, a.b is compared with the copy after
-		// it, and the first copy with a.b
-		"repeated node, paths between": {[]Expression{a, ab, a}, overlapOf("a, b", "a")},
+		// the pair named is the first from the first path to the last (#473)
+		"repeated node, paths between": {[]Expression{a, ab, a}, overlapOf("a", "a, b")},
 		"repeated node, apart":         {[]Expression{c, a, c}, overlapOf("c", "c")},
 		"repeated node, only copies":   {[]Expression{a, a}, overlapOf("a", "a")},
 		"nil entries only":             {[]Expression{nil, nil, nil}, ""},
@@ -534,11 +534,21 @@ func TestCheckDocumentPathsLocatesPathsByPosition(t *testing.T) {
 		"one nil":                      {[]Expression{nil}, ""},
 		"no paths":                     {nil, ""},
 		"two apart":                    {[]Expression{a, c}, ""},
-		"last pair first":              {[]Expression{a, ab, c, c}, overlapOf("c", "c")},
+		"first pair first":             {[]Expression{a, ab, c, c}, overlapOf("a", "a, b")},
 	} {
 		if got := operandErrorText(CheckDocumentPaths(tc.paths, nil)); got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// The walk stops at the overlap of the last paths, before the undeclared names of the first ones, which
+// are left out of the search for the pair to name.
+func TestCheckDocumentPathsNamesNoUndeclaredPath(t *testing.T) {
+	paths := NewParser(NewLexer("#x, #x, c, a, a.b")).ParseProjectionExpression()
+
+	if got, want := operandErrorText(CheckDocumentPaths(paths, nil)), overlapOf("a", "a, b"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

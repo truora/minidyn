@@ -149,9 +149,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp, err = s.client.DescribeTable(context.Background(), &input)
 		}
 	case "ListTables":
-		var input ListTablesInput
+		var input wireListTables
 		if err = decoder.Decode(&input); err == nil {
-			resp, err = s.client.ListTables(context.Background(), &input)
+			resp, err = s.client.ListTables(context.Background(), input.request())
 		}
 	case "PutItem":
 		var input PutItemInput
@@ -174,14 +174,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp, err = s.client.GetItem(context.Background(), &input)
 		}
 	case "Query":
-		var input QueryInput
+		var input wireQuery
 		if err = decoder.Decode(&input); err == nil {
-			resp, err = s.client.Query(context.Background(), &input)
+			resp, err = s.client.Query(context.Background(), input.request())
 		}
 	case "Scan":
-		var input ScanInput
+		var input wireScan
 		if err = decoder.Decode(&input); err == nil {
-			resp, err = s.client.Scan(context.Background(), &input)
+			resp, err = s.client.Scan(context.Background(), input.request())
 		}
 	case "BatchWriteItem":
 		var input BatchWriteItemInput

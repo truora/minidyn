@@ -363,6 +363,16 @@ separately:
   [R4PageSizeIndex](../docs/verification/real-dynamodb-2026-12-10/R4PageSizeIndex.json.gz),
   [R4PageSizeBigItems](../docs/verification/real-dynamodb-2026-12-10/R4PageSizeBigItems.json.gz),
   [R4PageSizeSmallItems](../docs/verification/real-dynamodb-2026-12-10/R4PageSizeSmallItems.json.gz).
+- **Integer parameters that are not a 32-bit number**
+  (`TestE2E_IntegerValuesDivergence`, #466). Only raw JSON can send one, as
+  `Limit`, `Segment` or `TotalSegments`. minidyn answers a string, a boolean, a
+  list or a map with a `SerializationException`, and holds a number out of range
+  to 32 bits. DynamoDB Local reads `"2"` as 2 and `""` as none, and answers the
+  rest, and a number out of range, with a 500 `InternalFailure`. Both drop the
+  fraction of a number (`TestE2E_IntegerValues`).
+
+  **Real DynamoDB (2026-12-28):** does the same as minidyn. Record:
+  [R4IntegerValues](../docs/verification/real-dynamodb-2026-12-10/R4IntegerValues.json.gz).
 - **Trailing zeros in numbers** (`TestE2E_NumberPrecision/TrailingZerosAreTrimmed`).
   DynamoDB Local keeps the `BigDecimal` scale in arithmetic and the text as
   sent in the values `UpdateItem` writes and inside lists and maps:

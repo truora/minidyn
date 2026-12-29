@@ -3,11 +3,13 @@ package e2e
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dynamodbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/stretchr/testify/require"
 )
 
 // Parity for what DynamoDB rejects in the operands of an expression without reading an item (#368),
@@ -238,6 +240,29 @@ var operandKeyConditions = []string{
 	"pk = :x AND #m = :v", "pk = :v AND sk = :b", "pk = :b",
 }
 
+// operandTexts is staticTexts without the parts of a text that minidyn takes from real DynamoDB (#473).
+func operandTexts(withItem bool, lists [][]string, send func(ctx context.Context, client *dynamodb.Client, text string) error) func(t *testing.T, client *dynamodb.Client) string {
+	run := staticTexts(withItem, lists, send)
+
+	return func(t *testing.T, client *dynamodb.Client) string {
+		t.Helper()
+
+		var out strings.Builder
+
+		for line := range strings.Lines(run(t, client)) {
+			quoted, err := strconv.QuotedPrefix(line)
+			require.NoError(t, err)
+
+			text, err := strconv.Unquote(quoted)
+			require.NoError(t, err)
+
+			out.WriteString(maskRealTexts(text, line))
+		}
+
+		return out.String()
+	}
+}
+
 func TestE2E_OperandChecks(t *testing.T) {
 	table, key := fuzzTable, fuzzKey("a", "1")
 	optional := func(s string) *string { return &s }
@@ -302,7 +327,7 @@ func TestE2E_OperandChecks(t *testing.T) {
 	for name, send := range conditions {
 		for _, withItem := range []bool{false, true} {
 			t.Run(name+itemSuffix(withItem), func(t *testing.T) {
-				RunE2E(t, staticTexts(withItem, [][]string{operandConditions}, send))
+				RunE2E(t, operandTexts(withItem, [][]string{operandConditions}, send))
 			})
 		}
 	}
@@ -329,7 +354,7 @@ func TestE2E_OperandChecks(t *testing.T) {
 	for name, send := range updates {
 		for _, withItem := range []bool{false, true} {
 			t.Run(name+itemSuffix(withItem), func(t *testing.T) {
-				RunE2E(t, staticTexts(withItem, [][]string{operandUpdates}, send))
+				RunE2E(t, operandTexts(withItem, [][]string{operandUpdates}, send))
 			})
 		}
 	}
@@ -355,7 +380,7 @@ func TestE2E_OperandChecks(t *testing.T) {
 
 	for _, withItem := range []bool{false, true} {
 		t.Run("UpdateItemUpdateThenCondition"+itemSuffix(withItem), func(t *testing.T) {
-			RunE2E(t, staticTexts(withItem, [][]string{operandUpdateConditions}, updateAndCondition))
+			RunE2E(t, operandTexts(withItem, [][]string{operandUpdateConditions}, updateAndCondition))
 		})
 	}
 
@@ -369,7 +394,7 @@ func TestE2E_OperandChecks(t *testing.T) {
 
 	for _, withItem := range []bool{false, true} {
 		t.Run("QueryKeyCondition"+itemSuffix(withItem), func(t *testing.T) {
-			RunE2E(t, staticTexts(withItem, [][]string{operandKeyConditions}, queryKey))
+			RunE2E(t, operandTexts(withItem, [][]string{operandKeyConditions}, queryKey))
 		})
 	}
 }

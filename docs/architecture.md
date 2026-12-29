@@ -482,14 +482,16 @@ ADRs for the layers:
     errors (a list index range among them, below; a clause used twice is
     reported when that clause ends, so the static errors of the text up to there
     come before it and those after it do not: #407), the targets of its actions from
-    the last to the first (an undeclared `#name` in a target, and two paths where
+    the last to the first (an undeclared `#name` in a target, of which the first
+    of the text is reported: #473; and two paths where
     one is the other or lies inside it, `Two document paths overlap with each
     other`, or one steps into a map and the other into a list at the first step
     where they differ, `Two document paths conflict with each other`: #164,
     #435, `language.CheckUpdateTargets`, which shares its walk with a
     projection's paths, `language.CheckDocumentPaths`: #435), then the operands of its
     actions from the last to the first (undeclared names and undefined values in
-    one walk, each action from left to right, function operand counts, document
+    one walk, of which the first of the text is reported, as on real DynamoDB and
+    unlike Local: #473; each action from left to right, function operand counts, document
     paths and operand types: #368, #407, `language.CheckUpdateOperands`), then the condition in the same order, its
     operands in one walk from left to right (`language.CheckConditionOperands`), so
     they come before the key paths below, whatever the write. So an undefined value in the update beats a
@@ -517,7 +519,7 @@ ADRs for the layers:
     an operand of a type the function takes no more, when the type is known without
     an item: the value of a placeholder, or the number `size` returns
     (`size(size(a))`, `begins_with` with a number, `attribute_type` with anything
-    but a type name, an ordering comparison or a `BETWEEN` of a list, a `BETWEEN`
+    but a type name, a path included, which is not read: #473, an ordering comparison or a `BETWEEN` of a list, a `BETWEEN`
     with bounds of two types, `ADD` of a string, `DELETE` of anything but a set,
     `+` and `-` of anything but numbers, `list_append` of anything but lists); the
     bounds of a `BETWEEN` that are values of one type and out of order (numbers by
@@ -832,7 +834,9 @@ ADRs for the layers:
     BatchGetItem and TransactGetItems, followed by the unused names in the
     same call (`core.ValidateReadProjection`). With more than two paths Local names a pair of its own (#341),
     so the parity cases compare those texts up to `path one`; minidyn names
-    the first pair it finds, walking from the last path.
+    the first pair from the first path to the last, as real DynamoDB does
+    (#473), and for an update the first of its walk, from the last, which real
+    DynamoDB does too.
 
   A placeholder is unused when no expression has it as a token
   (`interpreter.UnusedPlaceholders`): `#aa` does not use `#a`. GetItem,

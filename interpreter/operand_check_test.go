@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/interpreter/language"
 	"github.com/truora/minidyn/types"
 )
 
@@ -85,7 +86,7 @@ func TestSearchExpressionOperandChecksAreOneWalk(t *testing.T) {
 		"size(a, b) = :v AND b = :x":                "Invalid FilterExpression: Incorrect number of operands for operator or function; operator or function: size, number of operands: 2",
 		"begins_with(a, :w)":                        "Invalid FilterExpression: Incorrect operand type for operator or function; operator or function: begins_with, operand type: N",
 		"a BETWEEN :v AND :w":                       "Invalid FilterExpression: The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {S:x}, upper bound operand: AttributeValue: {N:1} | attribute: a",
-		"attribute_type(a, :v)":                     "Invalid FilterExpression: Invalid attribute type name found; type: x, valid types: {N,BS,L,B,NULL,M,S,SS,NS,BOOL}",
+		"attribute_type(a, :v)":                     "Invalid FilterExpression: Invalid attribute type name found; type: x, valid types: {S,SS,N,NS,B,BS,BOOL,NULL,L,M}",
 		"a < :v AND b > :w AND attribute_exists(a)": "",
 	}
 
@@ -160,6 +161,25 @@ func TestValidateSearchPlaceholdersInTheOrderOfTheText(t *testing.T) {
 		"Invalid FilterExpression: An expression attribute name used in the document path is not defined; attribute name: #m")
 }
 
+// An evaluation that fails keeps the label of a key condition.
+func TestConditionEvaluationError(t *testing.T) {
+	t.Parallel()
+
+	failed := &language.Error{Message: "invalid type N"}
+
+	err := conditionEvaluationError(ExpressionTypeKey, failed)
+	require.ErrorIs(t, err, ErrSyntaxError)
+	require.ErrorContains(t, err, "Invalid KeyConditionExpression")
+	require.ErrorContains(t, err, "invalid type N")
+
+	err = conditionEvaluationError(ExpressionTypeFilter, failed)
+	require.ErrorIs(t, err, ErrSyntaxError)
+	require.NotContains(t, err.Error(), "KeyConditionExpression")
+
+	err = conditionEvaluationError(ExpressionTypeFilter, &language.Error{Message: "own text", Bare: true})
+	require.EqualError(t, err, "Invalid FilterExpression: own text")
+}
+
 // What depends on the item is still the evaluation's: operands of types that only the item gives,
 // and an item or value that does not map to an object.
 func TestMatchEvaluationErrorsStayWithTheItem(t *testing.T) {
@@ -172,12 +192,6 @@ func TestMatchEvaluationErrorsStayWithTheItem(t *testing.T) {
 	matched, err := (&Language{}).Match(MatchInput{TableName: "t", Expression: ":w < :v", ExpressionType: ExpressionTypeConditional, Item: item, Attributes: values})
 	require.NoError(t, err)
 	require.False(t, matched)
-
-	// An error only the item gives, found while evaluating, keeps the key condition's label.
-	_, err = (&Language{}).Match(MatchInput{TableName: "t", Expression: "attribute_type(b, a)", ExpressionType: ExpressionTypeKey, Item: item, Attributes: values})
-	require.ErrorIs(t, err, ErrSyntaxError)
-	require.ErrorContains(t, err, "Invalid KeyConditionExpression")
-	require.ErrorContains(t, err, "invalid type N")
 
 	_, err = (&Language{}).Match(MatchInput{TableName: "t", Expression: "a = :v", ExpressionType: ExpressionTypeConditional, Item: map[string]*types.Item{"a": {N: new("x")}}, Attributes: values})
 	require.ErrorIs(t, err, ErrUnsupportedFeature)

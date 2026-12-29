@@ -116,7 +116,7 @@ func invalidTexts(withItem, manyPaths bool, lists [][]string, send func(ctx cont
 					msg = withoutPathTwo(text, msg)
 				}
 
-				fmt.Fprintf(&out, "%q: %s\n", text, msg)
+				fmt.Fprintf(&out, "%q: %s\n", text, maskRealTexts(text, msg))
 			}
 		}
 

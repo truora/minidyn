@@ -35,7 +35,7 @@ func TestSearchAndWritesRejectOperandErrorsWithoutAnItem(t *testing.T) {
 		"size(a, b) = :v AND size(size(a)) = :v":  "Incorrect number of operands for operator or function; operator or function: size, number of operands: 2",
 		"b = :zz AND attribute_exists(size(a))":   "An expression attribute value used in expression is not defined; attribute value: :zz",
 		"#m = :v AND attribute_exists(size(a))":   "An expression attribute name used in the document path is not defined; attribute name: #m",
-		"a = :v AND attribute_type(a, :v)":        "Invalid attribute type name found; type: x, valid types: {N,BS,L,B,NULL,M,S,SS,NS,BOOL}",
+		"a = :v AND attribute_type(a, :v)":        "Invalid attribute type name found; type: x, valid types: {S,SS,N,NS,B,BS,BOOL,NULL,L,M}",
 		"a BETWEEN :v AND :w AND size(a, b) = :v": "The BETWEEN operator requires same data type for lower and upper bounds; lower bound operand: AttributeValue: {S:x}, upper bound operand: AttributeValue: {N:1}",
 	} {
 		for _, withItem := range []bool{false, true} {

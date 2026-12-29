@@ -151,7 +151,7 @@ records of the requests. Records named `R2...` and `R3...` repeat each request,
 3 to 80 times, so a random answer shows. The results are summarized in
 [`docs/verification/real-dynamodb-2026-12-10.md`](../docs/verification/real-dynamodb-2026-12-10.md).
 Where real DynamoDB contradicts minidyn, the entry still describes what
-minidyn does today; the fixes are tracked in #463 to #472.
+minidyn does today; the fixes are tracked in #463 to #473.
 
 DynamoDB Local is the parity reference, but where it disagrees with the
 documented behavior of DynamoDB, minidyn follows DynamoDB. Each divergence has
@@ -1055,6 +1055,24 @@ separately:
   the undeclared names and values, a repeated clause and the overlapping
   paths, is compared (#407).
 
+- **`attribute_type` with a path as the type, its list of valid types, and which
+  undefined name or value of an update is named** (`TestE2E_ExpressionTextsDivergence`,
+  #473). minidyn follows the texts recorded on real DynamoDB on 2026-12-11, the
+  same 10 times out of 10:
+
+  - `attribute_type(a, b)` is rejected with `Incorrect operand type for operator
+    or function`, without reading `b`, and a fixed list of types. Local lists
+    them in an order that changes from run to run (#341).
+  - An unknown type name lists `{S,SS,N,NS,B,BS,BOOL,NULL,L,M}`. Local lists the
+    same types in another order.
+  - An update with several undefined names or values names the first of the
+    text, first among the targets and then among the operands. Local names the
+    last. Real DynamoDB was recorded with two target names and with two operand
+    values; a mix of them (`SET a = :x, #b = :w` names `#b` on both engines) is
+    not recorded, and neither are several undeclared names in a projection,
+    where minidyn names the last, as Local does.
+
+  `maskRealTexts` removes these from the texts the other parity tests compare.
 - **The pair a projection with three or more paths names** (#435,
   `parity_projection_overlap_test.go`). Two paths of a ProjectionExpression
   where one is the other or lies inside it are rejected with `Two document
@@ -1065,7 +1083,8 @@ separately:
   names them in the order of the text; with more it names a pair of its own
   that is not always an overlapping pair (`a, b, a` names `[a]` and `[b]`),
   so those texts are compared up to `path one`, and minidyn names the first
-  overlapping pair of its walk. Two paths that step into the same parent once
+  overlapping pair from the first path to the last, as real DynamoDB does
+  (#473). Two paths that step into the same parent once
   as a map and once as a list (`a[0], a.b`) are rejected the same way with
   `Two document paths conflict with each other`, in a projection and in the
   targets of an update (`TestE2E_UpdateTargetConflict`), where the same walk
@@ -1079,7 +1098,7 @@ separately:
   the order of the text, 10 of 10 times. For an update it walks from the last
   path to the first, as minidyn does: all 25 updates tried match. For a
   projection it walks from the first path to the last, so `a, b, a, b` names
-  `[a]` where minidyn names `[b]`, and `a.b.c, a.b, a` names `[a, b, c]` and
+  `[a]`, as in minidyn since #473, and `a.b.c, a.b, a` names `[a, b, c]` and
   `[a, b]`. Local's path that does not overlap is Local's own. Record:
   [R3TextOverlap](../docs/verification/real-dynamodb-2026-12-10/R3TextOverlap.json.gz).
 

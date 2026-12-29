@@ -528,6 +528,12 @@ func (g *fuzzGen) updateItem() fuzzOp {
 
 	if g.chance(0.4) {
 		in.ReturnValues = pick(g, dynamodbtypes.ReturnValueAllOld, dynamodbtypes.ReturnValueUpdatedNew, dynamodbtypes.ReturnValueUpdatedOld)
+
+		// Local returns the whole attribute of a nested path, minidyn only the path (#465, an
+		// intentional divergence).
+		if strings.ContainsAny(expr, ".[") {
+			in.ReturnValues = dynamodbtypes.ReturnValueAllOld
+		}
 	}
 
 	var conds []string

@@ -1323,7 +1323,8 @@ ADRs for the layers:
 - **Decision:**
   - `core` validates the `ReturnValues` enums and computes the attributes to
     return: `ALL_OLD` for `Put`/`Delete`, `*_OLD`/`*_NEW` for `Update`, and the
-    failed-condition item.
+    failed-condition item. `UPDATED_OLD` and `UPDATED_NEW` hold only the written
+    paths, in the shape of a projection, as real DynamoDB returns them (#465).
   - Consumed capacity is a front-end concern:
     - every operation parses the mode (`capacity.ParseMode`) before it
       calls `core`, but an invalid one, which Local ignores, is rejected only

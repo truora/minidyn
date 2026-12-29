@@ -55,28 +55,11 @@ var updatedValuesCases = []updatedValuesCase{
 	{expr: "DELETE #nope :sx"},
 	{expr: "DELETE #ns :n1"},
 	{expr: "DELETE es :sxy"},
-	{expr: "DELETE #m.#ss :sxy"},
-	// Nested paths.
-	{expr: "SET #m.#n = :one"},
-	{expr: "SET #m.#n = #m.#n"},
-	{expr: "SET #m.#new = :str"},
-	{expr: "SET #m.#n = :one, #n = :one"},
-	{expr: "REMOVE #m.#s"},
+	// Nested paths that do not exist: nothing is returned. See TestE2E_UpdatedValuesNestedDivergence for
+	// those that do.
 	{expr: "REMOVE #m.#nope"},
-	{expr: "ADD #m.#n :one"},
-	{expr: "ADD #m.#new :one"},
-	{expr: "DELETE #m.#ss :sx"},
-	{expr: "SET #l[1] = :one"},
-	{expr: "SET #l[1] = :str"},
-	{expr: "SET #l[4] = :str"},
 	{expr: "SET #l[9] = :str"},
-	{expr: "REMOVE #l[0]"},
-	{expr: "REMOVE #l[0], #l[1]"},
 	{expr: "REMOVE #l[9]"},
-	{expr: "REMOVE #l[3]"},
-	{expr: "REMOVE #l[2], #l[3]"},
-	{expr: "ADD #l[1] :one"},
-	{expr: "DELETE #l[0] :sx"},
 	// Upsert of a missing item.
 	{expr: "SET #n = :one, #s = :str", upsert: true},
 	{expr: "REMOVE #n", upsert: true},
@@ -145,6 +128,95 @@ func TestE2E_UpdatedValues(t *testing.T) {
 			{expr: "SET #m.#n = :one, #m = :str"},
 		}))
 	})
+}
+
+// Intentional divergence (#465): for a write to a nested path, minidyn returns only the written paths,
+// as real DynamoDB does (R2WriteUpdatedValues, ItemUpdatedValuesNested). DynamoDB Local returns the
+// whole top-level attribute, when the path exists before (UPDATED_OLD) or after (UPDATED_NEW).
+func TestE2E_UpdatedValuesNestedDivergence(t *testing.T) {
+	ctx := context.Background()
+	minidyn, local := newSDKClient(t, setupMinidynEndpoint(t)), newSDKClient(t, setupDynamoDBLocalEndpoint(t))
+
+	const (
+		none  = "{}"
+		setXY = `*types.AttributeValueMemberSS{"Value":["x","y"]}`
+		setY  = `*types.AttributeValueMemberSS{"Value":["y"]}`
+		set12 = `*types.AttributeValueMemberNS{"Value":["1","2"]}`
+	)
+
+	attrs := func(item map[string]dynamodbtypes.AttributeValue) string {
+		return fuzzAttrJSON(&dynamodbtypes.AttributeValueMemberM{Value: parityNormalizeItemSets(item)})
+	}
+
+	cases := []struct{ expr, wantOld, wantNew string }{
+		{"SET #m.#n = :one", "{m:{n:N(1)}}", "{m:{n:N(1)}}"},
+		{"SET #m.#n = #m.#n", "{m:{n:N(1)}}", "{m:{n:N(1)}}"},
+		{"SET #m.#new = :str", none, "{m:{new:S(x)}}"},
+		{"SET #m.#n = :one, #n = :one", "{m:{n:N(1)},n:N(1)}", "{m:{n:N(1)},n:N(1)}"},
+		{"SET #m.#n = :one, #m.#s = :str", "{m:{n:N(1),s:S(a)}}", "{m:{n:N(1),s:S(x)}}"},
+		{"REMOVE #m.#s", "{m:{s:S(a)}}", none},
+		{"ADD #m.#n :one", "{m:{n:N(1)}}", "{m:{n:N(2)}}"},
+		{"ADD #m.#new :one", none, "{m:{new:N(1)}}"},
+		{"DELETE #m.#ss :sx", "{m:{ss:" + setXY + "}}", "{m:{ss:" + setY + "}}"},
+		{"DELETE #m.#ss :sxy", "{m:{ss:" + setXY + "}}", none},
+		{"SET #l[1] = :one", "{l:[N(1)]}", "{l:[N(1)]}"},
+		{"SET #l[1] = :str", "{l:[N(1)]}", "{l:[S(x)]}"},
+		{"SET #l[4] = :str", none, "{l:[S(x)]}"},
+		// The elements come in list order, not in the order of the expression.
+		{"SET #l[3] = :one, #l[1] = :str", "{l:[N(1),S(a)]}", "{l:[S(x),N(1)]}"},
+		// A removal moves the next elements down, and the new value is the one now at the index.
+		{"REMOVE #l[0]", "{l:[" + setXY + "]}", "{l:[N(1)]}"},
+		{"REMOVE #l[0], #l[1]", "{l:[" + setXY + ",N(1)]}", "{l:[" + set12 + ",S(a)]}"},
+		{"REMOVE #l[3]", "{l:[S(a)]}", none},
+		{"REMOVE #l[2], #l[3]", "{l:[" + set12 + ",S(a)]}", none},
+		{"ADD #l[1] :one", "{l:[N(1)]}", "{l:[N(2)]}"},
+		{"DELETE #l[0] :sx", "{l:[" + setXY + "]}", "{l:[" + setY + "]}"},
+	}
+
+	// update runs expr on a fresh item. It returns the Attributes of the answer, and the item before
+	// (UPDATED_OLD) or after (UPDATED_NEW) the update.
+	update := func(client *dynamodb.Client, expr string, rv dynamodbtypes.ReturnValue) (got, item map[string]dynamodbtypes.AttributeValue) {
+		_, err := client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(fuzzTable), Item: updatedValuesItem()})
+		require.NoError(t, err)
+
+		in := fuzzNestedDeleteAddInput(expr)
+		in.ReturnValues = rv
+
+		out, err := client.UpdateItem(ctx, in)
+		require.NoError(t, err, expr)
+
+		if rv == dynamodbtypes.ReturnValueUpdatedOld {
+			return out.Attributes, updatedValuesItem()
+		}
+
+		stored, err := client.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(fuzzTable), Key: fuzzKey("a", "1")})
+		require.NoError(t, err)
+
+		return out.Attributes, stored.Item
+	}
+
+	for _, client := range []*dynamodb.Client{minidyn, local} {
+		fuzzSetup(ctx, t, client)
+	}
+
+	for _, tc := range cases {
+		for rv, want := range map[dynamodbtypes.ReturnValue]string{
+			dynamodbtypes.ReturnValueUpdatedOld: tc.wantOld, dynamodbtypes.ReturnValueUpdatedNew: tc.wantNew,
+		} {
+			sparse, _ := update(minidyn, tc.expr, rv)
+			require.Equal(t, want, attrs(sparse), "minidyn %s [%s]", tc.expr, rv)
+
+			// Local returns the same attributes, each one whole.
+			got, item := update(local, tc.expr, rv)
+
+			whole := map[string]dynamodbtypes.AttributeValue{}
+			for name := range sparse {
+				whole[name] = item[name]
+			}
+
+			require.Equal(t, attrs(whole), attrs(got), "Local %s [%s]", tc.expr, rv)
+		}
+	}
 }
 
 // TestE2E_UpdateAllOldMissingItem pins ALL_OLD on an UpdateItem that creates the item (#214):

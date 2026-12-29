@@ -4143,23 +4143,36 @@ func ValidateUpdateItemReturnValues(rv *string) error {
 	return types.NewError("ValidationException", invalidReturnValuesMessage(*rv), nil)
 }
 
-// writtenAttributes returns, for the top-level attributes of the written paths, the ones whose
-// path resolves in item. Like DynamoDB it keeps the whole top-level attribute for nested paths.
+// writtenAttributes returns a sparse copy of item with only the written paths that resolve in it,
+// in the shape of a projection, as real DynamoDB does (#465): the siblings of a nested path are left
+// out, and a list holds only the written elements, in list order.
 func writtenAttributes(item map[string]*types.Item, paths [][]language.PathElement) map[string]*types.Item {
 	out := map[string]*types.Item{}
 
+	var padded []*types.Item
+
 	for _, path := range paths {
-		if _, ok := language.LookupProjectedPath(item, path); ok {
-			out[path[0].Key] = deepCopyTypesItem(item[path[0].Key])
+		val, ok := language.LookupProjectedPath(item, path)
+		if !ok {
+			continue
 		}
+
+		if val = deepCopyTypesItem(val); len(path) == 1 {
+			out[path[0].Key] = val
+			continue
+		}
+
+		padded = append(padded, language.SetProjectedPath(out, path, *val)...)
 	}
+
+	language.CompactPaddedLists(padded)
 
 	return out
 }
 
 // buildUpdateItemReturnAttributes builds the UpdateItem Attributes response. UPDATED_OLD and
-// UPDATED_NEW return the attributes the update expression writes (paths), whether or not their
-// value changed, as they were in oldItem or are in newItem.
+// UPDATED_NEW return what the update expression writes (paths), whether or not the value changed, as
+// it was in oldItem or is in newItem.
 func buildUpdateItemReturnAttributes(rv *string, paths [][]language.PathElement,
 	oldItem, newItem map[string]*types.Item,
 ) map[string]*types.Item {

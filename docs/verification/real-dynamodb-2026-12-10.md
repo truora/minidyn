@@ -113,7 +113,7 @@ recounting the records in round 2.
 
 | Item | Real DynamoDB | Verdict | Record |
 |---|---|---|---|
-| `UPDATED_OLD` / `UPDATED_NEW` on nested writes (#218) | A sparse copy of the written paths. Map siblings are left out. A list keeps only the touched elements, in index order whatever the expression order: `SET l[2] = :a, l[0] = :b` gives `[old0, old2]` and `[b, a]` (10/10). A path missing before (OLD) or after (NEW) is dropped, so `SET l[10]` past the end returns no `Attributes`. `REMOVE l[1]` returns, as NEW, the element that moved into index 1. Unchanged values are returned. Set `ADD` and `DELETE`, `list_append` and whole attributes return the whole attribute. minidyn always returns the whole top-level attribute | X | [R2WriteUpdatedValues](real-dynamodb-2026-12-10/R2WriteUpdatedValues.json.gz), [ItemUpdatedValuesNested](real-dynamodb-2026-12-10/ItemUpdatedValuesNested.json.gz) |
+| `UPDATED_OLD` / `UPDATED_NEW` on nested writes (#218) | A sparse copy of the written paths. Map siblings are left out. A list keeps only the touched elements, in index order whatever the expression order: `SET l[2] = :a, l[0] = :b` gives `[old0, old2]` and `[b, a]` (10/10). A path missing before (OLD) or after (NEW) is dropped, so `SET l[10]` past the end returns no `Attributes`. `REMOVE l[1]` returns, as NEW, the element that moved into index 1. Unchanged values are returned. Set `ADD` and `DELETE`, `list_append` and whole attributes return the whole attribute. minidyn does the same since #465 | M | [R2WriteUpdatedValues](real-dynamodb-2026-12-10/R2WriteUpdatedValues.json.gz), [ItemUpdatedValuesNested](real-dynamodb-2026-12-10/ItemUpdatedValuesNested.json.gz) |
 | Number text (#259) | Trailing zeros are trimmed in arithmetic, `ADD`, `SET`, lists, maps and sets: 2.3, 0, 1.2, 1.5, `[1]` | M | [ItemNumberText](real-dynamodb-2026-12-10/ItemNumberText.json.gz) |
 | Number past 10^2147483648 (#395) | From `1e126` up: `1 validation error detected: Number overflow. Attempting to store a number with magnitude larger than supported range`. `1e125` is stored | X: minidyn rejects with another text | [ItemHugeNumber](real-dynamodb-2026-12-10/ItemHugeNumber.json.gz) |
 | Empty value of the wrong type in a key (#213, #314) | **Put and transactional Put** answer the type mismatch, as in minidyn. Real adds `expected: S actual: B` and the index name. **UpdateItem and transactional Update** into a GSI or LSI key also answer `Type mismatch for Index Key ...`, not the empty-value error | M (Put); X (Update) | [ItemIndexKeyTypes](real-dynamodb-2026-12-10/ItemIndexKeyTypes.json.gz) |
@@ -185,7 +185,7 @@ The fixes where real DynamoDB differs from minidyn are tracked separately:
 
 - #463: request enums in DynamoDB's order
 - #464: billing of reads, ConditionChecks and transactional index writes
-- #465: `UPDATED_OLD` and `UPDATED_NEW` on nested paths
+- #465: `UPDATED_OLD` and `UPDATED_NEW` on nested paths (fixed)
 - #466: `LastEvaluatedKey` and `ExclusiveStartKey` at the end of a range, the
   1 MB page and `Limit` values (fixed)
 - #467: `CONVERT` as an attribute name

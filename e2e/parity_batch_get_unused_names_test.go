@@ -228,7 +228,7 @@ func TestE2E_BatchGetUnusedNames(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			runEnumOrder(t, ahead, tt.name, "", voRun(func(ctx context.Context, client *dynamodb.Client) string {
+			runMaskedEnumOrder(t, ahead, tt.name, "", voRun(func(ctx context.Context, client *dynamodb.Client) string {
 				bdCreateSecondTable(ctx, t, client)
 
 				_, err := bgRawClient(t, client, tt.body).BatchGetItem(ctx, &dynamodb.BatchGetItemInput{

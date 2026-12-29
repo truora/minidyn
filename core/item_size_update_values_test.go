@@ -123,7 +123,7 @@ func TestUpdateOperandsSizeOrder(t *testing.T) {
 		{"a function with the wrong operands", func(in *types.UpdateItemInput) { in.UpdateExpression = "SET n = :v, x = if_not_exists(a)" }, "Incorrect number of operands"},
 		{"a number that is not one", func(in *types.UpdateItemInput) {
 			in.ExpressionAttributeValues = with(map[string]*types.Item{":x": {N: new("abc")}})
-		}, "A value provided cannot be converted into a number"},
+		}, "The parameter cannot be converted to a numeric value: abc"},
 		{"a duplicate set member", func(in *types.UpdateItemInput) {
 			in.ExpressionAttributeValues = with(map[string]*types.Item{":x": {SS: []*string{new("a"), new("a")}}})
 		}, "contains duplicates"},
@@ -174,7 +174,7 @@ func TestValidateWriteValuesUpdateOperandsSize(t *testing.T) {
 	require.Empty(t, CancellationCodeOf(err))
 
 	requireValidationException(t, ValidateWriteValues([]WriteValues{over, badNumber}), updateItemSizeMsg)
-	requireValidationException(t, ValidateWriteValues([]WriteValues{badNumber, over}), "A value provided cannot be converted into a number")
+	requireValidationException(t, ValidateWriteValues([]WriteValues{badNumber, over}), "The parameter cannot be converted to a numeric value: abc")
 	requireValidationException(t, ValidateWriteValues([]WriteValues{over, {}}), updateItemSizeMsg)
 	requireValidationException(t, ValidateWriteValues([]WriteValues{{}, over}), "TransactWriteRequest should contain Delete or Put or Update request")
 

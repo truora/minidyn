@@ -9,13 +9,15 @@ import (
 )
 
 const (
+	// real DynamoDB's text for a null entry of TransactItems (#472).
+	transactNullEntryMessage = "TransactItems can't be null"
 	// DynamoDB Local words an empty TransactGetItems list as a null one (#319).
 	transactGetNullMessage = "Value null at 'transactItems' failed to satisfy constraint: Member must not be null"
 )
 
-// A null entry in TransactItems is a ValidationException for TransactWriteItems (the text of an
-// item with no operation), where DynamoDB Local answers 500 InternalFailure (#319), and, for
-// TransactGetItems, the text of a null list, as in Local.
+// A null entry in TransactItems is a ValidationException, where DynamoDB Local answers 500
+// InternalFailure for TransactWriteItems (#319), with real DynamoDB's text (#472). An entry of
+// TransactGetItems that sets no Get gets the text of a null list, as in Local.
 func TestServerTransactNullEntry(t *testing.T) {
 	ts := httptest.NewServer(NewServer())
 	t.Cleanup(ts.Close)
@@ -33,12 +35,12 @@ func TestServerTransactNullEntry(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{"WriteOnlyNull", "TransactWriteItems", `{"TransactItems":[null]}`, transactNoOpMessage},
-		{"WriteNullAfterValid", "TransactWriteItems", `{"TransactItems":[` + put + `,null]}`, transactNoOpMessage},
-		{"WriteNullBeforeValid", "TransactWriteItems", `{"TransactItems":[null,` + put + `]}`, transactNoOpMessage},
-		{"GetOnlyNull", "TransactGetItems", `{"TransactItems":[null]}`, transactGetNullMessage},
-		{"GetNullAfterValid", "TransactGetItems", `{"TransactItems":[` + get + `,null]}`, transactGetNullMessage},
-		{"GetNullBeforeValid", "TransactGetItems", `{"TransactItems":[null,` + get + `]}`, transactGetNullMessage},
+		{"WriteOnlyNull", "TransactWriteItems", `{"TransactItems":[null]}`, transactNullEntryMessage},
+		{"WriteNullAfterValid", "TransactWriteItems", `{"TransactItems":[` + put + `,null]}`, transactNullEntryMessage},
+		{"WriteNullBeforeValid", "TransactWriteItems", `{"TransactItems":[null,` + put + `]}`, transactNullEntryMessage},
+		{"GetOnlyNull", "TransactGetItems", `{"TransactItems":[null]}`, transactNullEntryMessage},
+		{"GetNullAfterValid", "TransactGetItems", `{"TransactItems":[` + get + `,null]}`, transactNullEntryMessage},
+		{"GetNullBeforeValid", "TransactGetItems", `{"TransactItems":[null,` + get + `]}`, transactNullEntryMessage},
 		{"GetEmptyEntry", "TransactGetItems", `{"TransactItems":[{}]}`, transactGetNullMessage},
 		{"GetNoItems", "TransactGetItems", `{}`, transactGetNullMessage},
 	}

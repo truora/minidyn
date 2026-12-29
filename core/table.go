@@ -44,8 +44,8 @@ const (
 	// one. The over-100 text is TransactWriteItems'.
 	msgTransactGetNull = "Value null at 'transactItems' failed to satisfy constraint: Member must not be null"
 
-	msgClientRequestTokenEmpty = "Value '' at 'clientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1" //nolint:gosec // an error text, not a credential
-	msgClientRequestToken      = "Value %s at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"   //nolint:gosec // an error text, not a credential
+	msgClientRequestTokenEmpty = "1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1" //nolint:gosec // an error text, not a credential
+	msgClientRequestToken      = "1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"   //nolint:gosec // an error text, not a credential
 
 	// transactWriteItemLimit is the most items a TransactWriteItems or a TransactGetItems may
 	// hold.
@@ -659,7 +659,7 @@ func validateKeyValues(key map[string]*types.Item, names []string, detail ...str
 
 		if value.N != nil {
 			if numberErr := types.ValidateNumber(*value.N); numberErr != nil {
-				return validationError(numberErr.Error(), append(detail, "attribute", name, "number", *value.N)...)
+				return validationError(types.NumberErrorText(numberErr, *value.N), append(detail, "attribute", name, "number", *value.N)...)
 			}
 		}
 
@@ -979,7 +979,7 @@ func (t *Table) validateCreatedCapacity(changes []*types.GlobalSecondaryIndexUpd
 
 	for _, change := range changes {
 		if change.Create != nil && change.Create.ProvisionedThroughput != nil {
-			return t.onDemandCapacityError(*change.Create.IndexName)
+			return validationError(fmt.Sprintf(msgUpdateIndexOnDemand, *change.Create.IndexName), "index", *change.Create.IndexName, "table", t.Name)
 		}
 	}
 
@@ -1161,7 +1161,7 @@ func (t *Table) validateKeptIndexes(in *types.UpdateTableInput, onDemand bool) e
 		return nil
 	}
 
-	return validationError(msgNoGSIThroughput, "reason", "the table goes back to provisioned and the index has no capacity",
+	return validationError(fmt.Sprintf(msgKeptIndexNoCapacity, offending), "reason", "the table goes back to provisioned and the index has no capacity",
 		"index", offending, "table", t.Name)
 }
 
@@ -1741,7 +1741,7 @@ func (t *Table) onDemandCapacityError(name string) error {
 // validateCreatedIndexThroughput checks the capacity a new global secondary index gets against the
 // billing mode of the table: a provisioned table needs a capacity of at least 1 on both sides
 // and an on-demand one takes none, which onDemandCapacityError reports last.
-func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIndex, onDemand bool) error {
+func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIndex, onDemand, update bool) error {
 	name, pt := types.StringValue(gsiInput.IndexName), gsiInput.ProvisionedThroughput
 
 	switch {
@@ -1749,6 +1749,8 @@ func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIn
 		// DynamoDB Local accepts a capacity here, so the request fails only once every other
 		// check has passed (see onDemandCapacityError)
 		return nil
+	case pt == nil && update:
+		return validationError(fmt.Sprintf(msgNewIndexNoCapacity, name), "table", t.Name)
 	case pt == nil:
 		// https://github.com/aws/aws-sdk-go/issues/3140
 		return validationError(msgNoGSIThroughput)
@@ -1764,7 +1766,7 @@ func (t *Table) validateCreatedIndexThroughput(gsiInput *types.GlobalSecondaryIn
 // indexes built before, nil for UpdateTable), its projection and key schema, then whether its key
 // attributes have a definition.
 func (t *Table) buildGSI(definitions map[string]string, gsiInput *types.GlobalSecondaryIndex, seen map[string]*index, onDemand bool) (*index, error) {
-	if err := t.validateCreatedIndexThroughput(gsiInput, onDemand); err != nil {
+	if err := t.validateCreatedIndexThroughput(gsiInput, onDemand, seen == nil); err != nil {
 		return nil, err
 	}
 
@@ -2165,6 +2167,18 @@ func (t *Table) checkStartKeyAttr(indexName string, attr startKeyAttr, start map
 	}
 
 	return nil
+}
+
+// startKeyValueError is err, a problem with a value of the ExclusiveStartKey. A number that is not
+// one keeps DynamoDB Local's text there, as the other ExclusiveStartKey errors do (#466): what real
+// DynamoDB answers for it is not recorded.
+func startKeyValueError(err error) error {
+	value, ok := errors.AsType[*types.ValueError](err)
+	if !ok || !errors.Is(value.NumberError(), ErrInvalidNumber) {
+		return err
+	}
+
+	return types.NewError("ValidationException", value.LocalText(), nil)
 }
 
 // checkStartKeyNumbers rejects an N value of the ExclusiveStartKey that DynamoDB cannot store, with
@@ -2828,7 +2842,7 @@ func (t *Table) validateSearch(input *QueryInput) (*segmentRange, error) {
 	// DynamoDB checks the start key right after the key condition, ahead of the index's projection
 	// and Select. Its values come first: a number it cannot store, a set with a duplicate member.
 	if err := validateItemValues(input.ExclusiveStartKey); err != nil {
-		return nil, err
+		return nil, startKeyValueError(err)
 	}
 
 	if err := t.validateStartKey(*input); err != nil {
@@ -3328,6 +3342,28 @@ func (t *Table) validateUpdatedIndexKeys(item map[string]*types.Item) error {
 	return t.indexKeyViolationError(v)
 }
 
+// leftOutKeyError is the error of an update that leaves as it was an index key value a new index
+// left the item out for (#274, #472): old is the item before the update. It is nil when the update
+// changed the value DynamoDB rejects, and for an empty value, whose text is the same either way. An
+// update that writes the same value again counts as leaving it: no record has that case.
+func (t *Table) leftOutKeyError(old, item map[string]*types.Item) error {
+	v := t.firstIndexKeyViolation(item, true, false)
+	if v.index == "" || v.empty != "" || !reflect.DeepEqual(old[v.attr], item[v.attr]) {
+		return nil
+	}
+
+	switch {
+	case v.actual == "":
+		return &indexKeyError{cause: ErrIndexKeySize, text: leftOutSizeText +
+			types.Detail("index", v.index, "attribute", v.attr, "size", strconv.Itoa(v.size), "limit", strconv.Itoa(v.limit))}
+	case isKeyType(v.actual):
+		return &indexKeyError{cause: ErrIndexKeyTypeMismatch, text: leftOutTypeText +
+			types.Detail("index", v.index, "attribute", v.attr, "expected", t.AttributesDef[v.attr], "actual", v.actual)}
+	}
+
+	return nil
+}
+
 // indexKeysOf computes the key item has in every secondary index, by index name ("" when it
 // is not indexed there). It fails when an index rejects the item, before anything is written.
 func (t *Table) indexKeysOf(item map[string]*types.Item) (map[string]string, error) {
@@ -3386,6 +3422,8 @@ type WriteValues struct {
 	// ReturnValuesOnConditionCheckFailure is the mode of the operation, "" when not sent, and Shape
 	// the name DynamoDB gives the operation in its error: "put", "update", "delete" or "conditionCheck".
 	ReturnValuesOnConditionCheckFailure, Shape string
+	// Null marks a null member of TransactItems, which sets no operation.
+	Null bool
 	// Operations is how many of Put, Update, Delete and ConditionCheck the item sets. Exactly
 	// one is valid.
 	Operations int
@@ -3490,8 +3528,13 @@ func ValidateTransactGetCount(count int) error {
 	return nil
 }
 
-// TransactGetNoGetError is the error of the TransactGetItems entry at index that sets no Get,
-// which is what a null entry looks like once decoded. DynamoDB Local answers it with the text of
+// TransactNullEntryError is the error of the null entry at index of TransactItems (#472).
+func TransactNullEntryError(index int) error {
+	return validationError("TransactItems can't be null", "index", strconv.Itoa(index))
+}
+
+// TransactGetNoGetError is the error of the TransactGetItems entry at index that sets no Get, and
+// is not null. DynamoDB Local answers it with the text of
 // a null list, at the position of the entry among the table and key checks of the items.
 func TransactGetNoGetError(index int) error {
 	return validationError(msgTransactGetNull, "index", strconv.Itoa(index), "field", "Get")
@@ -3521,7 +3564,7 @@ func ValidateClientRequestToken(token *string) error {
 		}
 
 		if units > clientRequestTokenLimit {
-			return validationError(fmt.Sprintf(msgClientRequestToken, *token))
+			return validationError(msgClientRequestToken, "value", *token)
 		}
 	}
 
@@ -3536,6 +3579,8 @@ func ValidateClientRequestToken(token *string) error {
 func ValidateWriteValues(ops []WriteValues) error {
 	for i, op := range ops {
 		switch {
+		case op.Null:
+			return TransactNullEntryError(i)
 		case op.Operations == 0:
 			return validationError(msgTransactWriteNoOp, "index", strconv.Itoa(i))
 		case op.Operations > 1:
@@ -3990,7 +4035,7 @@ func validateItemValues(m map[string]*types.Item) error {
 	}
 
 	if err := types.ValidateItemMap(m); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
+		return itemValueError(err)
 	}
 
 	return nil
@@ -4009,7 +4054,7 @@ func validateExpressionValues(m map[string]*types.Item, exprs ...string) error {
 	// (#341); sizing a value no one has validated would also cost time and memory, a number such
 	// as 1e1000000 inside a list being sized as a big.Rat (#320).
 	if err := types.ValidateExpressionAttributeValues(m, func() []string { return interpreter.ExpressionValuePlaceholders(exprs...) }); err != nil {
-		return types.NewError("ValidationException", err.Error(), nil)
+		return expressionValueError(err)
 	}
 
 	return validateExpressionValuesSize(m)
@@ -4443,6 +4488,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 
 	if err == nil {
 		err = t.validateUpdatedIndexKeys(item)
+		if err != nil {
+			if leftOut := t.leftOutKeyError(oldItem, item); leftOut != nil {
+				err = leftOut
+			}
+		}
 	}
 
 	// Every index key is computed before anything is written, so an index that rejects the

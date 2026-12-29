@@ -44,7 +44,8 @@ const targetPrefix = "DynamoDB_20120810"
 // DynamoDB_ prefix (for example an old version) gets a reason detail (D4), since the text was not
 // written for it.
 func unknownOperationError(prefix string) error {
-	msg := "An unknown operation was requested."
+	// Real DynamoDB sends no message (#472).
+	msg := ""
 
 	if prefix != targetPrefix && strings.HasPrefix(prefix, "DynamoDB_") {
 		msg = types.WithDetail(msg, "reason", "minidyn serves only "+targetPrefix)
@@ -199,11 +200,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "TransactWriteItems":
 		var input TransactWriteItemsInput
 		if err = body.decode(decoder, &input); err == nil {
+			input.nullEntries = nullWriteEntries(input.TransactItems, body)
 			resp, err = s.client.TransactWriteItems(context.Background(), &input)
 		}
 	case "TransactGetItems":
 		var input TransactGetItemsInput
 		if err = body.decode(decoder, &input); err == nil {
+			input.nullEntries = nullGetEntries(input.TransactItems, body)
 			resp, err = s.client.TransactGetItems(context.Background(), &input)
 		}
 	default:

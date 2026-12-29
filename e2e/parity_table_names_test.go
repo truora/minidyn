@@ -326,14 +326,14 @@ func TestE2E_TableNameValidationOrder(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) string {
 				t.Helper()
 
 				err := tt.fn(context.Background(), client)
 				require.Error(t, err)
 
 				return answer(err)
-			})
+			}))
 		})
 	}
 }

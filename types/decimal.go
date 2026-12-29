@@ -24,7 +24,8 @@ const (
 )
 
 var (
-	// ErrInvalidNumber is DynamoDB Local's error for text that is not a number, or whose exponent
+	// ErrInvalidNumber is the error for text that is not a number (with DynamoDB Local's text: a
+	// request error words it as NumberErrorText does), or whose exponent
 	// text doesn't fit in 32 bits.
 	ErrInvalidNumber = errors.New("A value provided cannot be converted into a number") //nolint:stylecheck,staticcheck,ST1005 // consistent with AWS SDK errors
 

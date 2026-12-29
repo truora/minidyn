@@ -18,6 +18,8 @@ const wireKeyPlaceholder = `{"pk":{"S":"X"}}`
 const (
 	wireKeyBadNumber = "A value provided cannot be converted into a number"
 	wireKeyEmptySet  = "One or more parameter values were invalid: An string set  may not be empty"
+	// real DynamoDB's text of the bad number, which minidyn gives (#472)
+	wireKeyBadNumberReal = "The parameter cannot be converted to a numeric value: abc"
 )
 
 func wireKeyBatchGet(t *testing.T, endpoint, key string) string {
@@ -81,9 +83,9 @@ func TestE2E_EmptySetBatchGetKeyWireOrder(t *testing.T) {
 		key            string
 		minidyn, local string
 	}{
-		{"BadNumberInPkEmptySetInSk/PkFirst", `{"pk":` + badNumber + `,"sk":` + emptySet + `}`, wireKeyBadNumber, wireKeyBadNumber},
+		{"BadNumberInPkEmptySetInSk/PkFirst", `{"pk":` + badNumber + `,"sk":` + emptySet + `}`, wireKeyBadNumberReal, wireKeyBadNumber},
 		{"EmptySetInPkBadNumberInSk/PkFirst", `{"pk":` + emptySet + `,"sk":` + badNumber + `}`, wireKeyEmptySet, wireKeyEmptySet},
-		{"BadNumberInPkEmptySetInSk/SkFirst", `{"sk":` + emptySet + `,"pk":` + badNumber + `}`, wireKeyBadNumber, wireKeyEmptySet},
+		{"BadNumberInPkEmptySetInSk/SkFirst", `{"sk":` + emptySet + `,"pk":` + badNumber + `}`, wireKeyBadNumberReal, wireKeyEmptySet},
 		{"EmptySetInPkBadNumberInSk/SkFirst", `{"sk":` + badNumber + `,"pk":` + emptySet + `}`, wireKeyEmptySet, wireKeyBadNumber},
 	}
 

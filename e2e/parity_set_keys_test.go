@@ -173,7 +173,7 @@ func setKeyCases() []setKeyCase {
 }
 
 func TestE2E_SetKeyValues(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := emptySetSetup(t, client)
@@ -195,7 +195,7 @@ func TestE2E_SetKeyValues(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }
 
 // A key condition that compares the key to a set with = is a condition type error, on the table
@@ -303,7 +303,7 @@ func setKeyBatchGetCases() []struct {
 }
 
 func TestE2E_SetKeyBatchGetOrder(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := emptySetSetup(t, client)
@@ -328,5 +328,5 @@ func TestE2E_SetKeyBatchGetOrder(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }

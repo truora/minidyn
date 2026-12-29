@@ -94,7 +94,7 @@ func TestUpdateSyntaxErrorComesBeforeTheCondition(t *testing.T) {
 // update expression is reported, whatever the order of the keys. DynamoDB Local's choice for this
 // pair is unstable from run to run; minidyn picks the update first, for consistency (#296).
 func TestUpdateReportsTheUpdateExpressionNumberFirst(t *testing.T) {
-	const want = "ExpressionAttributeValues contains invalid value: A value provided cannot be converted into a number for key :zbad"
+	const want = "The parameter cannot be converted to a numeric value: not-a-number | path: :zbad; number: not-a-number"
 
 	values := map[string]*types.Item{":zbad": nItem("not-a-number"), ":abad": nItem("not-a-number")}
 
@@ -114,7 +114,7 @@ func TestUpdateReportsTheUpdateExpressionNumberFirst(t *testing.T) {
 
 // The transactional Update reports the invalid number of its update expression first too.
 func TestValidateWriteValuesReportsTheUpdateExpressionNumberFirst(t *testing.T) {
-	const want = "for key :zbad"
+	const want = "path: :zbad;"
 
 	op := WriteValues{
 		Operations:  1,

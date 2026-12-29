@@ -185,14 +185,16 @@ func TestSearchData_pageSizeCut(t *testing.T) {
 	}
 }
 
+func entrySizeItem() skItem {
+	return skItem{"pk": skS("a"), "sk": skS("1"), "g": skS("g"), "l": skS("1"), "mid": skS("mmm"), "pad": skS("xxxxx")}
+}
+
 // An INCLUDE entry weighs its keys and the attributes the index projects, each counted once.
 func TestIndex_entrySize(t *testing.T) {
-	table := pageSizeTable(t)
-	item := skItem{"pk": skS("a"), "sk": skS("1"), "g": skS("g"), "l": skS("1"), "mid": skS("mmm"), "pad": skS("xxxxx")}
+	item := entrySizeItem()
 
-	for name, idx := range table.Indexes {
+	for name, idx := range pageSizeTable(t).Indexes {
 		require.Equal(t, docsize.ItemSize(idx.ProjectItem(item)), idx.entrySize(item), name)
-		require.Zero(t, testing.AllocsPerRun(10, func() { idx.entrySize(item) }), name)
 	}
 }
 

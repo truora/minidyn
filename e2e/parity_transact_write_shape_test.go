@@ -104,7 +104,7 @@ func TestE2E_TransactWriteItemsShape(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			run := func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
 
@@ -117,7 +117,13 @@ func TestE2E_TransactWriteItemsShape(t *testing.T) {
 				require.NoError(t, scanErr)
 
 				return map[string]any{"error": fuzzErrString(err), "items": scan.Count}
-			})
+			}
+			// only a null entry and a bad number have real DynamoDB's text on minidyn (#472)
+			if strings.Contains(tt.name, "NullEntry") || strings.Contains(tt.name, "Number") {
+				run = recordedTexts(run)
+			}
+
+			RunE2E(t, run)
 		})
 	}
 }

@@ -325,6 +325,6 @@ func TestE2E_NestedKeyPathsInWrites(t *testing.T) { //nolint:gocognit // one tab
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(voRun(tt.fn))) })
 	}
 }

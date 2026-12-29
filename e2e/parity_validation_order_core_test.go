@@ -362,6 +362,6 @@ func TestE2E_ValidationOrderCore(t *testing.T) { //nolint:gocognit // one table 
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runMaskedEnumOrder(t, ahead, tt.name, "", voRun(tt.fn)) })
 	}
 }

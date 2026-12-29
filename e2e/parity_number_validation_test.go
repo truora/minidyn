@@ -440,11 +440,11 @@ func TestE2E_NumberValidation(t *testing.T) {
 
 	for _, g := range groups {
 		t.Run(g.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				return numValRun(t, client, g.ops, g.inputs)
-			})
+			}))
 		})
 	}
 }
@@ -452,7 +452,7 @@ func TestE2E_NumberValidation(t *testing.T) {
 // A number key is validated whatever the type of the attribute: an N under a string key is a
 // number error before it is a type mismatch.
 func TestE2E_NumberValidationKeyOfAnotherType(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 		t.Helper()
 
 		env := numValSetup(t, client)
@@ -486,7 +486,7 @@ func TestE2E_NumberValidationKeyOfAnotherType(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }
 
 // numValCase is one request with several problems, to pin which one DynamoDB reports first.

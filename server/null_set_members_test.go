@@ -27,10 +27,10 @@ var nullSetMemberCases = []struct {
 }{
 	{"SS", `{"SS":[null]}`, "One or more parameter values were invalid: An string set may not have a null string as a member"},
 	{"SS after a member", `{"SS":["a",null]}`, "One or more parameter values were invalid: An string set may not have a null string as a member"},
-	{"NS", `{"NS":[null]}`, "A value provided cannot be converted into a number"},
-	{"NS after a member", `{"NS":["1",null]}`, "A value provided cannot be converted into a number"},
-	{"BS", `{"BS":[null]}`, "One or more parameter values were invalid: A binary set may not have a null binary as a member"},
-	{"BS after a member", `{"BS":["YQ==",null]}`, "One or more parameter values were invalid: A binary set may not have a null binary as a member"},
+	{"NS", `{"NS":[null]}`, "One or more parameter values were invalid: Numeric sets may not contain null"},
+	{"NS after a member", `{"NS":["1",null]}`, "One or more parameter values were invalid: Numeric sets may not contain null"},
+	{"BS", `{"BS":[null]}`, "One or more parameter values were invalid: Binary sets may not contain null or empty values"},
+	{"BS after a member", `{"BS":["YQ==",null]}`, "One or more parameter values were invalid: Binary sets may not contain null or empty values"},
 }
 
 func requireRawValidationError(t *testing.T, url, target, body, msg string) {
@@ -112,8 +112,8 @@ func TestNullSetMembersOrder(t *testing.T) {
 
 	const (
 		nullSS = "One or more parameter values were invalid: An string set may not have a null string as a member"
-		nullNS = "A value provided cannot be converted into a number"
-		nullBS = "One or more parameter values were invalid: A binary set may not have a null binary as a member"
+		nullNS = "One or more parameter values were invalid: Numeric sets may not contain null"
+		nullBS = "One or more parameter values were invalid: Binary sets may not contain null or empty values"
 		empty  = "An string set  may not be empty"
 		dup    = "contains duplicates"
 	)
@@ -126,7 +126,7 @@ func TestNullSetMembersOrder(t *testing.T) {
 		{"null SS then empty SS", `{"SS":[null]},{"SS":[]}`, nullSS},
 		{"empty SS then null SS", `{"SS":[]},{"SS":[null]}`, empty},
 		{"null SS then bad number", `{"SS":[null]},{"N":"abc"}`, nullSS},
-		{"bad number then null SS", `{"N":"abc"},{"SS":[null]}`, nullNS},
+		{"bad number then null SS", `{"N":"abc"},{"SS":[null]}`, "The parameter cannot be converted to a numeric value: abc"},
 		{"duplicate SS then null SS", `{"SS":["a","a"]},{"SS":[null]}`, dup},
 		{"null SS then duplicate SS", `{"SS":[null]},{"SS":["a","a"]}`, nullSS},
 		{"SS two nulls", `{"SS":[null,null]}`, dup},
@@ -168,5 +168,5 @@ func TestBatchGetItemKeyNullBinarySetBeforeNumber(t *testing.T) {
 
 	requireRawValidationError(t, url, "BatchGetItem",
 		`{"RequestItems":{"numbers":{"Keys":[{"pk":{"N":"abc"},"sk":{"BS":[null]}}]}}}`,
-		"One or more parameter values were invalid: A binary set may not have a null binary as a member")
+		"One or more parameter values were invalid: Binary sets may not contain null or empty values")
 }

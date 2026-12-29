@@ -13,7 +13,7 @@ import (
 // (#400). CancelBulkOperation is one DynamoDB Local does not implement and minidyn does not emulate
 // (see tools/parity-surface/allowlist.txt).
 func TestE2E_UnsupportedOperationIsUnknownOperation(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) string {
 		t.Helper()
 
 		_, err := client.CancelBulkOperation(context.Background(), &dynamodb.CancelBulkOperationInput{
@@ -22,5 +22,5 @@ func TestE2E_UnsupportedOperationIsUnknownOperation(t *testing.T) {
 		require.Error(t, err)
 
 		return normalizeSDKErrorString(err.Error())
-	})
+	}))
 }

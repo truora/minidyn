@@ -478,7 +478,7 @@ func TestUpdateTableBackToProvisionedNamesTheFirstIndex(t *testing.T) {
 		require.NoError(t, err)
 
 		_, err = table.UpdateTable("described", &types.UpdateTableInput{BillingMode: new("PROVISIONED"), ProvisionedThroughput: throughput(3, 3)})
-		requireValidation(t, err, "ValidationException", types.WithDetail(testMsgNoGSIThroughput,
+		requireValidation(t, err, "ValidationException", types.WithDetail("One or more parameter values were invalid: ProvisionedThroughput must be specified for index: another",
 			"reason", "the table goes back to provisioned and the index has no capacity", "index", "another", "table", "described"))
 	}
 }
@@ -487,7 +487,7 @@ func TestUpdateTableBackToProvisionedNeedsIndexThroughput(t *testing.T) {
 	table := newTableWithExistingIndex(t)
 
 	_, err := table.UpdateTable("described", &types.UpdateTableInput{BillingMode: new("PROVISIONED"), ProvisionedThroughput: throughput(3, 3)})
-	requireValidation(t, err, "ValidationException", types.WithDetail(testMsgNoGSIThroughput,
+	requireValidation(t, err, "ValidationException", types.WithDetail("One or more parameter values were invalid: ProvisionedThroughput must be specified for index: existing",
 		"reason", "the table goes back to provisioned and the index has no capacity", "index", "existing", "table", "described"))
 	requireDescribed(t, table, "PAY_PER_REQUEST", 0, 0)
 
@@ -593,7 +593,7 @@ func TestUpdateTableCreatedIndexFollowsTheNewBillingMode(t *testing.T) {
 		GlobalSecondaryIndexUpdates: []*types.GlobalSecondaryIndexUpdate{gsiCreate(new("by-gk"), gsiHashKey(), gsiAllProjection())},
 		AttributeDefinitions:        []*types.AttributeDefinition{{AttributeName: new("gk"), AttributeType: new("N")}},
 	})
-	requireValidation(t, err, "ValidationException", testMsgNoGSIThroughput)
+	requireValidation(t, err, "ValidationException", types.WithDetail("One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: by-gk", "table", "described"))
 	requireDescribed(t, table, "PAY_PER_REQUEST", 0, 0)
 	require.Empty(t, table.Indexes)
 }
@@ -700,6 +700,16 @@ func TestCreatedIndexThroughput(t *testing.T) {
 		})
 
 		t.Run("UpdateTable"+tt.name, func(t *testing.T) {
+			// An UpdateTable has texts of its own for an index without capacity, or with one on
+			// an on-demand table (#472).
+			switch tt.name {
+			case "ProvisionedNone":
+				tt.want = types.WithDetail("One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: by-gk", "table", "described")
+			case "OnDemandCapacity", "OnDemandZeroCapacity":
+				tt.want = types.WithDetail("One or more parameter values were invalid: Neither ReadCapacityUnits nor "+
+					"WriteCapacityUnits can be specified for index: by-gk when BillingMode is PAY_PER_REQUEST", "index", "by-gk", "table", "described")
+			}
+
 			table := newDescribedTable(t, tt.mode, tt.table)
 			_, err := updateIndexes(table, "described",
 				[]*types.AttributeDefinition{{AttributeName: new("gk"), AttributeType: new("N")}},

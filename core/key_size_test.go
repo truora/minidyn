@@ -162,13 +162,13 @@ func TestPutKeySizeOrder(t *testing.T) {
 		{"hash missing, global index of another type", map[string]*types.Item{"id": nil, "type": {N: new("1")}}, missing},
 		{"local over, global empty", map[string]*types.Item{"l": sizedS(1025), "type": emptyS()}, indexKeySizeMsg},
 		{"local empty, global over", map[string]*types.Item{"l": emptyS(), "type": sizedS(2049)}, "IndexName: zz-local, IndexKey: l"},
-		{"local of another type, global over", map[string]*types.Item{"l": {N: new("1")}, "type": sizedS(2049)}, "Type mismatch for Index Key | index: zz-local; attribute: l"},
+		{"local of another type, global over", map[string]*types.Item{"l": {N: new("1")}, "type": sizedS(2049)}, "IndexName: zz-local | index: zz-local; attribute: l"},
 		{"local over, global of another type", map[string]*types.Item{"l": sizedS(1025), "type": {N: new("1")}}, indexKeySizeMsg},
 		{"global hash over, range of another type", map[string]*types.Item{"type": sizedS(2049), "rank": {N: new("1")}}, indexKeySizeMsg},
-		{"global hash of another type, range over", map[string]*types.Item{"type": {N: new("1")}, "rank": sizedS(1025)}, "Type mismatch for Index Key | index: by-type; attribute: type"},
+		{"global hash of another type, range over", map[string]*types.Item{"type": {N: new("1")}, "rank": sizedS(1025)}, "IndexName: by-type | index: by-type; attribute: type"},
 		{"global hash over, range empty", map[string]*types.Item{"type": sizedS(2049), "rank": emptyS()}, indexKeySizeMsg},
 		{"global hash empty, range over", map[string]*types.Item{"type": emptyS(), "rank": sizedS(1025)}, "IndexName: by-type, IndexKey: type"},
-		{"global range over, hash over (hash first)", map[string]*types.Item{"type": sizedS(2049), "rank": sizedS(1025)}, "Size limit exceeded | index: by-type; attribute: type"},
+		{"global range over, hash over (hash first)", map[string]*types.Item{"type": sizedS(2049), "rank": sizedS(1025)}, "IndexName: by-type | index: by-type; attribute: type"},
 	}
 
 	for _, tt := range cases {
@@ -224,7 +224,7 @@ func TestKeySizeErrorDetail(t *testing.T) {
 	require.ErrorContains(t, err, "size: 1025")
 
 	_, err = ikTable(t).Put(&types.PutItemInput{Item: ksItem(map[string]*types.Item{"rank": sizedS(1025)})})
-	require.ErrorContains(t, err, indexKeySizeMsg+" | ")
+	require.ErrorContains(t, err, indexKeySizeMsg+" for Index Key rank Actual Size: 1025 bytes Max Size: 1024 bytes IndexName: by-type | ")
 	require.ErrorContains(t, err, "index: by-type")
 	require.ErrorContains(t, err, "attribute: rank")
 }
@@ -395,7 +395,7 @@ func TestUpdateIndexKeySizeOrder(t *testing.T) {
 	}
 
 	require.ErrorContains(t, update("rank=big", "type=empty"), "update a secondary index key to a value that is not supported")
-	require.ErrorContains(t, update("rank=big", "type=num"), "Type mismatch for Index Key | index: by-type; attribute: type")
+	require.ErrorContains(t, update("rank=big", "type=num"), "IndexName: by-type | index: by-type; attribute: type")
 	require.ErrorContains(t, update("type=big", "rank=big"), indexKeySizeMsg)
 }
 
@@ -695,7 +695,7 @@ func TestWritesToAnItemTheBackfillLeftOut(t *testing.T) {
 		Key: key, UpdateExpression: "SET extra = :v",
 		ExpressionAttributeValues: map[string]*types.Item{":v": {S: new("y")}},
 	})
-	require.ErrorContains(t, err, indexKeySizeMsg)
+	require.ErrorContains(t, err, "The update expression attempted to update the secondary index key beyond allowed size limits")
 
 	_, err = table.Put(&types.PutItemInput{Item: backfillItem("i1", sizedS(2049))})
 	require.ErrorContains(t, err, indexKeySizeMsg)

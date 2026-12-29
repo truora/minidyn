@@ -60,7 +60,7 @@ func TestValidateWriteValuesOperations(t *testing.T) {
 		{"FirstProblemWins", []WriteValues{op(1), op(2), op(0)}, two + " | index: 1"},
 		// DynamoDB Local checks the items in order, so an invalid number in an earlier item
 		// comes before the shape of a later one, and the shape of an item before its numbers.
-		{"NumberThenShape", []WriteValues{badOp, op(0)}, "A value provided cannot be converted into a number"},
+		{"NumberThenShape", []WriteValues{badOp, op(0)}, "The parameter cannot be converted to a numeric value: abc"},
 		{"ShapeThenNumber", []WriteValues{op(2), badOp}, two + " | index: 0"},
 		{"ShapeBeforeOwnNumber", []WriteValues{{Operations: 2, Item: bad}}, two + " | index: 0"},
 	}

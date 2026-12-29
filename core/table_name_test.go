@@ -185,7 +185,7 @@ func TestValidateBatchWriteValidatesTableNames(t *testing.T) {
 		{"BadNameBeforeInvalidRequestOfATable", map[string][]WriteRequest{"pokemons": {emptyItem}, "x": {valid}}, msgInvalidIndexName},
 		{"BadNameBeforeItsRequests", map[string][]WriteRequest{"x": {emptyItem}}, msgInvalidIndexName},
 		{"EmptyListFirst", map[string][]WriteRequest{"x": {valid}, "zzz": {}}, "The batch write request list for a table cannot be null or empty: zzz"},
-		{"NumbersFirst", map[string][]WriteRequest{"x": {badNumber}}, "A value provided cannot be converted into a number"},
+		{"NumbersFirst", map[string][]WriteRequest{"x": {badNumber}}, "The parameter cannot be converted to a numeric value: abc"},
 	}
 
 	for _, tt := range tests {
@@ -218,7 +218,7 @@ func TestValidateBatchGetKeysValidatesTableNames(t *testing.T) {
 		{"BadNameAmongTables", map[string][]map[string]*types.Item{"zzz": keys(key("a")), "x": keys(key("a"))}, msgInvalidIndexName},
 		{"EmptyKeysFirst", map[string][]map[string]*types.Item{"x": keys(key("a")), "zzz": {}}, "The list of keys in RequestItems for BatchGetItem is required: zzz has empty list"},
 		{"DuplicateKeysFirst", map[string][]map[string]*types.Item{"x": keys(key("a"), key("a"))}, msgBatchDuplicateKeys},
-		{"NumbersFirst", map[string][]map[string]*types.Item{"x": keys(map[string]*types.Item{"id": {N: new("abc")}})}, "A value provided cannot be converted into a number"},
+		{"NumbersFirst", map[string][]map[string]*types.Item{"x": keys(map[string]*types.Item{"id": {N: new("abc")}})}, "The parameter cannot be converted to a numeric value: abc"},
 	}
 
 	for _, tt := range tests {

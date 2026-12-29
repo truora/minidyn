@@ -276,9 +276,13 @@ func TestValidateExpressionAttributeValuesReportsInAFixedOrder(t *testing.T) {
 				err := ValidateExpressionAttributeValues(tt.values, func() []string { return tt.first })
 				require.Error(t, err)
 
-				if tt.want != "" {
-					require.ErrorContains(t, err, "for key "+tt.want)
+				// A value that is not a number is named by its path, a null one by its key (#472).
+				want := "path: " + tt.want + ";"
+				if name == "a null value" {
+					want = "for key " + tt.want
 				}
+
+				require.ErrorContains(t, err, want)
 			}
 		})
 	}

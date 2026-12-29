@@ -83,7 +83,7 @@ func TestPutAttributeNames(t *testing.T) {
 		{"too long", nameItem(map[string]*types.Item{long: {S: new("x")}}), nameTooLargeMsg},
 		{"too long in a map", nameItem(map[string]*types.Item{"m": mapValue(long)}), nameTooLargeMsg},
 		{"too long in a list of maps", nameItem(map[string]*types.Item{"m": {L: []*types.Item{mapValue(long)}}}), nameTooLargeMsg},
-		{"too long after a number", nameItem(map[string]*types.Item{long: {S: new("x")}, "n": {N: new("abc")}}), "A value provided cannot be converted into a number"},
+		{"too long after a number", nameItem(map[string]*types.Item{long: {S: new("x")}, "n": {N: new("abc")}}), "The parameter cannot be converted to a numeric value: abc"},
 		{"too long and over the size", nameItem(map[string]*types.Item{strings.Repeat("a", 409601): {S: new("")}}), putItemSizeMsg},
 	}
 

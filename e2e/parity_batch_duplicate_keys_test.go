@@ -143,7 +143,7 @@ func TestE2E_BatchWriteDuplicateKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, voRun(func(ctx context.Context, client *dynamodb.Client) string {
+			RunE2E(t, recordedTexts(voRun(func(ctx context.Context, client *dynamodb.Client) string {
 				bdCreateSecondTable(ctx, t, client)
 
 				_, err := client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: tt.items})
@@ -155,7 +155,7 @@ func TestE2E_BatchWriteDuplicateKeys(t *testing.T) {
 
 				return fmt.Sprintf("%s ekeys=%v ekeys2=%v ekn=%v", errText,
 					bwScan(ctx, t, client, emptyKeyTable, ""), bwScan(ctx, t, client, second, ""), bwScan(ctx, t, client, "ekn", ""))
-			}))
+			})))
 		})
 	}
 }
@@ -248,7 +248,7 @@ func TestE2E_BatchGetDuplicateKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, voRun(func(ctx context.Context, client *dynamodb.Client) string {
+			RunE2E(t, recordedTexts(voRun(func(ctx context.Context, client *dynamodb.Client) string {
 				bdCreateSecondTable(ctx, t, client)
 
 				// one stored item for the keys that spell the same number differently
@@ -266,7 +266,7 @@ func TestE2E_BatchGetDuplicateKeys(t *testing.T) {
 
 				return fmt.Sprintf("ok items=%d,%d,%d",
 					len(out.Responses[emptyKeyTable]), len(out.Responses[second]), len(out.Responses["ekn"]))
-			}))
+			})))
 		})
 	}
 }

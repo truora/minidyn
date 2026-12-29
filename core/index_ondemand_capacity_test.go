@@ -13,14 +13,16 @@ import (
 
 const (
 	onDemandCapacityText = "ProvisionedThroughput should not be specified for index: "
-	localInvalidName     = "Invalid table/index name."
-	localSameGSIName     = "Two global secondary indices have the same name"
-	localNoProjection    = "Indexes must have a projection specified"
-	localProjectionRule  = "No attributes should be specified to be projected unless projection type is INCLUDE"
-	localNoKeySchema     = "No defined key schema."
-	localTwoKeys         = "Two keys can not have the same name"
-	localUndefinedAttr   = "Attribute w is not defined in AttributeDefinitions"
-	localLimitRange      = "outside of valid range"
+	// updateCapacityText is the text of an UpdateTable that creates the index (#472).
+	updateCapacityText  = "Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: "
+	localInvalidName    = "Invalid table/index name."
+	localSameGSIName    = "Two global secondary indices have the same name"
+	localNoProjection   = "Indexes must have a projection specified"
+	localProjectionRule = "No attributes should be specified to be projected unless projection type is INCLUDE"
+	localNoKeySchema    = "No defined key schema."
+	localTwoKeys        = "Two keys can not have the same name"
+	localUndefinedAttr  = "Attribute w is not defined in AttributeDefinitions"
+	localLimitRange     = "outside of valid range"
 )
 
 func withCapacity(gsi *types.GlobalSecondaryIndex) *types.GlobalSecondaryIndex {
@@ -172,7 +174,7 @@ func TestUpdateTableOnDemandIndexCapacityComesLast(t *testing.T) {
 		limits *types.OnDemandThroughput
 		want   string
 	}{
-		{"CapacityAlone", create(nil), nil, onDemandCapacityText + "by-gk"},
+		{"CapacityAlone", create(nil), nil, updateCapacityText + "by-gk"},
 		{"BadName", create(func(c *types.CreateGlobalSecondaryIndexAction) { c.IndexName = new("ab") }), nil, localInvalidName},
 		{"NoProjection", create(func(c *types.CreateGlobalSecondaryIndexAction) { c.Projection = nil }), nil, localNoProjection},
 		{"ProjectionRules", create(func(c *types.CreateGlobalSecondaryIndexAction) { c.Projection = projection("ALL", "a") }), nil, localProjectionRule},
@@ -195,8 +197,8 @@ func TestUpdateTableOnDemandIndexCapacityComesLast(t *testing.T) {
 			})
 			require.ErrorContains(t, err, tt.want)
 
-			if tt.want != onDemandCapacityText+"by-gk" {
-				require.NotContains(t, err.Error(), onDemandCapacityText)
+			if tt.want != updateCapacityText+"by-gk" {
+				require.NotContains(t, err.Error(), updateCapacityText)
 			}
 
 			require.Empty(t, table.Indexes["by-gk"])
@@ -257,7 +259,7 @@ func TestUpdateTableResolvesTheBillingModeOfACreatedIndexCapacity(t *testing.T) 
 		_, err := table.UpdateTable("described", &types.UpdateTableInput{
 			BillingMode: new("PAY_PER_REQUEST"), AttributeDefinitions: attrs, GlobalSecondaryIndexUpdates: create(),
 		})
-		require.ErrorContains(t, err, onDemandCapacityText+"by-gk")
+		require.ErrorContains(t, err, updateCapacityText+"by-gk")
 		requireDescribed(t, table, "", 5, 5)
 		require.Empty(t, table.Indexes["by-gk"])
 	})
@@ -270,7 +272,7 @@ func TestUpdateTableResolvesTheBillingModeOfACreatedIndexCapacity(t *testing.T) 
 			OnDemandThroughput: onDemand(0, 0),
 		})
 		require.ErrorContains(t, err, localLimitRange)
-		require.NotContains(t, err.Error(), onDemandCapacityText)
+		require.NotContains(t, err.Error(), updateCapacityText)
 	})
 
 	t.Run("ToProvisionedFollowsTheProvisionedRules", func(t *testing.T) {

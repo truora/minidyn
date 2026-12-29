@@ -486,7 +486,7 @@ separately:
   service prefix like `Foo_2012.ListTables`, `a.b.ListTables`, `.ListTables`
   or the wrongly cased `dynamodb_20120810.ListTables`, an old version, an
   unknown operation, and a missing, empty or dot-less target) with 400
-  `UnknownOperationException` ("An unknown operation was requested."), and any
+  `UnknownOperationException` with no message (#472), and any
   other `DynamoDB_` prefix (for example an old version,
   `DynamoDB_20111205.ListTables`) adds ` | reason: minidyn serves only
   DynamoDB_20120810`. Reasons: the
@@ -518,29 +518,27 @@ separately:
   of a request that can never work, while the
   [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
   says each `TransactWriteItem` must set exactly one of `ConditionCheck`,
-  `Put`, `Update` and `Delete`. minidyn answers a `ValidationException` with
-  the text Local gives an item that sets no operation ("Invalid Request:
-  TransactWriteRequest should contain Delete or Put or Update request"). The
-  test asserts the 400 on minidyn and the 500 on Local. A `null` entry in
-  `TransactGetItems` is not a divergence: Local rejects it as a
+  `Put`, `Update` and `Delete`. minidyn answers a `ValidationException`, with
+  real DynamoDB's text (below). The test asserts the 400 on minidyn and the 500
+  on Local. In `TransactGetItems` Local rejects a `null` entry as a
   `ValidationException` ("Value null at 'transactItems' failed to satisfy
-  constraint: Member must not be null"), and so does minidyn.
+  constraint: Member must not be null"), so only the text differs there.
 
   **Real DynamoDB (2026-12-10, #224):** answers 400 `TransactItems can't be
-  null`, in TransactWriteItems and TransactGetItems. Records:
+  null`, in TransactWriteItems and TransactGetItems, and minidyn gives that text
+  for a `null` entry since #472. Records:
   [TxnNullEntry](../docs/verification/real-dynamodb-2026-12-10/TxnNullEntry.json.gz).
 - **An empty `ClientRequestToken` in `TransactWriteItems`**
   (`TestE2E_TransactWriteEmptyClientRequestToken`). DynamoDB Local accepts a
   token that is set and empty ("") and applies the transaction. The
   [TransactWriteItems reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html)
   gives `ClientRequestToken` "Length Constraints: Minimum length of 1. Maximum
-  length of 36", so minidyn rejects it with a `ValidationException` ("Value ''
-  at 'clientRequestToken' failed to satisfy constraint: Member must have
-  length greater than or equal to 1"), at the same place as the length check,
+  length of 36", so minidyn rejects it with a `ValidationException` (real
+  DynamoDB's text, below), at the same place as the length check,
   right after the item count. An omitted token is not affected: the SDK fills
   one in when it is nil. The test asserts the error on minidyn and the
-  success on Local; the 36 character maximum is a plain parity case
-  (`TestE2E_TransactWriteClientRequestToken`).
+  success on Local; the 36 character maximum is a parity case with the text
+  masked (`TestE2E_TransactWriteClientRequestToken`).
 
   **Real DynamoDB (2026-12-10, #224):** rejects it: `1 validation error
   detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member
@@ -782,8 +780,8 @@ separately:
   index key schema and an empty String or Binary as violations (a key size
   over the limit is the third, see the next entry). The items
   stay in the table, `DeleteItem` of one succeeds on both engines, and
-  `UpdateItem` of another attribute of one is rejected on both, with the same
-  text. The test
+  `UpdateItem` of another attribute of one is rejected on both, with each
+  engine's text. The test
   asserts each engine's index contents. The empty-value case is a parity test
   (`EmptyValueIsSkipped`); the test covers an empty string, not an empty
   binary.
@@ -815,7 +813,7 @@ separately:
   lists a key size over the limit among the violations that leave an item out of
   the index (see the previous entry). minidyn leaves it out, for S and B keys,
   hash and range. The item stays in the table; a write that would put it in the
-  index is rejected on both engines with "Size limit exceeded" and a delete
+  index is rejected on both engines (minidyn with real DynamoDB's text) and a delete
   succeeds. Both tests assert each engine's outcome.
 
   **Real DynamoDB (2026-12-10, #224):** rejects a `PutItem` or `UpdateItem` with
@@ -925,12 +923,14 @@ separately:
   gets the enum message of the API reference, on `UpdateTable`
   (`TestE2E_UpdateTableInvalidBillingMode`) and on `CreateTable`
   (`TestE2E_CreateTableInvalidBillingMode`). Capacity for a global secondary
-  index of an on-demand table gets DynamoDB's "One or more parameter values
-  were invalid: ProvisionedThroughput should not be specified for index: ...
-  when BillingMode is PAY_PER_REQUEST"
+  index of an on-demand table gets "One or more parameter values were invalid:
+  ProvisionedThroughput should not be specified for index: ... when BillingMode
+  is PAY_PER_REQUEST"
   (`TestE2E_UpdateTableIndexCapacityOnDemand`), and going back to provisioned
-  with an index that has no capacity gets "No provisioned throughput specified
-  for the global secondary index"
+  with an index that has no capacity gets real DynamoDB's "One or more
+  parameter values were invalid: ProvisionedThroughput must be specified for
+  index: ..." (#472; Local says "No provisioned throughput specified for the
+  global secondary index")
   (`TestE2E_UpdateTableProvisionedNeedsIndexCapacity`). When the request
   changes indexes, Local gives that text itself, after the capacity of the
   index updates, the attribute definitions and the limit of 20 global indexes,
@@ -949,18 +949,43 @@ separately:
   more parameter values were invalid: ProvisionedThroughput must be specified
   for index: <name>`. Records:
   [TableBillingModeValues](../docs/verification/real-dynamodb-2026-12-10/TableBillingModeValues.json.gz).
+- **The error texts of real DynamoDB** (`TestE2E_ErrorTextsDivergence`, #472).
+  Where the outcome matches Local's and only the text differs, minidyn follows
+  [the recorded text](../docs/verification/real-dynamodb-2026-12-10.md): a value
+  that is not a number, a number past the range and a name over its limit in a
+  `PutItem` or an `UpdateItem`, a null member of a Number Set, the length of a
+  `ClientRequestToken`, an index key of another type or over its limit, an
+  update of an item a new index left out, and the capacity of an index in
+  `UpdateTable`. **The parity tests of these cases compare masked texts**
+  (`parity_recorded_texts_mask_test.go`): each engine's answer is rewritten
+  only where it is that engine's own recorded text, so a parity test does not
+  say which exact text either one gave. `TestE2E_ErrorTextsDivergence` asserts
+  each engine's exact one, by operation. Kept as Local's although real
+  DynamoDB's is recorded: the type of a table key, whose attribute and types go
+  in the detail, an empty entry of `TransactItems`, and a number whose exponent
+  does not fit in 32 bits.
+- **The `1 validation error detected: ` prefix of other errors** is a
+  difference from real DynamoDB that minidyn keeps, giving Local's unprefixed
+  text. Real DynamoDB puts the prefix before the expression errors of a
+  standalone write, an empty attribute name and an empty set; see the records
+  [R3TextAttributeType](../docs/verification/real-dynamodb-2026-12-10/R3TextAttributeType.json.gz),
+  [R3TextOverlap](../docs/verification/real-dynamodb-2026-12-10/R3TextOverlap.json.gz),
+  [R2OrderUpdateSize](../docs/verification/real-dynamodb-2026-12-10/R2OrderUpdateSize.json.gz),
+  [ItemConvertReserved](../docs/verification/real-dynamodb-2026-12-10/ItemConvertReserved.json.gz)
+  and
+  [TxnReturnValuesOrder](../docs/verification/real-dynamodb-2026-12-10/TxnReturnValuesOrder.json.gz).
 - **A null member of a Binary Set** (`TestE2E_NullBinarySetMember`). DynamoDB
   Local rejects a null member of a String Set ("An string set may not have a
   null string as a member") and of a Number Set ("A value provided cannot be
-  converted into a number") with a `ValidationException`, in a written item
+  converted into a number"; minidyn says "Numeric sets may not contain null",
+  as real DynamoDB does) with a `ValidationException`, in a written item
   and in the value of an expression, nested ones included
   (`TestE2E_NullSetElements`). For a Binary Set it answers a 500
   `InternalFailure`, and it does so before any other check of the request: a bad
   number, an empty set or a duplicate member anywhere in the value, before or
   after the null, gives the same 500. minidyn rejects it with a
-  `ValidationException` ("One or more parameter values were invalid: A binary
-  set may not have a null binary as a member"), a choice of ours since the
-  documentation names no error for it, and also ahead of every other problem of
+  `ValidationException` with real DynamoDB's text ("One or more parameter values
+  were invalid: Binary sets may not contain null or empty values", #472), ahead of every other problem of
   the value. The test asserts each engine's answer. The SDK cannot send a null
   member: the cases rewrite the request body on the wire.
 
@@ -978,8 +1003,10 @@ separately:
   creates the index drops it. The API reference says capacity must not be
   given for a `PAY_PER_REQUEST` table, and DynamoDB answers an index that has
   it with "One or more parameter values were invalid: ProvisionedThroughput
-  should not be specified for index: ... when BillingMode is PAY_PER_REQUEST",
-  the text minidyn gives on both calls, leaving no table or index behind. A
+  should not be specified for index: ... when BillingMode is PAY_PER_REQUEST" on
+  `CreateTable` and "... Neither ReadCapacityUnits nor WriteCapacityUnits can be
+  specified for index: ..." on `UpdateTable` (#472), the texts minidyn gives,
+  leaving no table or index behind. A
   provisioned table needs at least 1 on each side of an index's capacity, as
   Local says, on `CreateTable` and on `UpdateTable`. Since Local has no such
   check, minidyn's error comes after every check Local makes (#388): on

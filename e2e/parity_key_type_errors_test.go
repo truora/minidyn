@@ -39,7 +39,7 @@ func keyOperandValues() []struct {
 }
 
 func TestE2E_KeyConditionOperandType(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := emptySetSetup(t, client)
@@ -187,7 +187,7 @@ func TestE2E_KeyConditionOperandType(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }
 
 // The same on a global and a local index, whose key attributes are Strings, and on a Binary one.
@@ -274,7 +274,7 @@ func cancellationString(err error) string {
 }
 
 func TestE2E_TransactGetKeyTypeMismatch(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := emptySetSetup(t, client)
@@ -374,5 +374,5 @@ func TestE2E_TransactGetKeyTypeMismatch(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }

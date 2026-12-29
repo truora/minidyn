@@ -311,7 +311,7 @@ func esRun(t *testing.T, client *dynamodb.Client) []string {
 }
 
 func TestE2E_EmptySets(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		out := esRun(t, client)
@@ -322,7 +322,7 @@ func TestE2E_EmptySets(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }
 
 // emptySetBatchGetCases pin where an empty set in a key of a BatchGetItem sits among the other
@@ -370,7 +370,7 @@ func emptySetBatchGetCases() []struct {
 }
 
 func TestE2E_EmptySetBatchGetOrder(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := emptySetSetup(t, client)
@@ -389,5 +389,5 @@ func TestE2E_EmptySetBatchGetOrder(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }

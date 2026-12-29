@@ -169,7 +169,7 @@ func TestE2E_RawTransactConditionCheckWithoutExpression(t *testing.T) {
 
 			require.Equal(t, lStatus, mStatus)
 			require.Equal(t, lCode, mType)
-			require.Equal(t, lMsg, head)
+			require.Equal(t, maskText(recordedTextMasks, engineLocal, lMsg), maskText(recordedTextMasks, engineMinidyn, head))
 
 			// The writes of the items before the failing one were rewound, on both engines alike.
 			for _, id := range []string{"k0", "k1"} {

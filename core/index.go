@@ -86,6 +86,14 @@ const (
 	msgIndexOnDemand     = "One or more parameter values were invalid: ProvisionedThroughput should not be specified for index: %s when BillingMode is PAY_PER_REQUEST"
 )
 
+// The texts of real DynamoDB for the capacity an UpdateTable gives, or does not give, a global
+// secondary index (#472).
+const (
+	msgNewIndexNoCapacity  = "One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: %s"
+	msgUpdateIndexOnDemand = "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: %s when BillingMode is PAY_PER_REQUEST"
+	msgKeptIndexNoCapacity = "One or more parameter values were invalid: ProvisionedThroughput must be specified for index: %s"
+)
+
 // validateIndexName checks the name of an index sent to CreateTable or to UpdateTable. The rules
 // are the ones of a table name (ValidateTableName).
 func validateIndexName(name *string) error {

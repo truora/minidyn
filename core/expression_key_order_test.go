@@ -31,11 +31,11 @@ func TestValidateWriteValues_placeholderKeysComeFirst(t *testing.T) {
 		{"SyntaxValueBeforeBigValues", []WriteValues{{Operations: 1, Sized: cond("a = :v"), Expression: map[string]*types.Item{":a-b": s("x"), ":v": s(strings.Repeat("x", 2*1024*1024))}}}, `ExpressionAttributeValues contains invalid key: Syntax error; key: ":a-b"`},
 		{"EmptyValueBeforeNumber", []WriteValues{{Operations: 1, Sized: cond("a = :v"), Expression: map[string]*types.Item{"": s("x"), ":v": {N: new("x")}}}}, "ExpressionAttributeValues contains invalid key: The expression attribute map contains an empty key;"},
 		{"NamesBeforeValues", []WriteValues{{Operations: 1, Sized: cond("a = :v"), Names: map[string]string{"": "x"}, Expression: map[string]*types.Item{"": s("x")}}}, "ExpressionAttributeNames contains invalid key"},
-		{"NextItemKeyAfterThisItemNumber", []WriteValues{{Operations: 1, Sized: cond("a = :v"), Expression: badNumber}, {Operations: 1, Sized: cond("a = :v"), Names: map[string]string{"": "x"}}}, "cannot be converted into a number"},
+		{"NextItemKeyAfterThisItemNumber", []WriteValues{{Operations: 1, Sized: cond("a = :v"), Expression: badNumber}, {Operations: 1, Sized: cond("a = :v"), Names: map[string]string{"": "x"}}}, "cannot be converted to a numeric value"},
 		{"ThisItemKeyBeforeNextItemNumber", []WriteValues{{Operations: 1, Sized: cond("a = :v"), Names: map[string]string{"": "x"}}, {Operations: 1, Sized: cond("a = :v"), Expression: badNumber}}, "empty key"},
 		{"OperationCountBeforeKey", []WriteValues{{Operations: 0}, {Operations: 1, Sized: cond("a = :v"), Names: map[string]string{"": "x"}}}, "should contain Delete or Put or Update"},
 		{"KeyBeforeNextOperationCount", []WriteValues{{Operations: 1, Sized: cond("a = :v"), Names: map[string]string{"": "x"}}, {Operations: 0}}, "empty key"},
-		{"NoExpressionIsCheckedLater", []WriteValues{{Operations: 1, Names: map[string]string{"": "x"}}, {Operations: 1, Sized: cond("a = :v"), Expression: badNumber}}, "cannot be converted into a number"},
+		{"NoExpressionIsCheckedLater", []WriteValues{{Operations: 1, Names: map[string]string{"": "x"}}, {Operations: 1, Sized: cond("a = :v"), Expression: badNumber}}, "cannot be converted to a numeric value"},
 	}
 
 	for _, tt := range tests {
@@ -93,5 +93,5 @@ func TestValidateWriteValues_noExpressionSkipsExpressionAttributes(t *testing.T)
 		require.NoError(t, ValidateWriteValues([]WriteValues{op}))
 	}
 
-	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Names: map[string]string{"#a": "x"}, Item: bad}}), "cannot be converted into a number")
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 1, Names: map[string]string{"#a": "x"}, Item: bad}}), "cannot be converted to a numeric value")
 }

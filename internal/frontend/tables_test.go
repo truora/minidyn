@@ -911,7 +911,7 @@ func TestPutItemRejectsAWrongTypeIndexKeyWithTheExactText(t *testing.T) {
 
 	_, err = put(e, types.PutItemInput{TableName: new("orders"), Item: item(&types.Item{N: new("1")})})
 	requireExactError(t, err, "ValidationException",
-		"One or more parameter values were invalid: Type mismatch for Index Key | index: by_user; attribute: user; expected: S; actual: N")
+		"One or more parameter values were invalid: Type mismatch for Index Key user Expected: S Actual: N IndexName: by_user | index: by_user; attribute: user; expected: S; actual: N")
 
 	_, err = put(e, types.PutItemInput{TableName: new("orders"), Item: item(&types.Item{NULL: new(true)})})
 	requireExactError(t, err, "ValidationException",

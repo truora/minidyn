@@ -227,7 +227,7 @@ func TestE2E_ItemSize_UpdateOperandsOrder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runMaskedEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }
 
@@ -284,6 +284,6 @@ func TestE2E_ItemSize_UpdateOperandsTransact(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runMaskedEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }

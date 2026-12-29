@@ -33,7 +33,7 @@ func TestE2E_TypedKeysInvalidNumber(t *testing.T) {
 		}
 
 		t.Run("PutItem/"+name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			run := func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
 
@@ -46,7 +46,14 @@ func TestE2E_TypedKeysInvalidNumber(t *testing.T) {
 				require.Error(t, err)
 
 				return normalizeSDKErrorString(err.Error())
-			})
+			}
+
+			// minidyn keeps Local's text of a number with an exponent past 32 bits
+			if !longExponent.MatchString(v) || v == "1e2147483647" {
+				run = recordedTexts(run)
+			}
+
+			RunE2E(t, run)
 		})
 	}
 

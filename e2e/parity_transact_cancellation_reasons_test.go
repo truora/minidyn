@@ -63,7 +63,7 @@ func txRun(t *testing.T, client *dynamodb.Client, cases []txCase) []string {
 // The keys of the ekeys table are strings: a number is a key of the wrong type, and a
 // key 2049 bytes long is over the limit.
 func TestE2E_TransactCancellationReasons_StringKeys(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		ctx := context.Background()
@@ -194,12 +194,12 @@ func TestE2E_TransactCancellationReasons_StringKeys(t *testing.T) {
 			w("request/unusedValueAfterBad", del(bad1, ""), dynamodbtypes.TransactWriteItem{Delete: &dynamodbtypes.Delete{TableName: tbl, Key: good, ExpressionAttributeValues: v}}),
 			w("request/duplicateAfterBad", del(bad1, ""), del(other, ""), del(other, "")),
 		})
-	})
+	}))
 }
 
 // The table has a string hash key and a number range key: its keys have every shape.
 func TestE2E_TransactCancellationReasons_NumberKeys(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := emptySetSetup(t, client)
@@ -273,7 +273,7 @@ func TestE2E_TransactCancellationReasons_NumberKeys(t *testing.T) {
 		)
 
 		return txRun(t, env.client, cases)
-	})
+	}))
 }
 
 // The key of the pokemon table is one string: the shape of a key in a table without a range key.

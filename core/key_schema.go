@@ -294,8 +294,12 @@ const (
 	// primaryKeySizeText is Local's text for a table key attribute over its limit. Both limits are
 	// in it whichever attribute is over, and a value of exactly the limit is accepted.
 	primaryKeySizeText = "Hash primary key values must be under 2048 bytes, and range primary key values must be under 1024 bytes"
-	// indexKeySizeText is Local's text for an index key attribute over its limit.
+	// indexKeySizeText starts the text for an index key attribute over its limit.
 	indexKeySizeText = "One or more parameter values were invalid: Size limit exceeded"
+	// The texts of an update of an item a new index left out, for a value over its limit and for
+	// one of another type (#472).
+	leftOutSizeText = "The update expression attempted to update the secondary index key beyond allowed size limits"
+	leftOutTypeText = "The update expression attempted to update the secondary index key to unsupported type"
 	// rangeKeyConditionSizeText is Local's text for a Query whose range key operand is over 1024
 	// bytes, on the table or on an index.
 	rangeKeyConditionSizeText = "One or more parameter values were invalid: Aggregated size of all range keys has exceeded the size limit of 1024 bytes"
@@ -379,18 +383,18 @@ func (ks keySchema) firstPrimaryKeyViolation(attrs map[string]string, key map[st
 // type than want. DynamoDB words an S, N or B value as a type mismatch and any other type as an
 // invalid attribute value.
 func indexKeyTypeError(v indexKeyViolation, want string) error {
-	cause := ErrInvalidAtrributeValue
-	if isKeyType(v.actual) {
-		cause = ErrIndexKeyTypeMismatch
+	detail := types.Detail("index", v.index, "attribute", v.attr, "expected", want, "actual", v.actual)
+	if !isKeyType(v.actual) {
+		return fmt.Errorf("%w%s", ErrInvalidAtrributeValue, detail)
 	}
 
-	return fmt.Errorf("%w%s", cause,
-		types.Detail("index", v.index, "attribute", v.attr, "expected", want, "actual", v.actual))
+	return fmt.Errorf("%w %s Expected: %s Actual: %s IndexName: %s%s", ErrIndexKeyTypeMismatch, v.attr, want, v.actual, v.index, detail)
 }
 
 // indexKeySizeError is the error for the index key attribute v, whose value is over the size limit.
 func indexKeySizeError(v indexKeyViolation) error {
-	return fmt.Errorf("%w%s", ErrIndexKeySize,
+	return fmt.Errorf("%w for Index Key %s Actual Size: %d bytes Max Size: %d bytes IndexName: %s%s", ErrIndexKeySize,
+		v.attr, v.size, v.limit, v.index,
 		types.Detail("index", v.index, "attribute", v.attr, "size", strconv.Itoa(v.size), "limit", strconv.Itoa(v.limit)))
 }
 
@@ -436,13 +440,15 @@ func presentAttrs(part keyPart, item map[string]*types.Item) []string {
 	return names
 }
 
-// aggregateKeySizeError is the error of a part of an index key whose attributes, together, are
-// over its limit. It is an ErrIndexKeySize: it has Local's own text, which names the attributes.
-type aggregateKeySizeError struct{ text string }
+// indexKeyError is an index key error whose text does not start with the text of its cause.
+type indexKeyError struct {
+	text  string
+	cause error
+}
 
-func (e *aggregateKeySizeError) Error() string { return e.text }
+func (e *indexKeyError) Error() string { return e.text }
 
-func (e *aggregateKeySizeError) Unwrap() error { return ErrIndexKeySize }
+func (e *indexKeyError) Unwrap() error { return e.cause }
 
 // indexKeyAggregateError is the error for the part of the index key whose attributes, together,
 // are over the limit of the part.
@@ -452,7 +458,8 @@ func indexKeyAggregateError(v indexKeyViolation) error {
 		kind = "HASH"
 	}
 
-	return &aggregateKeySizeError{text: fmt.Sprintf(aggregateKeyTextFormat, kind, v.attr, v.index, v.limit, v.size) +
+	// It is an ErrIndexKeySize with Local's own text, which names the attributes.
+	return &indexKeyError{cause: ErrIndexKeySize, text: fmt.Sprintf(aggregateKeyTextFormat, kind, v.attr, v.index, v.limit, v.size) +
 		types.Detail("index", v.index, "attributes", v.attr, "size", strconv.Itoa(v.size), "limit", strconv.Itoa(v.limit))}
 }
 

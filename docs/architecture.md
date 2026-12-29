@@ -450,9 +450,13 @@ ADRs for the layers:
   - `server/wire_integers.go` decodes `Limit`, `Segment` and `TotalSegments` as real
     DynamoDB reads them (#466): a number is truncated and held to 32 bits, any
     other value is a `SerializationException`.
+  - a null entry of `TransactItems` (#472): it decodes to the same value as
+    `{}`, so `server/null_entries.go` keeps what the decoder reads of a
+    transaction and reads it again only when an entry sets no operation;
   - a null member of a String, Number or Binary Set (#281), which only raw JSON
     can send: Local words the SS one ("An string set may not have a null string
-    as a member") and the NS one (a member that is not a number). A String
+    as a member") and the NS one (a member that is not a number); minidyn
+    gives real DynamoDB's texts for the NS and BS ones (#472). A String
     Set is checked for duplicates as a whole first, a Number Set member by
     member. Local answers a BS one with an `InternalFailure` before any other
     check, so minidyn (D1, level 3) rejects it with a `ValidationException`
@@ -668,7 +672,8 @@ ADRs for the layers:
     a sort key at most 1024, for the table and every index: S counts UTF-8
     bytes, B raw bytes (an N cannot reach either). A table key over the limit
     is "Hash primary key values must be under 2048 bytes, and range primary key
-    values must be under 1024 bytes", an index key "Size limit exceeded". Inside
+    values must be under 1024 bytes", an index key "Size limit exceeded for Index
+    Key ..." (#472). Inside
     a `TransactWriteItems` the first is the `ValidationError` reason of its item
     (as a key type mismatch is) and the second an error of the whole request.
     A Query reads the size of a range key operand before its type and its empty
@@ -919,6 +924,13 @@ ADRs for the layers:
     context** by moving it into the detail. Never drop it.
   - Do not reuse a DynamoDB message for a condition it was not written for. If
     you must (for example, Local answers with a 500), add a `reason:` detail.
+- **Standalone writes (#472):** real DynamoDB words some errors of a `PutItem`
+  or an `UpdateItem` differently from the same error in a batch, a transaction or
+  a read: it adds `1 validation error detected: `, and drops the
+  `ExpressionAttributeNames contains invalid value: ` wrapper of a name that is
+  too long. `core` returns the error of the other operations with the standalone
+  text beside it, and the engine picks it with `core.PutItemError` or
+  `core.UpdateItemError`. Only what is recorded is worded so.
 - **Mechanics on `main`:**
   - `core` returns `types.NewError(code, message, nil)`. It also wraps
     interpreter errors from conditions, updates and `SearchData` into
@@ -1257,7 +1269,7 @@ ADRs for the layers:
     the item has. Only a put (also in a batch or a transaction) checks the
     sum: an `UpdateItem` or a transaction `Update` that pushes a part over the
     limit succeeds and the item stays in the index, and so does a backfill by
-    `UpdateTable`, as on Local. The error is an `*aggregateKeySizeError`
+    `UpdateTable`, as on Local. The error is an `*indexKeyError`
     (Local's text plus detail), and `errors.Is(err, ErrIndexKeySize)` holds.
   - `LastEvaluatedKey` holds every attribute of the index key and of the
     table key.
@@ -1471,7 +1483,8 @@ ADRs for the layers:
   Local, which accepts it: the API reference gives a length of 1 to 36). For
   `TransactGetItems` the input shape is the count (`core.ValidateTransactGetCount`:
   Local words an empty list as a null one). Then the entries are walked in
-  request order: an entry without a Get (what a null entry decodes to,
+  request order: an entry without a Get (a null one,
+  `core.TransactNullEntryError`, or one that sets no `Get`,
   `core.TransactGetNoGetError`) answers before the emulated failure. The first
   other problem (a missing table, an empty table name included, an invalid
   key, a duplicate) answers after it, as in the batches, and after an invalid

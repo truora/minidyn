@@ -665,6 +665,7 @@ func (c *Client) TransactWriteItems(ctx context.Context, input *TransactWriteIte
 	consumed, err := c.engine.TransactWriteItems(&frontend.TransactWrite{
 		Items:                  len(input.TransactItems),
 		ItemsNull:              input.TransactItems == nil,
+		NullEntries:            input.nullEntries,
 		Token:                  input.ClientRequestToken,
 		ReturnConsumedCapacity: string(input.ReturnConsumedCapacity),
 	}, func() []core.TransactWriteOp { return transactWriteOps(input.TransactItems) })
@@ -731,6 +732,7 @@ func (c *Client) TransactGetItems(ctx context.Context, input *TransactGetItemsIn
 				entries[i] = frontend.TransactGetEntry{Table: aws.ToString(g.TableName), Projection: g.ProjectionExpression, Names: g.ExpressionAttributeNames}
 			} else {
 				entries[i].NoGet = true
+				entries[i].Null = i < len(input.nullEntries) && input.nullEntries[i]
 			}
 		}
 

@@ -30,10 +30,10 @@ const (
 	tooManyMessage   = "Member must have length less than or equal to 100"
 	noOpMessage      = "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request"
 	twoOpsMessage    = "TransactItems can only contain one of Check, Put, Update or Delete"
-	badNumberMessage = "A value provided cannot be converted into a number"
+	badNumberMessage = "The parameter cannot be converted to a numeric value: abc"
 	missingTableText = "Cannot do operations on a non-existent table"
 	requiredMember   = "conditionCheck.conditionExpression' failed to satisfy constraint: Member must not be null"
-	lengthLimitText  = " at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"
+	lengthLimitText  = "1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"
 	duplicateText    = "Transaction request cannot include multiple operations on one item"
 	arnOfNoSuch      = "arn:aws:dynamodb:us-east-1:000000000000:table/nosuch"
 	arnOfPokemons    = "arn:aws:dynamodb:us-east-1:000000000000:table/pokemons"
@@ -185,10 +185,10 @@ func TestTransactWriteChecksTheCountAndTheTokenBeforeMappingAnything(t *testing.
 		{"TooManyBeatsInvalidMode", TransactWrite{Items: 101, ReturnConsumedCapacity: "FOO"}, tooManyMessage},
 		{"EmptyBeatsToken", TransactWrite{Token: &long}, emptyMessage},
 		{"TooManyBeatsToken", TransactWrite{Items: 101, Token: &long}, tooManyMessage},
-		{"TokenOverLimit", TransactWrite{Items: 1, Token: &long}, "Value " + long + lengthLimitText},
-		{"TokenEmoji", TransactWrite{Items: 1, Token: &emoji}, "Value " + emoji + lengthLimitText},
-		{"TokenEmpty", TransactWrite{Items: 1, Token: new("")}, "Value '' at 'clientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1"},
-		{"TokenBeforeMode", TransactWrite{Items: 1, Token: new(""), ReturnConsumedCapacity: "FOO"}, "Value '' at 'clientRequestToken'"},
+		{"TokenOverLimit", TransactWrite{Items: 1, Token: &long}, lengthLimitText + " | value: " + long},
+		{"TokenEmoji", TransactWrite{Items: 1, Token: &emoji}, lengthLimitText + " | value: " + emoji},
+		{"TokenEmpty", TransactWrite{Items: 1, Token: new("")}, "1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1"},
+		{"TokenBeforeMode", TransactWrite{Items: 1, Token: new(""), ReturnConsumedCapacity: "FOO"}, "1 validation error detected: Value at 'ClientRequestToken'"},
 	}
 
 	for _, tt := range tests {

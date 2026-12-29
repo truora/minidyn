@@ -78,11 +78,14 @@ func rawPostJSON(t *testing.T, endpoint, target, body string) (status int, parse
 // against real DynamoDB is tracked in #224.
 func TestE2E_TargetPrefix(t *testing.T) {
 	const (
-		unknown = "An unknown operation was requested."
-		version = unknown + " | reason: minidyn serves only DynamoDB_20120810"
-		invalid = "The action or operation requested is invalid. Verify that the action is typed correctly."
-		v1      = "DynamoDB Local does not support v1 API."
-		failure = "The request processing has failed because of an unknown error, exception or failure."
+		// minidyn sends no message, as real DynamoDB does (#472); Local words its own
+		unknown = ""
+		version = " | reason: minidyn serves only DynamoDB_20120810"
+
+		localUnknown = "An unknown operation was requested."
+		invalid      = "The action or operation requested is invalid. Verify that the action is typed correctly."
+		v1           = "DynamoDB Local does not support v1 API."
+		failure      = "The request processing has failed because of an unknown error, exception or failure."
 	)
 
 	tests := []struct {
@@ -95,8 +98,8 @@ func TestE2E_TargetPrefix(t *testing.T) {
 		{"dynamodb_20120810.ListTables", unknown, 400, "InvalidAction", invalid},
 		{"a.b.ListTables", unknown, 400, "InvalidAction", invalid},
 		{"DynamoDB_20111205.ListTables", version, 400, "InvalidAction", v1},
-		{"DynamoDB_20120810.Nope", unknown, 400, "UnknownOperationException", unknown},
-		{"DynamoDB_20120810.listtables", unknown, 400, "UnknownOperationException", unknown},
+		{"DynamoDB_20120810.Nope", unknown, 400, "UnknownOperationException", localUnknown},
+		{"DynamoDB_20120810.listtables", unknown, 400, "UnknownOperationException", localUnknown},
 		{"", unknown, 500, "InternalFailure", failure},
 		{"garbage", unknown, 500, "InternalFailure", failure},
 		{"DynamoDB_20120810.", unknown, 500, "InternalFailure", failure},

@@ -39,8 +39,9 @@ func requireIdempotentMismatch(t *testing.T, err error) {
 	var mismatch *dynamodbtypes.IdempotentParameterMismatchException
 
 	require.ErrorAs(t, err, &mismatch)
-	// DynamoDB Local answers it with an empty message (e2e/README.md).
-	require.Empty(t, core.CancellationReasonMessage(errString(aws.ToString(mismatch.Message))))
+	// real DynamoDB's text (#470); DynamoDB Local's is empty (e2e/README.md)
+	require.Equal(t, "Specified idempotent token was used with different request parameters within the idempotency window",
+		core.CancellationReasonMessage(errString(aws.ToString(mismatch.Message))))
 }
 
 type errString string

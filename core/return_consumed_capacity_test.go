@@ -113,8 +113,9 @@ func TestReturnConsumedCapacityIsRejectedRightBeforeTheWrite(t *testing.T) {
 }
 
 // The expressions of an item of a TransactWriteItems, then the names and values they do not use, are
-// checked in the item's turn, ahead of the shape of the items after it, as a marked error a front
-// end reports after the ClientRequestToken lookup (#243, #444). An item with no expression is left
+// checked in the item's turn, ahead of the shape of the items after it (#243, #444). A problem of an
+// expression is a marked error a front end reports after the ClientRequestToken lookup; an unused
+// name or value is not, and comes before it (#470). An item with no expression is left
 // to its own checks.
 func TestValidateWriteValuesExpressionsInTheItemsTurn(t *testing.T) {
 	check := WriteValues{
@@ -123,6 +124,11 @@ func TestValidateWriteValuesExpressionsInTheItemsTurn(t *testing.T) {
 	}
 	err := ValidateWriteValues([]WriteValues{check, {}})
 	require.ErrorContains(t, err, "Value provided in ExpressionAttributeNames unused in expressions")
+	require.False(t, IsInItemTurn(err))
+
+	unfinished := WriteValues{Operations: 1, Sized: LabeledWriteExpressions(nil, new("attribute_exists("))}
+	err = ValidateWriteValues([]WriteValues{unfinished, {}})
+	require.ErrorContains(t, err, "Invalid ConditionExpression: Syntax error")
 	require.True(t, IsInItemTurn(err))
 
 	// the wrapped error is the ValidationException itself, for a caller that unwraps it
@@ -140,7 +146,7 @@ func TestValidateWriteValuesExpressionsInTheItemsTurn(t *testing.T) {
 		Operations: 1, Names: map[string]string{"#u": "u"}, Expression: map[string]*types.Item{":v": {S: new("x")}},
 		Sized: LabeledWriteExpressions(new("SET a = :v"), nil), Expressions: []string{"SET a = :v", ""},
 	}
-	require.True(t, IsInItemTurn(ValidateWriteValues([]WriteValues{update})))
+	require.False(t, IsInItemTurn(ValidateWriteValues([]WriteValues{update})))
 
 	// a problem of the expression itself comes before the unused name of the same item, and before the
 	// shape of the items after it

@@ -110,8 +110,13 @@ func TestE2E_TransactWriteClientRequestTokenReplay(t *testing.T) {
 	})
 }
 
-// The same token with other parameters is an IdempotentParameterMismatchException with an empty
-// message. What counts as other parameters is DynamoDB Local's: the items in order, each field of
+// msgE2ETokenMismatch is the message real DynamoDB gives an IdempotentParameterMismatchException,
+// which minidyn follows (#470); DynamoDB Local's is empty.
+const msgE2ETokenMismatch = "Specified idempotent token was used with different request parameters within the idempotency window" //nolint:gosec // a message, not a credential
+
+// The same token with other parameters is an IdempotentParameterMismatchException. Its message is
+// real DynamoDB's on minidyn and empty on Local, so the cases compare without it and the last
+// subtest asserts it on each engine. What counts as other parameters is DynamoDB Local's: the items in order, each field of
 // each, compared as sent (a number's text, a set's order, an expression's spaces) and
 // ReturnValuesOnConditionCheckFailure NONE against omitted.
 func TestE2E_TransactWriteClientRequestTokenMismatch(t *testing.T) {
@@ -272,20 +277,50 @@ func TestE2E_TransactWriteClientRequestTokenMismatch(t *testing.T) {
 
 				first := tokenCall(ctx, client, token, "", tt.first...)
 				second := tokenCall(ctx, client, token, "", tt.second...)
+				second.Err = strings.Replace(second.Err, " "+msgE2ETokenMismatch, "", 1)
 
 				return map[string]any{"first": first, "second": second, "items": tokenCount(ctx, t, client)}
 			})
 		})
 	}
+
+	mismatch := func(t *testing.T, client *dynamodb.Client) string {
+		t.Helper()
+
+		ctx := context.Background()
+		parityCreatePokemonTable(ctx, t, client)
+
+		token := uniqueToken("e2e")
+		require.Equal(t, "ok", tokenCall(ctx, client, token, "", tokenPut("1", nil)).Err)
+
+		return arnAnswer(tokenCallError(ctx, client, token, tokenPut("2", nil)))
+	}
+
+	t.Run("Message", func(t *testing.T) {
+		defOnEach(t, nil, mismatch,
+			equals("IdempotentParameterMismatchException: "+msgE2ETokenMismatch), equals("IdempotentParameterMismatchException:"))
+	})
 }
 
-// ReturnConsumedCapacity and ReturnItemCollectionMetrics are not parameters the token is bound
-// to.
-func TestE2E_TransactWriteClientRequestTokenIgnoresCallLevelOptions(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
-		t.Helper()
-		ctx := context.Background()
+// tokenCallError is the error of a TransactWriteItems of one item under token.
+func tokenCallError(ctx context.Context, client *dynamodb.Client, token string, item dynamodbtypes.TransactWriteItem) error {
+	_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
+		ClientRequestToken: aws.String(token), TransactItems: []dynamodbtypes.TransactWriteItem{item},
+	})
 
+	return err
+}
+
+// ReturnItemCollectionMetrics is not a parameter the token is bound to, on either engine. Real
+// DynamoDB binds it to ReturnConsumedCapacity, which minidyn follows (#470) and Local does not, so
+// that part asserts each engine.
+func TestE2E_TransactWriteClientRequestTokenIgnoresCallLevelOptions(t *testing.T) {
+	repeatWith := func(
+		t *testing.T, client *dynamodb.Client, mode dynamodbtypes.ReturnConsumedCapacity, metrics dynamodbtypes.ReturnItemCollectionMetrics,
+	) (string, int) {
+		t.Helper()
+
+		ctx := context.Background()
 		parityCreatePokemonTable(ctx, t, client)
 
 		token := uniqueToken("e2e")
@@ -299,10 +334,38 @@ func TestE2E_TransactWriteClientRequestTokenIgnoresCallLevelOptions(t *testing.T
 
 		repeat, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 			ClientRequestToken: aws.String(token), TransactItems: []dynamodbtypes.TransactWriteItem{tokenPut("1", nil)},
-			ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacityTotal, ReturnItemCollectionMetrics: dynamodbtypes.ReturnItemCollectionMetricsSize,
+			ReturnConsumedCapacity: mode, ReturnItemCollectionMetrics: metrics,
 		})
 
-		return map[string]any{"err": fuzzErrString(err), "units": len(repeat.ConsumedCapacity)}
+		units := 0
+		if repeat != nil {
+			units = len(repeat.ConsumedCapacity)
+		}
+
+		return arnAnswer(err), units
+	}
+
+	t.Run("ItemCollectionMetrics", func(t *testing.T) {
+		RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			t.Helper()
+
+			err, units := repeatWith(t, client, dynamodbtypes.ReturnConsumedCapacityNone, dynamodbtypes.ReturnItemCollectionMetricsSize)
+
+			return map[string]any{"err": err, "units": units}
+		})
+	})
+
+	consumedCapacity := func(t *testing.T, client *dynamodb.Client) string {
+		t.Helper()
+
+		err, units := repeatWith(t, client, dynamodbtypes.ReturnConsumedCapacityTotal, dynamodbtypes.ReturnItemCollectionMetricsNone)
+
+		return fmt.Sprintf("%s %d", err, units)
+	}
+
+	t.Run("ConsumedCapacity", func(t *testing.T) {
+		defOnEach(t, nil, consumedCapacity,
+			equals("IdempotentParameterMismatchException: "+msgE2ETokenMismatch+" 0"), equals("OK 1"))
 	})
 }
 
@@ -362,10 +425,17 @@ func TestE2E_TransactWriteClientRequestTokenReplayBillsReads(t *testing.T) {
 
 		first := tokenCall(ctx, client, token, dynamodbtypes.ReturnConsumedCapacityTotal, big)
 		repeat := tokenCall(ctx, client, token, dynamodbtypes.ReturnConsumedCapacityTotal, big)
-		none := tokenCall(ctx, client, token, dynamodbtypes.ReturnConsumedCapacityNone, big)
+
+		// The mode is a parameter of the token on minidyn (#470), so each mode has its own.
+		noneToken, indexesToken := uniqueToken("e2e-none"), uniqueToken("e2e-indexes")
+
+		tokenCall(ctx, client, noneToken, dynamodbtypes.ReturnConsumedCapacityNone, big)
+		none := tokenCall(ctx, client, noneToken, dynamodbtypes.ReturnConsumedCapacityNone, big)
+
+		tokenCall(ctx, client, indexesToken, dynamodbtypes.ReturnConsumedCapacityIndexes, big)
 
 		indexes, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
-			ClientRequestToken: aws.String(token), TransactItems: []dynamodbtypes.TransactWriteItem{big},
+			ClientRequestToken: aws.String(indexesToken), TransactItems: []dynamodbtypes.TransactWriteItem{big},
 			ReturnConsumedCapacity: dynamodbtypes.ReturnConsumedCapacityIndexes,
 		})
 		require.NoError(t, err)
@@ -399,7 +469,7 @@ func TestE2E_TransactWriteClientRequestTokenReplayBillsEveryItem(t *testing.T) {
 
 		items := []dynamodbtypes.TransactWriteItem{tokenPut("1", nil), tokenPut("2", nil), tokenPut("3", nil)}
 
-		tokenCall(ctx, client, token, "", items...)
+		tokenCall(ctx, client, token, dynamodbtypes.ReturnConsumedCapacityTotal, items...)
 
 		repeat := tokenCall(ctx, client, token, dynamodbtypes.ReturnConsumedCapacityTotal, items...)
 		require.Equal(t, "ok", repeat.Err)
@@ -416,43 +486,38 @@ func TestE2E_TransactWriteClientRequestTokenReplayBillsEveryItem(t *testing.T) {
 	})
 }
 
-// A repeat of a token with other parameters and an unused ExpressionAttributeNames entry: DynamoDB
-// Local answers the unused-name ValidationException first, minidyn the
-// IdempotentParameterMismatchException (the mismatch is checked before the request's
-// placeholders). The test asserts each engine.
+// A repeat of a token with other parameters and an unused name or value, or a placeholder key
+// without its '#': both engines answer that ValidationException, before they look the token up, as
+// real DynamoDB does (#470).
 func TestE2E_TransactWriteClientRequestTokenMismatchVersusUnusedName(t *testing.T) {
-	run := func(t *testing.T, endpoint string) smithy.APIError {
-		t.Helper()
-
-		ctx := context.Background()
-		client := newTracedSDKClient(t, endpoint, &traceRecorder{})
-		parityCreatePokemonTable(ctx, t, client)
-
-		token := uniqueToken("e2e-unused-name")
-
-		require.Equal(t, "ok", tokenCall(ctx, client, token, "", tokenPut("1", nil)).Err)
-
-		other := tokenPut("2", nil)
-		other.Put.ConditionExpression = aws.String("attribute_not_exists(id)")
-		other.Put.ExpressionAttributeNames = map[string]string{"#n": "name"}
-
-		_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
-			ClientRequestToken: aws.String(token), TransactItems: []dynamodbtypes.TransactWriteItem{other},
-		})
-
-		var apiErr smithy.APIError
-		require.ErrorAs(t, err, &apiErr)
-
-		return apiErr
+	cases := map[string]func(put *dynamodbtypes.Put){
+		"UnusedName": func(put *dynamodbtypes.Put) { put.ExpressionAttributeNames = map[string]string{"#n": "name"} },
+		"UnusedValue": func(put *dynamodbtypes.Put) {
+			put.ExpressionAttributeValues = map[string]dynamodbtypes.AttributeValue{":v": &dynamodbtypes.AttributeValueMemberS{Value: "x"}}
+		},
+		"NameKeyWithoutHash": func(put *dynamodbtypes.Put) { put.ExpressionAttributeNames = map[string]string{"n": "name"} },
 	}
 
-	t.Run("minidyn", func(t *testing.T) {
-		require.Equal(t, "IdempotentParameterMismatchException", run(t, setupMinidynEndpoint(t)).ErrorCode())
-	})
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+				t.Helper()
 
-	t.Run("dynamodb-local", func(t *testing.T) {
-		require.Equal(t, "ValidationException", run(t, setupDynamoDBLocalEndpoint(t)).ErrorCode())
-	})
+				ctx := context.Background()
+				parityCreatePokemonTable(ctx, t, client)
+
+				token := uniqueToken("e2e-unused-name")
+
+				require.Equal(t, "ok", tokenCall(ctx, client, token, "", tokenPut("1", nil)).Err)
+
+				other := tokenPut("2", nil)
+				other.Put.ConditionExpression = aws.String("attribute_not_exists(id)")
+				mutate(other.Put)
+
+				return arnAnswer(tokenCallError(ctx, client, token, other))
+			})
+		})
+	}
 }
 
 // slowTokenExpiryEnv enables the test of the end of the 10 minute window, which waits for it.

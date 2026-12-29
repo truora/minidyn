@@ -11,7 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// On the wire the mismatch is a 400 with the type, and "message" carries only the D4 detail after an empty DynamoDB text prefix (DynamoDB Local answers the text with no message).
+// On the wire the mismatch is a 400 with the type and real DynamoDB's message, which DynamoDB Local
+// leaves empty (#470).
 func TestServerWireClientRequestTokenMismatch(t *testing.T) {
 	srv := NewServer()
 	ts := httptest.NewServer(srv)
@@ -54,6 +55,7 @@ func TestServerWireClientRequestTokenMismatch(t *testing.T) {
 	status, body = post("TransactWriteItems", put("b"))
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, body, `"__type":"IdempotentParameterMismatchException"`)
+	require.Contains(t, body, "Specified idempotent token was used with different request parameters within the idempotency window")
 }
 
 func TestServerSetClientRequestTokenClockTolerantOfNil(t *testing.T) {

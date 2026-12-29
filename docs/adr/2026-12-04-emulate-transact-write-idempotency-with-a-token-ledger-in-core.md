@@ -115,6 +115,9 @@ table under one token are other parameters (`IdempotentParameterMismatchExceptio
 ARN twice replays. A replay reports its capacity under the plain table name. Local takes no ARN
 in a transaction, so on Local a call by ARN leaves no token (see `e2e/README.md`).
 
+**Update 2026-12-29 (#470):** real DynamoDB binds a token otherwise than Local; see
+[follow real DynamoDB for table ARNs and token parameters](2026-12-29-follow-real-dynamodb-for-table-arns-and-token-parameters.md).
+
 ## References
 
 - `core/transact_token.go` — the ledger and the fingerprint

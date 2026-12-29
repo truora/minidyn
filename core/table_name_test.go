@@ -24,15 +24,14 @@ func TestValidateTableName(t *testing.T) {
 	}
 }
 
-// A table ARN names a table in every operation but CreateTable and ListTables (#348). DynamoDB
-// Local takes any region and account, even an empty one, in "arn:aws:dynamodb:<region>:<account>:
-// table/<name>", and checks the name inside as it checks any other.
+// A table ARN names a table in every operation but CreateTable and ListTables (#348). minidyn
+// accepts any region and any non-empty account in "arn:aws:dynamodb:<region>:<account>:table/<name>",
+// as it has neither to compare them with, and checks the name inside as any other (#470).
 func TestValidateTableReference(t *testing.T) {
 	for _, name := range []string{
 		"abc", "A_b-c.9", strings.Repeat("a", 255), arnOfTable,
 		"arn:aws:dynamodb:us-east-1:123456789012:table/a.b-c_9",
-		"arn:aws:dynamodb::123456789012:table/abc", "arn:aws:dynamodb:us-east-1::table/abc",
-		"arn:aws:dynamodb:::table/abc", "arn:aws:dynamodb:a b:c/d:table/abc",
+		"arn:aws:dynamodb:us-east-1:000000000000:table/abc", "arn:aws:dynamodb:a b:c/d:table/abc",
 		"arn:aws:dynamodb:us-east-1:123456789012:table/" + strings.Repeat("a", 255),
 	} {
 		require.NoError(t, ValidateTableReference(name), name)
@@ -46,7 +45,7 @@ func TestValidateTableReference(t *testing.T) {
 	for _, name := range []string{
 		"arn:aws:dynamodb:us-east-1:123456789012:table/", "arn:aws:dynamodb:us-east-1:123456789012:table/ab",
 		"arn:aws:dynamodb:us-east-1:123456789012:table/a b", "arn:aws:dynamodb:us-east-1:123456789012:table/abc ",
-		"arn:aws:dynamodb:us-east-1:123456789012:table/abc/index/idx", "arn:aws:dynamodb:us-east-1:123456789012:table/nén",
+		"arn:aws:dynamodb:us-east-1:123456789012:table/abc/backup/x", "arn:aws:dynamodb:us-east-1:123456789012:table/nén",
 		"arn:aws:dynamodb:us-east-1:123456789012:table//abc",
 		"arn:aws:dynamodb:us-east-1:123456789012:table/" + strings.Repeat("a", 256),
 	} {
@@ -55,7 +54,8 @@ func TestValidateTableReference(t *testing.T) {
 
 	// anything else that starts with "arn:" is not an ARN of a table
 	for _, name := range []string{
-		"arn:", "arn:foo", "arn:aws-cn:dynamodb:us-east-1:123456789012:table/abc",
+		"arn:", "arn:foo", "arn:aws-iso:dynamodb:us-east-1:123456789012:table/abc",
+		"arn:aws-cn:dynamodb::123456789012:table/abc", "arn:aws-cn:dynamodb:us-east-1::table/abc",
 		"arn:aws:s3:us-east-1:123456789012:table/abc", "arn:aws:DynamoDB:us-east-1:123456789012:table/abc",
 		"arn:aws:dynamodb:us-east-1:123456789012:index/abc", "arn:aws:dynamodb:us-east-1:123456789012:TABLE/abc",
 		"arn:aws:dynamodb:us-east-1:123456789012:abc", "arn:aws:dynamodb:us-east-1:123456789012",
@@ -68,21 +68,60 @@ func TestValidateTableReference(t *testing.T) {
 
 func TestTableNameOf(t *testing.T) {
 	for name, want := range map[string]string{
-		"orders":                          "orders",
-		"":                                "",
-		"a b":                             "a b",
-		arnOfTable:                        "orders",
-		"arn:aws:dynamodb::1:table/abc":   "abc",
-		"arn:aws:dynamodb:::table/abc":    "abc",
-		"arn:aws:dynamodb:r:1:table/ab":   "ab", // the name is checked where the table is, not here
-		"arn:aws:dynamodb:r:1:table/a b":  "a b",
-		"arn:aws:dynamodb:r:1:table/":     "",
-		"arn:foo":                         "arn:foo", // not an ARN of a table: left for the check to report
-		"arn:aws:dynamodb:r:1:index/abc":  "arn:aws:dynamodb:r:1:index/abc",
-		"arn:aws:dynamodb:r:1:table/a:bc": "arn:aws:dynamodb:r:1:table/a:bc",
-		"ARN:aws:dynamodb:r:1:table/abc":  "ARN:aws:dynamodb:r:1:table/abc",
+		"orders":   "orders",
+		"":         "",
+		"a b":      "a b",
+		arnOfTable: "orders",
+		// refused references are left as written, for the check to report
+		"arn:aws:dynamodb::1:table/abc":              "arn:aws:dynamodb::1:table/abc",
+		"arn:aws:dynamodb:::table/abc":               "arn:aws:dynamodb:::table/abc",
+		"arn:aws:dynamodb:r::table/abc":              "arn:aws:dynamodb:r::table/abc",
+		"arn:aws-cn:dynamodb:r:1:table/abc":          "arn:aws-cn:dynamodb:r:1:table/abc",
+		"arn:aws:dynamodb:r:1:table/abc/index/by-g":  "arn:aws:dynamodb:r:1:table/abc/index/by-g",
+		"arn:aws:dynamodb:r:1:table/abc/stream/2026": "arn:aws:dynamodb:r:1:table/abc/stream/2026",
+		"arn:aws:dynamodb:r:1:table/ab":              "ab", // the name is checked where the table is, not here
+		"arn:aws:dynamodb:r:1:table/a b":             "a b",
+		"arn:aws:dynamodb:r:1:table/":                "",
+		"arn:foo":                                    "arn:foo", // not an ARN of a table: left for the check to report
+		"arn:aws:dynamodb:r:1:index/abc":             "arn:aws:dynamodb:r:1:index/abc",
+		"arn:aws:dynamodb:r:1:table/a:bc":            "arn:aws:dynamodb:r:1:table/a:bc",
+		"ARN:aws:dynamodb:r:1:table/abc":             "ARN:aws:dynamodb:r:1:table/abc",
 	} {
 		require.Equal(t, want, TableNameOf(name), name)
+	}
+}
+
+// What real DynamoDB refuses in a table ARN without knowing the caller's region or account (#470,
+// records R2TableARNRegionAccount and TxnTableARN).
+func TestValidateTableReferenceRefusesARNsAsRealDynamoDB(t *testing.T) {
+	const (
+		format = "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', " +
+			"where Resource name must have length less than or equal to 255, Resource name must have length greater than or equal to 3, " +
+			"Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+"
+		partition  = "Invalid AWS partition"
+		subscriber = "Invalid subscriber ID"
+	)
+
+	for ref, constraint := range map[string]string{
+		"arn:aws-cn:dynamodb:cn-north-1:111122223333:table/orders":                            partition,
+		"arn:aws-us-gov:dynamodb:us-east-2:111122223333:table/orders":                         partition,
+		"arn:aws:dynamodb:us-east-2::table/orders":                                            subscriber,
+		"arn:aws:dynamodb::111122223333:table/orders":                                         format,
+		"arn:aws:dynamodb:::table/orders":                                                     format,
+		"arn:aws:dynamodb:us-east-2:111122223333:table/orders/index/ix1":                      format,
+		"arn:aws:dynamodb:us-east-2:111122223333:table/orders/stream/2026-12-10T18:06:57.222": format,
+	} {
+		full := func(path string) string {
+			return "1 validation error detected: Value '" + ref + "' at '" + path + "' failed to satisfy constraint: " + constraint
+		}
+
+		requireValidation(t, ValidateTableReference(ref), "ValidationException", full("tableName"))
+		requireValidation(t, ValidateTransactTableARN(ref, 1, "put"), "ValidationException", full("transactItems.2.member.put.tableName"))
+	}
+
+	// anything else is not for ValidateTransactTableARN to report
+	for _, ref := range []string{"orders", "a", "arn:foo", arnOfTable, "arn:aws:dynamodb:r:1:table/ab", "arn:aws:s3:r:1:table/abc"} {
+		require.NoError(t, ValidateTransactTableARN(ref, 0, "get"), ref)
 	}
 }
 

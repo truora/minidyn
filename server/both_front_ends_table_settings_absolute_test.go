@@ -304,7 +304,7 @@ func TestBothFrontEndsAnswerATransactGetOfAPresentAndAMissingKeyWithAbsoluteValu
 			require.Equal(t, map[string]ddbtypes.AttributeValue{"id": avS("001"), "name": avS("Bulbasaur")}, out.Responses[0].Item)
 			require.Empty(t, out.Responses[1].Item)
 
-			require.Equal(t, []ddbtypes.ConsumedCapacity{{TableName: table, CapacityUnits: aws.Float64(4)}}, out.ConsumedCapacity)
+			require.Equal(t, []ddbtypes.ConsumedCapacity{{TableName: table, CapacityUnits: aws.Float64(4), ReadCapacityUnits: aws.Float64(4)}}, out.ConsumedCapacity)
 		})
 	}
 }

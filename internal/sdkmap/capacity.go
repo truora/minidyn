@@ -1,6 +1,9 @@
 package sdkmap
 
-import "github.com/truora/minidyn/capacity"
+import (
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/truora/minidyn/capacity"
+)
 
 // ConsumedList maps a per-table Consumed list (e.g. a WriteAccumulator's output) into a front
 // end's ConsumedCapacity slice, with one for each Consumed. Returns nil when nothing is reported.
@@ -50,4 +53,19 @@ func Breakdown[C any](c *capacity.Consumed, entry func(units float64) C) (table 
 	}
 
 	return table, gsi, lsi
+}
+
+// SideUnits returns the ReadCapacityUnits and WriteCapacityUnits to report next to units, nil for a
+// field that is left out. DynamoDB repeats the units in one of them for the transactional
+// operations only (#464).
+func SideUnits(units float64, side capacity.Side) (read, write *float64) {
+	switch side {
+	case capacity.SideRead:
+		return aws.Float64(units), nil
+	case capacity.SideWrite:
+		return nil, aws.Float64(units)
+	case capacity.SideNone:
+	}
+
+	return nil, nil
 }

@@ -282,7 +282,8 @@ func TestWriteAccumulator_ZeroUnitTableOmitted(t *testing.T) {
 	}
 }
 
-func TestWriteAccumulator_AddTransactDoublesWCU(t *testing.T) {
+// Real DynamoDB doubles the table write of a transaction and not the index writes (#464).
+func TestWriteAccumulator_AddTransactDoublesTheTableOnly(t *testing.T) {
 	single := NewWriteAccumulator()
 	single.Add("t", 1000, []IndexWrite{{Name: "i", Kind: "GSI", Size: 100}}, 1)
 
@@ -294,12 +295,23 @@ func TestWriteAccumulator_AddTransactDoublesWCU(t *testing.T) {
 		t.Fatalf("want one table, got %#v and %#v", got, want)
 	}
 
-	if got[0].CapacityUnits != 2*want[0].CapacityUnits || got[0].TableUnits != 2*want[0].TableUnits {
-		t.Fatalf("transact write should double: single=%#v txn=%#v", want[0], got[0])
+	if got[0].TableUnits != 2*want[0].TableUnits || got[0].Indexes[0].Units != want[0].Indexes[0].Units {
+		t.Fatalf("transact write should double the table only: single=%#v txn=%#v", want[0], got[0])
 	}
 
-	if got[0].Indexes[0].Units != 2*want[0].Indexes[0].Units {
-		t.Fatalf("transact write should double index units: single=%#v txn=%#v", want[0].Indexes, got[0].Indexes)
+	if got[0].CapacityUnits != 3 || got[0].Side != SideWrite || want[0].Side != SideNone {
+		t.Fatalf("unexpected total or side: single=%#v txn=%#v", want[0], got[0])
+	}
+}
+
+func TestTransactReadsByTable_ReportsTheReadSide(t *testing.T) {
+	got := TransactReadsByTable(ModeTotal, map[string]float64{"a": 2, "b": 4})
+	if len(got) != 2 || got[0].Side != SideRead || got[1].Side != SideRead || got[1].CapacityUnits != 4 {
+		t.Fatalf("unexpected consumed capacity: %#v", got)
+	}
+
+	if ConsumedByTable(ModeTotal, map[string]float64{"a": 2})[0].Side != SideNone {
+		t.Fatal("a read that is not transactional reports no side")
 	}
 }
 

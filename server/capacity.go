@@ -23,6 +23,7 @@ func toWireConsumed(c *capacity.Consumed) *ConsumedCapacity {
 		TableName:     c.TableName,
 		CapacityUnits: aws.Float64(c.CapacityUnits),
 	}
+	cc.ReadCapacityUnits, cc.WriteCapacityUnits = sdkmap.SideUnits(c.CapacityUnits, c.Side)
 
 	if c.Breakdown {
 		applyWireBreakdown(cc, c)
@@ -34,14 +35,16 @@ func toWireConsumed(c *capacity.Consumed) *ConsumedCapacity {
 // applyWireBreakdown renders the INDEXES-level per-table/index breakdown. DynamoDB always reports
 // the Table sub-object (even when an index served the request) plus an entry per affected index.
 func applyWireBreakdown(cc *ConsumedCapacity, c *capacity.Consumed) {
-	table, gsi, lsi := sdkmap.Breakdown(c, wireCapacityEntry)
+	table, gsi, lsi := sdkmap.Breakdown(c, func(units float64) Capacity { return wireCapacityEntry(units, c.Side) })
 	cc.Table = &table
 	cc.GlobalSecondaryIndexes = gsi
 	cc.LocalSecondaryIndexes = lsi
 }
 
-// wireCapacityEntry builds a single Capacity sub-object carrying the given units. DynamoDB Local reports only
-// CapacityUnits there, and the ConsumedCapacity reference marks the read and write fields optional.
-func wireCapacityEntry(units float64) Capacity {
-	return Capacity{CapacityUnits: aws.Float64(units)}
+// wireCapacityEntry builds a single Capacity sub-object carrying the given units, which side repeats as
+// read or write units.
+func wireCapacityEntry(units float64, side capacity.Side) Capacity {
+	read, write := sdkmap.SideUnits(units, side)
+
+	return Capacity{CapacityUnits: aws.Float64(units), ReadCapacityUnits: read, WriteCapacityUnits: write}
 }

@@ -31,9 +31,10 @@ func TestForSearch(t *testing.T) {
 		{name: "table sums the sizes before rounding", mode: ModeIndexes, res: read(big, big, big), total: 2, table: 2},
 		{name: "consistent doubles", mode: ModeIndexes, res: read(big, big, big), consistent: true, total: 4, table: 4},
 		{name: "one small item", mode: ModeTotal, res: read(small), total: 0.5},
-		// Reading nothing costs nothing, unlike a GetItem of a missing item.
-		{name: "nothing read bills nothing", mode: ModeIndexes, res: read(), total: 0},
-		{name: "nothing read bills nothing at an index", mode: ModeIndexes, index: "i", kind: "GSI", res: read(), total: 0, indexUnits: 0},
+		// Reading nothing costs the minimum read, like a GetItem of a missing item (#464).
+		{name: "nothing read bills the minimum", mode: ModeIndexes, res: read(), total: 0.5, table: 0.5},
+		{name: "nothing read at consistent", mode: ModeIndexes, res: read(), consistent: true, total: 1, table: 1},
+		{name: "nothing read at an index", mode: ModeIndexes, index: "i", kind: "GSI", res: read(), total: 0.5, indexUnits: 0.5},
 		{name: "gsi bills the entries to the index", mode: ModeIndexes, index: "i", kind: "GSI", res: read(big, big, big), total: 2, indexUnits: 2},
 		// Each fetched item rounds up on its own: 3 x 1 unit, on top of the index's 0.5.
 		{

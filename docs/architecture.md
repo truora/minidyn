@@ -341,12 +341,12 @@ ADRs for the layers:
     `ReturnValues` in a `PutItem`, `UpdateItem` and `DeleteItem` (after the table
     lookup, and ahead of the placeholders), after the format of the table name in a `GetItem`,
     in a `BatchGetItem` right after the names sent with no projection, which come first
-    (#446; `ReturnConsumedCapacity` and the emulated
-    failure come after: Local ignores an invalid `ReturnConsumedCapacity` there, and D13
-    puts the emulated failure after the validation of the input), after the index in a `Query` (`Limit` is first) and after the
+    (#446; the emulated failure comes after, as D13
+    puts it after the validation of the input), after the index in a `Query` (`Limit` is first) and after the
     index and `ConsistentRead` on a GSI in a `Scan`. A front end sets
     `types.LegacyParameters` from the request (a parameter that is empty is absent) and
-    core, or the front end where it works before core, reports the first one present. The
+    core, or the front end where it works before core, reports the first one present. An
+    invalid enum of the request is reported instead (#463). The
     message names the replacement per operation: `ConditionExpression` for the
     `ConditionalOperator` of a `PutItem`, `UpdateItem` and `DeleteItem`, `FilterExpression`
     for that of a `Query` and `Scan`. An `UpdateItem`, `PutItem` and `DeleteItem` are answered as
@@ -583,8 +583,9 @@ ADRs for the layers:
     emulated failure: Local reports the mixed-parameter error ahead of the
     keys and ignores an invalid `ReturnConsumedCapacity` there. Only the
     names sent with no projection come before the legacy parameters (#446). A `BatchGetItem`
-    rejects an invalid `ReturnConsumedCapacity` (which Local never checks)
-    only after every table was read, when nothing else failed (#243). The
+    with an invalid `ReturnConsumedCapacity` (which Local never checks)
+    answers that instead of either, and ahead of its keys and tables, but
+    after the lengths of its lists (#463). The
     count stays with the duplicate check rather than with the shape checks
     of `frontend.NewBatchWrite`, because Local reports a duplicate ahead of the limit. An
     error names the table and the position of the repeated key (`index: 3`),
@@ -811,20 +812,20 @@ ADRs for the layers:
   (`validateMapsNeedExpression`, `validatePlaceholderKeys`,
   `validateUnusedPlaceholders`), shared by both front ends, in the order Local
   answers them:
-  - PutItem: the table, ReturnValues, names or values sent with no condition,
-    the item's numbers and size, its key values and missing key, RVOCCF, the
+  - PutItem: the enums (#463), the table, names or values sent with no condition,
+    the item's numbers and size, its key values and missing key, the
     keys of the placeholders, the numbers of the condition values, the
     condition's own problems, then the names and values it does not use.
-  - DeleteItem: the table, ReturnValues, names or values sent with no
-    condition, RVOCCF, the key, the keys of the placeholders, the numbers, the
+  - DeleteItem: the enums, the table, names or values sent with no
+    condition, the key, the keys of the placeholders, the numbers, the
     condition's own problems, then the unused names and values.
-  - UpdateItem: the table, ReturnValues, the legacy parameters, names or
+  - UpdateItem: the enums, the table, the legacy parameters, names or
     values sent with no expression (before the key), the key, the keys of the
     placeholders, the numbers, sizes and name entries (`validateUpdateLimits`),
     the update expression's own problems (syntax, static errors, operands,
     overlapping paths, redundant parentheses, a clause used twice), then the
     condition's, the names and values it and the update do not use, a nested
-    key path of the condition, RVOCCF, a target on the table's key and a
+    key path of the condition, a target on the table's key and a
     nested key path of the update.
   - GetItem: names sent with no projection (before the table; a front end
     calls `core.ValidateReadNamesNeedProjection`), the table, the keys of the
@@ -852,16 +853,9 @@ ADRs for the layers:
 
   Step 3 (#243) moved the rest:
   - `ReturnConsumedCapacity`: Local ignores an invalid value on every
-    operation (reads, writes, batches and transactions) and does the work, so
-    minidyn rejects it, as the docs say (D1), only when nothing else in the
-    request would fail: after the table, the condition and the evaluation of
-    an update. `Put`, `Update` and `Delete` run
-    `core.ValidateReturnConsumedCapacity` right before they write, and the
-    engine reports it after the read has answered (`GetItem`, `Query`,
-    `Scan`, `BatchGetItem`, `TransactGetItems`) (D12). A `BatchWriteItem`
-    reports it right before its writes, and a `TransactWriteItems` once its
-    writes and
-    conditions have passed, before it commits (#448).
+    operation (reads, writes, batches and transactions) and does the work.
+    minidyn rejects it, first only when nothing else would fail (#243, #448),
+    and since #463 ahead of the rest of the request, as real DynamoDB does.
   - UpdateItem, PutItem and DeleteItem: the names or values sent with no
     expression come before the legacy parameters, and a legacy parameter next
     to an expression is Local's own error (D3).
@@ -875,7 +869,8 @@ ADRs for the layers:
     undefined placeholders, update targets that overlap or conflict), then
     its unused names and values, are checked in `core.ValidateWriteValues`,
     in the item's turn, so they come before the shape of the items after it
-    and before the tables and RVOCCF. A
+    and before the tables, after the item's
+    `ReturnValuesOnConditionCheckFailure` (#463). A
     native matcher or updater has no DynamoDB syntax to check
     (`core.LabeledWriteExpressionsFor`). The walk stops there and the engine
     reports an error of an expression (`inItemTurn`, `core.IsInItemTurn`)
@@ -1339,17 +1334,9 @@ ADRs for the layers:
     paths, in the shape of a projection, as real DynamoDB returns them (#465).
   - Consumed capacity is a front-end concern:
     - every operation parses the mode (`capacity.ParseMode`) before it
-      calls `core`, but an invalid one, which Local ignores, is rejected only
-      when nothing else fails (#243): `Put`, `Update` and `Delete` report it
-      themselves (`core.ValidateReturnConsumedCapacity`) after the condition
-      and the evaluation of the update, right before they write, and the
-      engine reports it after a read (`GetItem`, `Query`, `Scan`,
-      `BatchGetItem`, `TransactGetItems`) has answered without error. A
-      `BatchWriteItem` reports it after the whole batch validated, right
-      before the writes, and a
-      `TransactWriteItems` after its writes and conditions passed, before
-      they are committed (the undo log rewinds them; a `ClientRequestToken`
-      replay is rejected by it too, as its answer reports capacity) (#448).
+      calls `core`, and an invalid one, which Local ignores, is rejected ahead
+      of the rest of the request, as real DynamoDB does (#463, see "Request
+      enums" below).
       The two transactions and the two batches bill in the engine (#479
       and #480): the front end passes the text of the mode and maps the
       `[]*capacity.Consumed` back. A BatchWriteItem sizes each request before
@@ -1404,9 +1391,43 @@ ADRs for the layers:
 - **Order:** in the single-item operations, which run in the engine
   (`frontend.Engine.PutItem` and the others), an emulated failure is checked
   before the name of the table, the empty maps, expression validation and the
-  table lookup, and before an invalid `ReturnConsumedCapacity`, which is
-  rejected only when nothing else fails (D12, #243). The engine maps the rest
-  of the request only after the table is found.
+  table lookup, and before an invalid enum of the request (#463). The engine
+  maps the rest of the request only after the table is found.
+- **Request enums (#463):** real DynamoDB validates them ahead of everything
+  else, so an invalid `ReturnConsumedCapacity`, `ReturnValues` or
+  `ReturnValuesOnConditionCheckFailure` is the answer whatever else is wrong
+  with the table, the items, the keys, the expressions or the legacy
+  parameters (records R2OrderConsumedCapacityFOO and R4RequestEnumOrder of
+  `docs/verification`). minidyn checks them after the emulated failure, in one step:
+  `core.ValidateRequestEnums` for the single-item operations (the engine
+  calls it before the table lookup, and `core.Table.Put`, `Update` and
+  `Delete` first thing, for a caller of `core`), `capacity.ParseMode` for the
+  others.
+  - A `PutItem` or `DeleteItem` answers every invalid enum in one `validation
+    errors detected` message: `ReturnConsumedCapacity`, `ReturnValues`, then
+    `ReturnValuesOnConditionCheckFailure`.
+  - An `UpdateItem` reports its `ReturnValues`, then its
+    `ReturnValuesOnConditionCheckFailure`, alone and ahead of
+    `ReturnConsumedCapacity`. Its two capacity and failure-mode texts have no
+    `1 validation error detected: ` prefix.
+  - A `TableName` that is missing or 1 or 2 characters long joins the message
+    (`core.TableNameAndEnumsError`): a short name first, then the enums; a
+    missing name last, but for `GetItem`, which names it first, and
+    `UpdateItem`, which names it after `ReturnConsumedCapacity` and reports a
+    short one alone. A name sent as `""` is reported alone.
+  - The lengths of lists, `Limit` and a `TotalSegments` out of range are
+    reported alone, ahead of `ReturnConsumedCapacity`; a `Segment` that is not
+    under `TotalSegments`, or has none, comes after it, and so does a
+    `TotalSegments` without a `Segment` (not recorded).
+  - In a `TransactWriteItems`, an item's numbers and attribute names come
+    before its `ReturnValuesOnConditionCheckFailure`; its expressions, key and
+    table, and the token lookup, after it; and an item over the size limit
+    after that of every item.
+  - `""` is rejected too. Only raw JSON can tell it from a parameter left out:
+    the server marks it (`core.SentEmptyEnum`) for
+    `ReturnConsumedCapacity` and `ReturnValuesOnConditionCheckFailure`. In the
+    Go types of both front ends `""` is the SDK's "not sent" and stays
+    accepted.
 - **Table operations (#300):** `CreateTable`, `UpdateTable`, `DeleteTable`
   and `DescribeTable` fail only with `EmulateFailureForTable` on the whole
   table (an index-scoped one does not apply), never with the global
@@ -1417,14 +1438,13 @@ ADRs for the layers:
   fail, so there is no parity case.
   [ADR](adr/2026-11-28-check-emulated-failures-first-in-table-operations.md).
 - **Batches and transactions (#275):** these check, in order, the input shape,
-  the emulated failure, then each request or item; an invalid
-  `ReturnConsumedCapacity`, which Local never checks, is rejected only after
-  the failure and every item, when nothing else failed (#243, #448); Local
-  answers a missing table or key first.
+  the emulated failure, an invalid `ReturnConsumedCapacity` (#463, which Local
+  never checks), then each request or item.
   A `BatchGetItem`'s legacy parameters (#156) are part of its input shape, so
   they are checked before the emulated failure:
   Local reports the mixed-parameter error before everything and ignores an
-  invalid `ReturnConsumedCapacity` there.
+  invalid `ReturnConsumedCapacity` there. Real DynamoDB reports the invalid
+  value instead, so minidyn does too, ahead of the failure (#463).
   For `TransactWriteItems` the input shape is the item count (#291): null,
   empty, or over 100 (`core.ValidateTransactWriteCount`). That an item sets
   exactly one operation is checked with the numbers, item by item in request
@@ -1454,8 +1474,8 @@ ADRs for the layers:
   request order: an entry without a Get (what a null entry decodes to,
   `core.TransactGetNoGetError`) answers before the emulated failure. The first
   other problem (a missing table, an empty table name included, an invalid
-  key, a duplicate) answers after it, as in the batches, and before
-  `ReturnConsumedCapacity`, which is rejected only after the reads; the walk
+  key, a duplicate) answers after it, as in the batches, and after an invalid
+  `ReturnConsumedCapacity` (#463); the walk
   stops at the first error of either kind. A key with a
   String, a Number or a Binary of another type than the key attribute's (#367)
   is one of those: Local cancels the transaction with that text as the message
@@ -1467,15 +1487,16 @@ ADRs for the layers:
   an item's ProjectionExpression is checked before its key, once: the reads use
   the projections the walk parsed (`core.Table.ReadChecked`). It is an item
   error because the table is looked up to know it, so it answers after the
-  emulated failure and before the mode. DynamoDB Local ignores an
+  emulated failure and the mode. DynamoDB Local ignores an
   invalid `ReturnConsumedCapacity` on every operation (see `e2e/README.md`), so
   the order of the mode against the items of a batch or a transaction is
-  pinned by parity cases that pair it with another error
-  (`TestE2E_BatchTransactWriteCapacityModeIsCheckedLast`, #448), and by unit
-  tests for what follows: a valid request with a bad mode, a transaction
-  rewound, a replay.
-  `ReturnValuesOnConditionCheckFailure` is an item-level check, so it comes
-  after the failure, as in the single-item operations. A table-scoped failure
+  pinned by parity cases that pair it with another error, which assert each
+  engine (`TestE2E_BatchTransactWriteCapacityModeIsCheckedLast`), and by unit
+  tests.
+  A transaction checks the `ReturnValuesOnConditionCheckFailure` of an item in
+  that item's turn of the walk, ahead of its expressions and the
+  `ClientRequestToken` lookup (#463), so it comes after the failure, as in the
+  single-item operations. A table-scoped failure
   fails the whole call when any table it touches is the scoped one.
   Unprocessed-items emulation is the only partial path.
 - **Idempotency (#345):** a `TransactWriteItems` with a `ClientRequestToken`

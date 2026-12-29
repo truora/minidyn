@@ -75,7 +75,7 @@ func orderTable(t *testing.T) *Table {
 	return table
 }
 
-// PutItem: ReturnValues, the maps sent with no condition, the key of the item, RVOCCF, the keys of
+// PutItem: the enums (#463), the maps sent with no condition, the key of the item, the keys of
 // the placeholders, the condition's own problems, then the names and values it does not use.
 func TestPutItemValidationOrder(t *testing.T) {
 	table := orderTable(t)
@@ -91,8 +91,8 @@ func TestPutItemValidationOrder(t *testing.T) {
 		want  string
 	}{
 		{"ValuesWithoutConditionBeforeKey", types.PutItemInput{Item: noKey, ExpressionAttributeValues: unused}, needsExpression},
-		{"ValuesWithoutConditionBeforeMode", types.PutItemInput{Item: item, ExpressionAttributeValues: unused, ReturnValuesOnConditionCheckFailure: badMode}, needsExpression},
-		{"KeyBeforeMode", types.PutItemInput{Item: noKey, ReturnValuesOnConditionCheckFailure: badMode}, missingKey},
+		{"ModeBeforeValuesWithoutCondition", types.PutItemInput{Item: item, ExpressionAttributeValues: unused, ReturnValuesOnConditionCheckFailure: badMode}, badModeText},
+		{"ModeBeforeKey", types.PutItemInput{Item: noKey, ReturnValuesOnConditionCheckFailure: badMode}, badModeText},
 		{"ModeBeforePlaceholderKey", types.PutItemInput{
 			Item: item, ConditionExpression: new("name = :a"), ExpressionAttributeValues: map[string]*types.Item{"a": {S: new("x")}},
 			ReturnValuesOnConditionCheckFailure: badMode,
@@ -115,7 +115,7 @@ func TestPutItemValidationOrder(t *testing.T) {
 	}
 }
 
-// DeleteItem: the maps sent with no condition, then RVOCCF, the key, the keys of the placeholders,
+// DeleteItem: the enums (#463), the maps sent with no condition, the key, the keys of the placeholders,
 // the condition's own problems, then the names and values it does not use.
 func TestDeleteItemValidationOrder(t *testing.T) {
 	table := orderTable(t)
@@ -130,7 +130,7 @@ func TestDeleteItemValidationOrder(t *testing.T) {
 		input types.DeleteItemInput
 		want  string
 	}{
-		{"ValuesWithoutConditionBeforeMode", types.DeleteItemInput{Key: key, ExpressionAttributeValues: unused, ReturnValuesOnConditionCheckFailure: badMode}, needsExpression},
+		{"ModeBeforeValuesWithoutCondition", types.DeleteItemInput{Key: key, ExpressionAttributeValues: unused, ReturnValuesOnConditionCheckFailure: badMode}, badModeText},
 		{"ModeBeforeKey", types.DeleteItemInput{Key: noKey, ReturnValuesOnConditionCheckFailure: badMode}, "Member must satisfy enum value set: [ALL_OLD, NONE]"},
 		{"KeyBeforePlaceholderKey", types.DeleteItemInput{Key: noKey, ConditionExpression: new("name = :a"), ExpressionAttributeValues: badKeyValues}, "The number of conditions on the keys is invalid"},
 		{"PlaceholderKey", types.DeleteItemInput{Key: key, ConditionExpression: new("name = :a"), ExpressionAttributeValues: badKeyValues}, `ExpressionAttributeValues contains invalid key: Syntax error; key: "a"`},

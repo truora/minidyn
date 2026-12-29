@@ -29,11 +29,22 @@ func wclRun(seeded bool, call func(ctx context.Context, c *dynamodb.Client) erro
 }
 
 // DynamoDB Local accepts a ReturnConsumedCapacity outside INDEXES, TOTAL and NONE and answers as if it
-// were NONE; minidyn rejects it, as the docs say (TestE2E_ConsumedCapacityInvalidMode, "Intentional
-// divergences" in e2e/README.md), but only when nothing else in the request fails (#243). A failing
-// condition, or an update that fails when it is evaluated, is what both report, and the item stays as
-// it was.
+// were NONE; minidyn rejects it (TestE2E_ConsumedCapacityInvalidMode, "Intentional divergences" in
+// e2e/README.md) ahead of a failing condition or an update that fails when it is evaluated, as real
+// DynamoDB does (#463). Local reports the failure. The item stays as it was in both.
 func TestE2E_ConsumedCapacityInvalidModeAfterOtherFailures(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"PutConditionFails":                       {enumOne(enumCapacity("FOO")), "ConditionalCheckFailedException: The conditional request failed"},
+		"PutConditionFailsOnMissingItem":          {enumOne(enumCapacity("FOO")), "ConditionalCheckFailedException: The conditional request failed"},
+		"UpdateConditionFails":                    {enumBare(enumCapacity("FOO")), "ConditionalCheckFailedException: The conditional request failed"},
+		"UpdateConditionFailsOnMissingItem":       {enumBare(enumCapacity("FOO")), "ConditionalCheckFailedException: The conditional request failed"},
+		"DeleteConditionFails":                    {enumOne(enumCapacity("FOO")), "ConditionalCheckFailedException: The conditional request failed"},
+		"DeleteConditionFailsOnMissingItem":       {enumOne(enumCapacity("FOO")), "ConditionalCheckFailedException: The conditional request failed"},
+		"UpdateRuntimeErrorMissingAttribute":      {enumBare(enumCapacity("FOO")), "api error ValidationException: The provided expression refers to an attribute that does not exist in the item"},
+		"UpdateRuntimeErrorOnMissingItem":         {enumBare(enumCapacity("FOO")), "api error ValidationException: The provided expression refers to an attribute that does not exist in the item"},
+		"UpdateRuntimeErrorAfterPassingCondition": {enumBare(enumCapacity("FOO")), "api error ValidationException: The provided expression refers to an attribute that does not exist in the item"},
+	}
+
 	bad := dynamodbtypes.ReturnConsumedCapacity("FOO")
 	key := capacityKey("k1")
 	tbl := aws.String(parityPokemonTable)
@@ -87,7 +98,7 @@ func TestE2E_ConsumedCapacityInvalidModeAfterOtherFailures(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, wclRun(tt.seeded, tt.call)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", wclRun(tt.seeded, tt.call)) })
 	}
 }
 

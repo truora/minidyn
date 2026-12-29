@@ -253,6 +253,10 @@ func parityCCFDeleteOtherItemMatches(t *testing.T, client *dynamodb.Client) any 
 }
 
 func TestE2E_ReturnValuesOnConditionCheckFailure(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"UpdateItemInvalidValue": {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure"))},
+	}
+
 	const (
 		allOld = dynamodbtypes.ReturnValuesOnConditionCheckFailureAllOld
 		none   = dynamodbtypes.ReturnValuesOnConditionCheckFailureNone
@@ -288,7 +292,7 @@ func TestE2E_ReturnValuesOnConditionCheckFailure(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, tt.fn)
+			runEnumOrder(t, ahead, tt.name, "", tt.fn)
 		})
 	}
 }

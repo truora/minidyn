@@ -262,7 +262,7 @@ func TestBatchGetItemValidatesTheKeysThePredicateWouldLeaveOut(t *testing.T) {
 	require.Zero(t, asked, "the batch fails before the predicate is asked")
 }
 
-func TestBatchWriteItemRejectsAnInvalidModeOnlyAfterTheRequestsPass(t *testing.T) {
+func TestBatchWriteItemRejectsAnInvalidModeAfterTheListsOnly(t *testing.T) {
 	e := pokemonsEngine(t)
 
 	req, load := batchOf(map[string][]core.WriteRequest{"pokemons": {putOf("1")}})
@@ -276,7 +276,14 @@ func TestBatchWriteItemRejectsAnInvalidModeOnlyAfterTheRequestsPass(t *testing.T
 	req.ReturnConsumedCapacity = "SOME"
 
 	_, err = e.BatchWriteItem(req, nil, load)
-	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
+	requireError(t, err, "ValidationException", "Value 'SOME' at 'returnConsumedCapacity'")
+
+	// a list without requests is reported alone (#463)
+	req, load = batchOf(map[string][]core.WriteRequest{"pokemons": {}})
+	req.ReturnConsumedCapacity = "SOME"
+
+	_, err = e.BatchWriteItem(req, nil, load)
+	requireError(t, err, "ValidationException", "The batch write request list for a table cannot be null or empty: pokemons")
 }
 
 type tableCall struct {
@@ -747,13 +754,13 @@ func TestBatchGetItemFailureOfTheLeastTableNameWins(t *testing.T) {
 	})
 }
 
-func TestBatchGetItemRejectsAnInvalidModeOnlyAfterTheRead(t *testing.T) {
+func TestBatchGetItemRejectsAnInvalidModeBeforeTheRead(t *testing.T) {
 	e := pokemonsEngine(t)
 	arm(e)
 
 	const invalidMode = "Value 'SOME' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"
 
-	// the mode is rejected right after the read, so a predicate is never asked about a call that fails
+	// the mode is rejected ahead of the read, so a predicate is never asked about a call that fails
 	load, keys := getRequest(map[string][]string{"pokemons": {"1"}})
 	asked := 0
 
@@ -762,21 +769,25 @@ func TestBatchGetItemRejectsAnInvalidModeOnlyAfterTheRead(t *testing.T) {
 	requireError(t, err, "ValidationException", invalidMode)
 	require.Zero(t, asked, "the call fails, so the predicate is not asked")
 
-	// what fails in the read comes before the mode: a projection, then a table that is missing
+	// ahead of what fails in the read: a projection, and a table that is missing (#463)
 	badProjection := func() []core.BatchGetEntry {
 		return []core.BatchGetEntry{{Table: "pokemons", Projection: new("#undefined")}}
 	}
 
-	err = e.BatchGetItem(&BatchGet{ReturnConsumedCapacity: "SOME"}, func(string, int) bool { asked++; return false }, badProjection, keys,
-		func([]core.BatchGetEntry, []*capacity.Consumed) { t.Fatal("a projection error is an error") })
-	requireError(t, err, "ValidationException", "An expression attribute name used in the document path is not defined; attribute name: #undefined")
-	require.NotContains(t, err.Error(), invalidMode, "the projection error beats the invalid mode")
-	require.Zero(t, asked)
+	err = e.BatchGetItem(&BatchGet{ReturnConsumedCapacity: "SOME"}, nil, badProjection, keys, func([]core.BatchGetEntry, []*capacity.Consumed) {})
+	requireError(t, err, "ValidationException", invalidMode)
 
 	load, keys = getRequest(map[string][]string{"missing": {"1"}})
 
 	err = e.BatchGetItem(&BatchGet{ReturnConsumedCapacity: "SOME"}, nil, load, keys, func([]core.BatchGetEntry, []*capacity.Consumed) {})
-	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
+	requireError(t, err, "ValidationException", invalidMode)
+
+	// but the length of a list is reported alone
+	load, keys = getRequest(map[string][]string{"pokemons": {}})
+
+	err = e.BatchGetItem(&BatchGet{ReturnConsumedCapacity: "SOME"}, nil, load, keys, func([]core.BatchGetEntry, []*capacity.Consumed) {})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), invalidMode)
 }
 
 // A read is billed by the stored item, by its consistency, whatever the projection (#282), and the

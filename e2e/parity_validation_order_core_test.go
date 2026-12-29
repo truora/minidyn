@@ -14,8 +14,59 @@ import (
 // The orders of #243: what the front ends used to check ahead of core (the unused names and
 // values, ReturnValuesOnConditionCheckFailure, ReturnValues, ReturnConsumedCapacity, the bad
 // placeholder keys) is checked where DynamoDB checks it, one request with two problems at a
-// time. Every case sends two problems and asserts the one DynamoDB Local reports first.
+// time. Every case sends two problems and asserts the one DynamoDB Local reports first, except
+// where one is an invalid enum of the request, which minidyn reports first, as real DynamoDB does
+// (#463).
 func TestE2E_ValidationOrderCore(t *testing.T) { //nolint:gocognit // one table of independent parity cases
+	ahead := map[string]enumAhead{
+		"PutBadReturnValuesRVOCCF":                      {enumTwo(enumReturnValuesConstraint, enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Return values set to invalid value"},
+		"DeleteBadReturnValuesRVOCCF":                   {enumTwo(enumReturnValuesConstraint, enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Return values set to invalid value"},
+		"UpdateBadNumberInvalidRVOCCF":                  {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeValues contains invalid value: A value provided cannot be converted into a number for key :v"},
+		"PutMissingKeyInvalidRVOCCF":                    {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: One of the required keys was not given a value"},
+		"PutOversizedKeyInvalidRVOCCF":                  {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Hash primary key values must be under 2048 bytes, and range primary key values must be under 1024 bytes"},
+		"PutUnusedValueMissingTableInvalidReturnValues": {enumBare("Return values set to invalid value"), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"PutBadCapacityMissingTable":                    {enumOne(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"UpdateBadCapacityMissingTable":                 {enumBare(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"DeleteBadCapacityMissingTable":                 {enumOne(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"GetBadCapacityMissingTable":                    {enumOne(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"PutBadCapacityMissingKey":                      {enumOne(enumCapacity("BOGUS")), "api error ValidationException: One of the required keys was not given a value"},
+		"UpdateBadCapacityMissingKey":                   {enumBare(enumCapacity("BOGUS")), "api error ValidationException: The number of conditions on the keys is invalid"},
+		"DeleteBadCapacityMissingKey":                   {enumOne(enumCapacity("BOGUS")), "api error ValidationException: The number of conditions on the keys is invalid"},
+		"GetBadCapacityMissingKey":                      {enumOne(enumCapacity("BOGUS")), "api error ValidationException: The number of conditions on the keys is invalid"},
+		"PutBadCapacityUnusedValue":                     {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}"},
+		"UpdateBadCapacityUnusedValue":                  {enumBare(enumCapacity("BOGUS")), "api error ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}"},
+		"DeleteBadCapacityUnusedValue":                  {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}"},
+		"PutRVOCCFMissingTable":                         {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"UpdateRVOCCFMissingTable":                      {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"DeleteRVOCCFMissingTable":                      {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"UpdateRVOCCFUnusedValue":                       {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}"},
+		"UpdateRVOCCFUnusedName":                        {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"},
+		"UpdateRVOCCFUndefinedValue":                    {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: An expression attribute value used in expression is not defined; attribute value: :x"},
+		"UpdateRVOCCFSyntaxError":                       {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: Syntax error; token: \"<EOF>\", near: \"SET\""},
+		"UpdateRVOCCFMissingKey":                        {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: The number of conditions on the keys is invalid"},
+		"PutBadCapacityRVOCCF":                          {enumTwo(enumCapacity("BOGUS"), enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure"))},
+		"PutBadCapacityBadReturnValues":                 {enumTwo(enumCapacity("BOGUS"), enumReturnValuesConstraint), "api error ValidationException: Return values set to invalid value"},
+		"PutBadCapacitySyntaxError":                     {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Invalid ConditionExpression: Syntax error; token: \"<EOF>\", near: \"= \""},
+		"PutBadCapacityUndefinedValue":                  {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Invalid ConditionExpression: An expression attribute value used in expression is not defined; attribute value: :x"},
+		"PutBadReturnValuesMissingTable":                {enumBare("Return values set to invalid value"), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"UpdateBadCapacityRVOCCF":                       {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure"))},
+		"UpdateBadCapacitySyntaxError":                  {enumBare(enumCapacity("BOGUS")), "api error ValidationException: Invalid UpdateExpression: Syntax error; token: \"<EOF>\", near: \"SET\""},
+		"UpdateBadCapacityUndefinedValue":               {enumBare(enumCapacity("BOGUS")), "api error ValidationException: Invalid UpdateExpression: An expression attribute value used in expression is not defined; attribute value: :x"},
+		"DeleteBadCapacityRVOCCF":                       {enumTwo(enumCapacity("BOGUS"), enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure"))},
+		"DeleteBadCapacityBadReturnValues":              {enumTwo(enumCapacity("BOGUS"), enumReturnValuesConstraint), "api error ValidationException: Return values set to invalid value"},
+		"DeleteBadCapacitySyntaxError":                  {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Invalid ConditionExpression: Syntax error; token: \"<EOF>\", near: \"= \""},
+		"DeleteBadReturnValuesMissingTable":             {enumBare("Return values set to invalid value"), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"GetBadCapacityUnusedName":                      {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}"},
+		"GetBadCapacitySyntaxError":                     {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Invalid ProjectionExpression: Syntax error; token: \"<EOF>\", near: \",\""},
+		"QueryBadCapacityMissingTable":                  {enumOne(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"ScanBadCapacityMissingTable":                   {enumOne(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"QueryBadCapacityUnusedValue":                   {enumOne(enumCapacity("BOGUS")), "api error ValidationException: Value provided in ExpressionAttributeValues unused in expressions: keys: {:u}"},
+		"BatchGetBadCapacityMissingTable":               {enumOne(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"TransactGetBadCapacityMissingTable":            {enumOne(enumCapacity("BOGUS")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"PutValuesWithoutExpressionRVOCCF":              {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeValues can only be specified when using expressions"},
+		"DeleteValuesWithoutExpressionRVOCCF":           {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeValues can only be specified when using expressions"},
+	}
+
 	tbl := aws.String(emptyKeyTable)
 	missing := aws.String("no-such-table")
 	okKey := ekItem{"pk": ekS("a"), "sk": ekS("1")}
@@ -311,6 +362,6 @@ func TestE2E_ValidationOrderCore(t *testing.T) { //nolint:gocognit // one table 
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", voRun(tt.fn)) })
 	}
 }

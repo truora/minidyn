@@ -702,7 +702,13 @@ func TestE2E_ConsumedCapacityInvalidMode(t *testing.T) {
 
 					require.ErrorAs(t, err, &apiErr)
 					require.Equal(t, "ValidationException", apiErr.ErrorCode())
-					require.Equal(t, fmt.Sprintf(wantFormat, mode), apiErr.ErrorMessage())
+					want := fmt.Sprintf(wantFormat, mode)
+					if strings.HasPrefix(name, "UpdateItem") {
+						// real DynamoDB sends an UpdateItem's without the prefix (#463)
+						want = strings.TrimPrefix(want, "1 validation error detected: ")
+					}
+
+					require.Equal(t, want, apiErr.ErrorMessage())
 				})
 
 				t.Run("dynamodb-local", func(t *testing.T) {

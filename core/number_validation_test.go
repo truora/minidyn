@@ -341,7 +341,7 @@ func TestNumbers_reportedBeforeOtherItemProblems(t *testing.T) {
 		t.Parallel()
 
 		_, err := table.Put(&types.PutItemInput{TableName: &table.Name, Item: numItem(bad), ReturnValuesOnConditionCheckFailure: new("BOGUS")})
-		requireNumberError(t, err, msgInvalidNumber)
+		require.ErrorContains(t, err, "returnValuesOnConditionCheckFailure")
 	})
 
 	t.Run("put: ReturnValues comes first", func(t *testing.T) {
@@ -437,14 +437,14 @@ func TestUpdateDelete_numbersAfterTheKey(t *testing.T) {
 		}
 	})
 
-	t.Run("update: values before ReturnValuesOnConditionCheckFailure", func(t *testing.T) {
+	t.Run("update: ReturnValuesOnConditionCheckFailure before the values", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := table.Update(&types.UpdateItemInput{
 			TableName: &table.Name, Key: numKey("1"), UpdateExpression: "SET x = :v", ExpressionAttributeValues: bad,
 			ReturnValuesOnConditionCheckFailure: new("BOGUS"),
 		})
-		requireNumberError(t, err, wantEAV)
+		require.ErrorContains(t, err, "returnValuesOnConditionCheckFailure")
 	})
 
 	t.Run("update: ReturnValues comes first", func(t *testing.T) {

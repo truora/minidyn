@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	docsize "github.com/truora/minidyn/calculate-size"
 	"github.com/truora/minidyn/interpreter"
@@ -38,6 +39,14 @@ func validateItemSize(item map[string]*types.Item) error {
 	}
 
 	return validateItemNameLengths(item)
+}
+
+// isItemSizeError reports whether err says an item, or the operands of an update, are over the size
+// limit.
+func isItemSizeError(err error) bool {
+	typed, ok := errors.AsType[types.Error](err)
+
+	return ok && (strings.HasPrefix(typed.Message(), itemSizeText) || strings.HasPrefix(typed.Message(), updateItemSizeText))
 }
 
 // validateUpdatedItemSize rejects the item an update has produced when it is over the size limit.

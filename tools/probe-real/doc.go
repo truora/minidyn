@@ -25,7 +25,8 @@
 //
 // Cases named R2... are the second round, which repeats each claim; the others are the
 // first round. Those named R3... record the error texts of issue #341, and those named R4...
-// settle the 1 MB page and the integer values of #466, and the index units of #464.
+// settle the 1 MB page and the integer values of #466, the index units of #464, and the order of the
+// request enums of #463.
 //
 // Every table a probe creates is named with the prefix "m224-" and deleted when the probe
 // ends. -cleanup deletes any that a crashed run left behind: only those created over

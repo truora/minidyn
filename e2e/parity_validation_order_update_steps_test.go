@@ -13,8 +13,22 @@ import (
 // TestE2E_ValidationOrderCore does not pin: ReturnValues and the key against the maps sent with
 // no expression and the keys of the placeholders, the keys against the numbers, the update's
 // target on the table's key against the unused names and values and RVOCCF, RVOCCF against the
-// update's own problems, and the unused names against the unused values.
+// update's own problems, and the unused names against the unused values. minidyn reports an invalid
+// RVOCCF ahead of all of them, as real DynamoDB does (#463).
 func TestE2E_ValidationOrderUpdateSteps(t *testing.T) { //nolint:gocognit // one table of independent parity cases
+	ahead := map[string]enumAhead{
+		"UpdateBadValueKeyRVOCCF":             {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeValues contains invalid key: Syntax error; key: \"a\""},
+		"UpdateTargetKeyRVOCCF":               {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure"))},
+		"UpdateOverlapRVOCCF":                 {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]"},
+		"UpdateParenthesesRVOCCF":             {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: The expression has redundant parentheses;"},
+		"UpdateOperandErrorRVOCCF":            {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: Incorrect operand type for operator or function; operator or function: +, operand type: S"},
+		"UpdateTwoClausesRVOCCF":              {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid UpdateExpression: The \"SET\" section can only be used once in an update expression;"},
+		"UpdateConditionSyntaxRVOCCF":         {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Invalid ConditionExpression: Syntax error; token: \"<EOF>\", near: \"= \""},
+		"UpdateConditionNestedKeyRVOCCF":      {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Key attributes must be scalars; list random access '[]' and map lookup '.' are not allowed: Key: pk"},
+		"UpdateConditionNestedKeyIndexRVOCCF": {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Key attributes must be scalars; list random access '[]' and map lookup '.' are not allowed: Key: pk"},
+		"UpdateConditionNestedKeyNameRVOCCF":  {enumBare(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Key attributes must be scalars; list random access '[]' and map lookup '.' are not allowed: Key: pk"},
+	}
+
 	tbl := aws.String(emptyKeyTable)
 	okKey := ekItem{"pk": ekS("a"), "sk": ekS("1")}
 	noSK := ekItem{"pk": ekS("a")}
@@ -116,7 +130,7 @@ func TestE2E_ValidationOrderUpdateSteps(t *testing.T) { //nolint:gocognit // one
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", voRun(tt.fn)) })
 	}
 
 	// A transaction's Update item reports a placeholder that only appears inside a longer one.
@@ -199,6 +213,6 @@ func TestE2E_ValidationOrderUpdateSteps(t *testing.T) { //nolint:gocognit // one
 	}
 
 	for _, tt := range emptyMapTests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", voRun(tt.fn)) })
 	}
 }

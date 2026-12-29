@@ -176,11 +176,11 @@ func UnprocessedWrites[V any](tables []BatchWriteTable, requestItems map[string]
 //     BatchWriteLimit requests;
 //  2. the emulated failure, global or armed for any table of the batch, the first by the order of the
 //     tables;
-//  3. core.ValidateBatchWrite over the requests that load maps: the tables and their lists, the
+//  3. an invalid ReturnConsumedCapacity (#463), after a batch without tables, a table without
+//     requests and a table name DynamoDB does not accept (core.ValidateBatchWriteEntries);
+//  4. core.ValidateBatchWrite over the requests that load maps: the tables and their lists, the
 //     values, the names of the tables, then each request of each table in order, and a table that is
 //     missing last;
-//  4. an invalid ReturnConsumedCapacity, which Local never checks, so it is rejected only when
-//     nothing else fails and right before the writes (#448, D12);
 //  5. the requests in order, table by table, each unless unprocessed names it.
 //
 // load runs after the emulated failure, once, and sets the Requests of every table in req. unprocessed
@@ -217,13 +217,13 @@ func (e *Engine) BatchWriteItem(req *BatchWrite, unprocessed func(table string, 
 
 	load(req.Tables)
 
-	if err := e.validateBatchWrite(req.Tables); err != nil {
-		return nil, err
-	}
-
 	mode, modeErr := capacity.ParseMode(req.ReturnConsumedCapacity)
 	if modeErr != nil {
-		return nil, sdkmap.MapKnownError(modeErr)
+		return nil, batchWriteModeError(req.Tables, modeErr)
+	}
+
+	if err := e.validateBatchWrite(req.Tables); err != nil {
+		return nil, err
 	}
 
 	var acc *capacity.WriteAccumulator
@@ -242,6 +242,21 @@ func (e *Engine) BatchWriteItem(req *BatchWrite, unprocessed func(table string, 
 	}
 
 	return acc.Consumed(mode), nil
+}
+
+// batchWriteModeError is the answer to a batch with an invalid ReturnConsumedCapacity: that error,
+// or the one of the lists of its tables, which DynamoDB reports alone (#463).
+func batchWriteModeError(tables []BatchWriteTable, modeErr error) error {
+	lengths := make(map[string]int, len(tables))
+	for i := range tables {
+		lengths[tables[i].Table] = len(tables[i].Requests)
+	}
+
+	if err := core.ValidateBatchWriteEntries(lengths); err != nil {
+		return sdkmap.MapKnownError(err)
+	}
+
+	return sdkmap.MapKnownError(modeErr)
 }
 
 // tableFailure is the emulated failure of a batch: the global one, or the one armed for the table of
@@ -349,9 +364,10 @@ type BatchGet struct {
 // BatchGetItem reads the keys of a batch, in the order of D13: the names sent with no projection of
 // any entry (#446), the legacy parameters of each entry, the emulated failure (global or armed for any
 // table), the checks of the keys of the whole batch (core.ValidateBatchGetKeys), the tables and keys of
-// every entry, then the names, projection and read of each entry (core.ReadBatchGet), and an invalid
-// ReturnConsumedCapacity last, which Local never checks, so it is rejected only when nothing else
-// fails (#243). It is rejected before the unprocessed predicate is asked, so a call that fails asks
+// every entry, then the names, projection and read of each entry (core.ReadBatchGet). An invalid
+// ReturnConsumedCapacity answers instead of an error of the names or the legacy parameters, ahead of
+// the failure, and right after the failure otherwise, but after the errors of the lengths of the
+// batch (#463). A batch that fails is rejected before the unprocessed predicate is asked, so it asks
 // it nothing.
 //
 // load runs first and returns the cheap fields of the entries: Table, as the request wrote it (a name
@@ -383,25 +399,25 @@ func (e *Engine) BatchGetItem(req *BatchGet, unprocessed func(table string, i in
 
 	slices.SortFunc(entries, func(a, b core.BatchGetEntry) int { return cmp.Compare(a.Table, b.Table) })
 
-	if err := core.ValidateBatchGetNamesNeedProjection(entries); err != nil {
+	mode, modeErr := capacity.ParseMode(req.ReturnConsumedCapacity)
+
+	if err := batchGetParameters(entries); err != nil {
+		if modeErr != nil {
+			return sdkmap.MapKnownError(modeErr)
+		}
+
 		return sdkmap.MapKnownError(err)
 	}
-
-	for i := range entries {
-		if err := core.ValidateLegacyParameters(types.LegacyParameters{AttributesToGet: entries[i].AttributesToGet}); err != nil {
-			return sdkmap.MapKnownError(err)
-		}
-	}
-
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else in the request fails: after every table was read (#243).
-	mode, modeErr := capacity.ParseMode(req.ReturnConsumedCapacity)
 
 	if err := e.tableFailure(len(entries), func(i int) string { return core.TableNameOf(entries[i].Table) }); err != nil {
 		return err
 	}
 
 	keys(entries)
+
+	if modeErr != nil {
+		return batchGetModeError(entries, modeErr)
+	}
 
 	if err := e.validateBatchGetKeys(entries); err != nil {
 		return err
@@ -412,10 +428,6 @@ func (e *Engine) BatchGetItem(req *BatchGet, unprocessed func(table string, i in
 	lookup := func(ref string) (*core.Table, error) { return e.getTable(core.TableNameOf(ref)) }
 	if err := core.ReadBatchGet(entries, lookup); err != nil {
 		return sdkmap.MapKnownError(err)
-	}
-
-	if modeErr != nil {
-		return sdkmap.MapKnownError(modeErr)
 	}
 
 	var units map[string]float64
@@ -430,6 +442,37 @@ func (e *Engine) BatchGetItem(req *BatchGet, unprocessed func(table string, i in
 	done(entries, capacity.ConsumedByTable(mode, units))
 
 	return nil
+}
+
+// batchGetParameters checks what the entries of a BatchGetItem say besides their keys, ahead of the
+// emulated failure: names sent with no projection, then the legacy parameters.
+func batchGetParameters(entries []core.BatchGetEntry) error {
+	if err := core.ValidateBatchGetNamesNeedProjection(entries); err != nil {
+		return err
+	}
+
+	for i := range entries {
+		if err := core.ValidateLegacyParameters(types.LegacyParameters{AttributesToGet: entries[i].AttributesToGet}); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// batchGetModeError is the answer to a batch with an invalid ReturnConsumedCapacity: that error, or
+// the one of the lengths of its lists, which DynamoDB reports alone (#463).
+func batchGetModeError(entries []core.BatchGetEntry, modeErr error) error {
+	lengths := make(map[string]int, len(entries))
+	for i := range entries {
+		lengths[entries[i].Table] = len(entries[i].Keys)
+	}
+
+	if err := core.ValidateBatchGetLists(lengths); err != nil {
+		return sdkmap.MapKnownError(err)
+	}
+
+	return sdkmap.MapKnownError(modeErr)
 }
 
 // answerBatchGetEntry says which keys of entry i the emulation leaves out and, when units is not nil,

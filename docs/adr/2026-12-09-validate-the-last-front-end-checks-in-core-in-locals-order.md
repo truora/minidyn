@@ -1,6 +1,8 @@
 # Validate the last front-end checks in core, in DynamoDB Local's order
 
-**Status:** Accepted
+**Status:** Accepted. Where it places `ReturnConsumedCapacity`, `ReturnValues` and
+`ReturnValuesOnConditionCheckFailure` it is superseded by #463: they are checked first, as real
+DynamoDB does (see `docs/architecture.md`, "Request enums").
 
 ## Context
 

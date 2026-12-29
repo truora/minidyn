@@ -808,9 +808,15 @@ func numValOrderCases() []numValCase {
 }
 
 func TestE2E_NumberValidationOrder(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"PutItemNumberBeforeReturnValuesOnConditionCheckFailure":   {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: A value provided cannot be converted into a number"},
+		"PutMissingTableBeforeReturnValuesOnConditionCheckFailure": {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "ResourceNotFoundException: Cannot do operations on a non-existent table"},
+		"PutUnusedValueBeforeReturnValuesOnConditionCheckFailure":  {enumOne(enumOnConditionFailure("BOGUS", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeValues can only be specified when using expressions"},
+	}
+
 	cases := numValOrderCases()
 
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+	runEnumOrderLines(t, ahead, func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := numValSetup(t, client)

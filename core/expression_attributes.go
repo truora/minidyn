@@ -47,11 +47,8 @@ func validateExpressionKeys(empty types.ExpressionSet, exprNames map[string]stri
 
 // validateMapsNeedExpression is the first part of validateExpressionKeys, for a write whose values
 // are the core's: names, then values, sent with no expression to use them. PutItem, DeleteItem and
-// UpdateItem run it ahead of the key. Then, as Local does (#243): PutItem checks the key,
-// ReturnValuesOnConditionCheckFailure and the keys of the placeholders; DeleteItem checks
-// ReturnValuesOnConditionCheckFailure, the key and the keys of the placeholders; UpdateItem
-// checks the key and the keys of the placeholders, and ReturnValuesOnConditionCheckFailure near
-// the end, after the nested key path of the condition.
+// UpdateItem run it ahead of the key. Then, as Local does (#243): PutItem checks the key and the
+// keys of the placeholders; DeleteItem and UpdateItem do the same.
 func validateMapsNeedExpression(empty types.ExpressionSet, exprNames map[string]string, exprValues map[string]*types.Item, genericExpressions ...string) error {
 	if !mapsWithoutExpression(empty, exprNames, len(exprValues), genericExpressions) {
 		return nil

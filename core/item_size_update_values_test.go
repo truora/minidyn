@@ -113,7 +113,7 @@ func TestUpdateOperandsSizeOrder(t *testing.T) {
 		{"an undefined value in the condition", func(in *types.UpdateItemInput) { in.ConditionExpression = new("n = :u") }, updateItemSizeMsg},
 		{"an undeclared name in the condition", func(in *types.UpdateItemInput) { in.ConditionExpression = new("#z = :v") }, updateItemSizeMsg},
 		{"a nested key path in the condition", func(in *types.UpdateItemInput) { in.ConditionExpression = new("id.x = :v") }, updateItemSizeMsg},
-		{"an invalid ReturnValuesOnConditionCheckFailure", func(in *types.UpdateItemInput) { in.ReturnValuesOnConditionCheckFailure = new("X") }, updateItemSizeMsg},
+		{"an invalid ReturnValuesOnConditionCheckFailure", func(in *types.UpdateItemInput) { in.ReturnValuesOnConditionCheckFailure = new("X") }, "returnValuesOnConditionCheckFailure"},
 		{"a target on the key", func(in *types.UpdateItemInput) { in.UpdateExpression = "SET id = :v" }, updateItemSizeMsg},
 		{"a nested target on the key", func(in *types.UpdateItemInput) { in.UpdateExpression = "SET n = :v, id.x = :v" }, updateItemSizeMsg},
 

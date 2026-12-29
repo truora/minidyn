@@ -260,6 +260,11 @@ func TestE2E_AttributeName_ExpressionNames(t *testing.T) {
 // invalid entries Local reports is its own order (it does not give the lowest key for an empty
 // name and a long one, and its hash order is not specified), so no case has two.
 func TestE2E_AttributeName_ExpressionNamesOrder(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"UpdateReturnValuesOnConditionCheckFailureEmpty": {enumBare(enumOnConditionFailure("X", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeNames contains invalid value: Empty attribute name for key #n"},
+		"UpdateReturnValuesOnConditionCheckFailureLong":  {enumBare(enumOnConditionFailure("X", "returnValuesOnConditionCheckFailure")), "api error ValidationException: ExpressionAttributeNames contains invalid value: Attribute name is too large, must be less than 65536 bytes for key #n"},
+	}
+
 	long := map[string]string{"#n": anName(anNameLimit)}
 	empty := map[string]string{"#n": ""}
 	over := &dynamodbtypes.AttributeValueMemberM{Value: ekItem{"k": ksS(isLimit)}}
@@ -362,7 +367,7 @@ func TestE2E_AttributeName_ExpressionNamesOrder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }
 
@@ -374,6 +379,10 @@ func TestE2E_AttributeName_ExpressionNamesOrder(t *testing.T) {
 // takes from a Go map (the cases "PutBeforeNumber", "PutBeforeSize" and "UpdateValueMapBeforeNumber"
 // failed intermittently, #341), so they are not asserted; minidyn reports the name.
 func TestE2E_AttributeName_Empty(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"PutBeforeReturnValuesOnConditionCheckFailure": {enumOne(enumOnConditionFailure("X", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Empty attribute name"},
+	}
+
 	mp := func(name string) dynamodbtypes.AttributeValue {
 		return &dynamodbtypes.AttributeValueMemberM{Value: ekItem{name: ekS("x")}}
 	}
@@ -414,7 +423,7 @@ func TestE2E_AttributeName_Empty(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }
 

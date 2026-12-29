@@ -40,17 +40,17 @@ func TestUpdateItemValidationOrder(t *testing.T) {
 		{"NumberBeforeUnused", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET n = :w", ExpressionAttributeValues: map[string]*types.Item{":w": {S: new("x")}, ":v": {N: new("abc")}},
 		}, badNumberText},
-		{"NumberBeforeMode", types.UpdateItemInput{
+		{"ModeBeforeNumber", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET n = :v", ExpressionAttributeValues: badNumber, ReturnValuesOnConditionCheckFailure: badMode,
-		}, badNumberText},
+		}, badModeText},
 		{"SyntaxBeforeUnused", types.UpdateItemInput{Key: key, UpdateExpression: "SET", ExpressionAttributeValues: value}, "Invalid UpdateExpression: Syntax error"},
 		{"StaticBeforeUnused", types.UpdateItemInput{Key: key, UpdateExpression: "SET a = foo(b)", ExpressionAttributeValues: unused}, "Invalid UpdateExpression"},
 		{"OverlapBeforeUnusedName", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v, a = :v", ExpressionAttributeNames: unusedName, ExpressionAttributeValues: value,
 		}, "Two document paths overlap"},
-		{"OverlapBeforeMode", types.UpdateItemInput{
+		{"ModeBeforeOverlap", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v, a = :v", ExpressionAttributeValues: value, ReturnValuesOnConditionCheckFailure: badMode,
-		}, "Two document paths overlap"},
+		}, badModeText},
 		{"RedundantParenthesesBeforeUnused", types.UpdateItemInput{Key: key, UpdateExpression: "SET a = ((:v))", ExpressionAttributeValues: unused}, "redundant parentheses"},
 		{"OperandBeforeUnused", types.UpdateItemInput{Key: key, UpdateExpression: "SET a = :v + :v", ExpressionAttributeValues: unused}, "Incorrect operand type"},
 		{"TwoClausesBeforeUnusedName", types.UpdateItemInput{
@@ -59,12 +59,12 @@ func TestUpdateItemValidationOrder(t *testing.T) {
 		{"ConditionSyntaxBeforeUnused", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ConditionExpression: new("n = "), ExpressionAttributeValues: unused,
 		}, "Invalid ConditionExpression: Syntax error"},
-		{"UnusedValueBeforeMode", types.UpdateItemInput{
+		{"ModeBeforeUnusedValue", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: unused, ReturnValuesOnConditionCheckFailure: badMode,
-		}, unusedValueText},
-		{"UnusedNameBeforeMode", types.UpdateItemInput{
+		}, badModeText},
+		{"ModeBeforeUnusedName", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeNames: unusedName, ExpressionAttributeValues: value, ReturnValuesOnConditionCheckFailure: badMode,
-		}, unusedNameText},
+		}, badModeText},
 		{"UnusedNameBeforeValue", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeNames: unusedName, ExpressionAttributeValues: unused,
 		}, unusedNameText},
@@ -72,10 +72,10 @@ func TestUpdateItemValidationOrder(t *testing.T) {
 		{"ModeBeforeTargetOnKey", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET id = :v", ExpressionAttributeValues: value, ReturnValuesOnConditionCheckFailure: badMode,
 		}, badModeText},
-		{"ConditionNestedKeyBeforeMode", types.UpdateItemInput{
+		{"ModeBeforeConditionNestedKey", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ConditionExpression: new("id.x = :v"), ExpressionAttributeValues: value,
 			ReturnValuesOnConditionCheckFailure: badMode,
-		}, "Key attributes must be scalars"},
+		}, badModeText},
 		{"SubstringValueIsUnused", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :vv", ExpressionAttributeValues: map[string]*types.Item{":v": {S: new("x")}, ":vv": {S: new("y")}},
 		}, "Value provided in ExpressionAttributeValues unused in expressions: keys: {:v}"},
@@ -85,12 +85,12 @@ func TestUpdateItemValidationOrder(t *testing.T) {
 		{"ModeBeforeCapacity", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: value, ReturnValuesOnConditionCheckFailure: badMode, ReturnConsumedCapacity: badMode,
 		}, badModeText},
-		{"UnusedBeforeCapacity", types.UpdateItemInput{
+		{"CapacityBeforeUnused", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: unused, ReturnConsumedCapacity: badMode,
-		}, unusedValueText},
-		{"KeyBeforeCapacity", types.UpdateItemInput{
+		}, "'BOGUS' at 'returnConsumedCapacity'"},
+		{"CapacityBeforeKey", types.UpdateItemInput{
 			Key: noKey, UpdateExpression: "SET a = :v", ExpressionAttributeValues: value, ReturnConsumedCapacity: badMode,
-		}, "The number of conditions on the keys is invalid"},
+		}, "'BOGUS' at 'returnConsumedCapacity'"},
 		{"Capacity", types.UpdateItemInput{
 			Key: key, UpdateExpression: "SET a = :v", ExpressionAttributeValues: value, ReturnConsumedCapacity: badMode,
 		}, "'BOGUS' at 'returnConsumedCapacity'"},

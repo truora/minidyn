@@ -39,18 +39,18 @@ type TransactWrite struct {
 //     operation count, empty maps, placeholder keys, numbers and values, then its own expressions,
 //     then the names and values it does not use;
 //  4. the ClientRequestToken lookup, which an error of the walk's numbers, operation count,
-//     placeholder keys or unused names and values precedes but one of an item's expressions follows
-//     (#345, #470);
-//  5. ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE, per item: an intentional
-//     divergence from Local, which does not check the value in a transaction (see e2e/README.md,
-//     "Intentional divergences", TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue);
-//  6. each item in its turn (core.ApplyTransactWrite, #450): its table (the name, then the lookup),
+//     placeholder keys, ReturnValuesOnConditionCheckFailure or unused names and values precedes but
+//     one of an item's expressions follows (#345, #463, #470);
+//  5. each item in its turn (core.ApplyTransactWrite, #450): its table (the name, then the lookup),
 //     its key, the missing ConditionExpression of a ConditionCheck, its condition and write, a second
 //     operation on its target. The first error of the request ends the walk there, so a later item's
-//     missing table does not come before an earlier item's error;
-//  7. ReturnConsumedCapacity outside INDEXES, TOTAL and NONE (#448), once the writes and conditions
-//     have passed and before they are committed: the undo log rewinds them. A replay of a token is
-//     rejected by it too, as the answer it would give reports capacity.
+//     missing table does not come before an earlier item's error.
+//
+// The walk checks an item's ReturnValuesOnConditionCheckFailure ahead of its expressions and of the
+// token lookup, but after its numbers and attribute names, and ahead of any item's size (#463),
+// which DynamoDB Local does not check at all in a transaction (see e2e/README.md, "Intentional
+// divergences", TestE2E_TransactReturnValuesOnConditionCheckFailureInvalidValue). An invalid
+// ReturnConsumedCapacity is reported before the walk (#463), after the table names.
 //
 // load runs after the item count, the token length and an emulated failure that needs no operation
 // (a failure armed for a table runs after it). It maps the request into one core.TransactWriteOp
@@ -72,14 +72,15 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 		return nil, sdkmap.MapKnownError(err)
 	}
 
-	// DynamoDB Local never checks ReturnConsumedCapacity, so an invalid one is rejected, as the docs
-	// say, only when nothing else fails (#448, D12): a replay is rejected by it too, and a transaction
-	// that applies is rewound before it is committed. Until then the mode is NONE.
 	mode, modeErr := capacity.ParseMode(req.ReturnConsumedCapacity)
 
 	ops, err := e.loadOperations(load)
 	if err != nil {
 		return nil, err
+	}
+
+	if modeErr != nil {
+		return nil, e.transactModeError(ops, modeErr)
 	}
 
 	// DynamoDB Local reports an invalid number or a wrong operation count anywhere in the request,
@@ -102,31 +103,18 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 		fingerprint = core.FingerprintTransactWriteItems(operationsByItem(req.Items, ops))
 	}
 
-	// The mode is part of the request (#470), unless it is invalid, which fails for itself.
-	compared := string(mode)
-	if modeErr != nil {
-		compared = ""
-	}
-
-	replay, tokenErr := e.tokens.CheckCall(req.Token, fingerprint, compared)
+	// The mode is part of the request (#470).
+	replay, tokenErr := e.tokens.CheckCall(req.Token, fingerprint, string(mode))
 	if tokenErr != nil {
 		return nil, sdkmap.MapKnownError(tokenErr)
 	}
 
 	if replay {
-		if modeErr != nil {
-			return nil, sdkmap.MapKnownError(modeErr)
-		}
-
 		return e.replayConsumed(mode, ops), nil
 	}
 
 	if valuesErr != nil {
 		return nil, sdkmap.MapKnownError(valuesErr)
-	}
-
-	if checkErr := e.checkTransactReturnValues(ops); checkErr != nil {
-		return nil, checkErr
 	}
 
 	// The tables are looked up, and watched for rollback (core.Undo), in each item's turn.
@@ -143,10 +131,6 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 		execErr = sdkmap.TransactionCanceled(&cancel)
 	}
 
-	if execErr == nil && modeErr != nil {
-		execErr = sdkmap.MapKnownError(modeErr)
-	}
-
 	if execErr != nil {
 		undo.Rewind()
 
@@ -154,7 +138,7 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 	}
 
 	// A call that fails is not remembered, so the retry of an emulated failure applies.
-	e.tokens.RememberCall(req.Token, fingerprint, compared)
+	e.tokens.RememberCall(req.Token, fingerprint, string(mode))
 
 	return e.billTargets(mode, targets), nil
 }
@@ -234,6 +218,7 @@ func (e *Engine) writeValues(n int, ops []core.TransactWriteOp) []core.WriteValu
 
 		item.Expression, item.Item, item.Names = op.Values, op.Item, op.Names
 		item.Sized = core.LabeledWriteExpressionsFor(table, op.UpdateExpression, op.ConditionExpression)
+		item.ReturnValuesOnConditionCheckFailure, item.Shape = op.ReturnValuesOnConditionCheckFailure, shapeNames[op.Kind]
 
 		switch op.Kind {
 		case core.TransactItemPut:
@@ -266,18 +251,27 @@ func operationsByItem(n int, ops []core.TransactWriteOp) [][]core.TransactWriteO
 	return items
 }
 
-// checkTransactReturnValues rejects the whole transaction, before any write, when an item has a
-// ReturnValuesOnConditionCheckFailure outside ALL_OLD and NONE. The items are valid in shape: each
-// sets one operation.
-func (e *Engine) checkTransactReturnValues(ops []core.TransactWriteOp) error {
+// checkOperationTable rejects the table of an operation that DynamoDB would not accept. An ARN it
+// refuses is reported at the path of the operation (#470).
+func (e *Engine) checkOperationTable(op *core.TransactWriteOp) error {
+	if err := core.ValidateTransactTableARN(op.Table, op.Index, shapeNames[op.Kind]); err != nil {
+		return sdkmap.MapKnownError(err)
+	}
+
+	return e.checkTableName(&op.Table)
+}
+
+// transactModeError is the answer to a transaction with an invalid ReturnConsumedCapacity: that
+// error, or the one of a table name DynamoDB does not accept (#463). DynamoDB answers one message
+// with both for a short name (record R4RequestEnumOrder), which minidyn does not.
+func (e *Engine) transactModeError(ops []core.TransactWriteOp, modeErr error) error {
 	for i := range ops {
-		err := core.ValidateTransactItemReturnValuesOnConditionCheckFailure(ops[i].Index, shapeNames[ops[i].Kind], &ops[i].ReturnValuesOnConditionCheckFailure)
-		if err != nil {
-			return sdkmap.MapKnownError(err)
+		if err := e.checkOperationTable(&ops[i]); err != nil {
+			return err
 		}
 	}
 
-	return nil
+	return sdkmap.MapKnownError(modeErr)
 }
 
 // writeTargets describes every write of the transaction for billing. A ConditionCheck is billed by
@@ -355,12 +349,7 @@ type transactRun struct {
 // Table looks up the table of item i, where DynamoDB Local does: a name it does not accept fails
 // first.
 func (r *transactRun) Table(i int) (*core.Table, error) {
-	op := &r.ops[i]
-	if err := core.ValidateTransactTableARN(op.Table, op.Index, shapeNames[op.Kind]); err != nil {
-		return nil, sdkmap.MapKnownError(err)
-	}
-
-	if err := r.e.checkTableName(&r.ops[i].Table); err != nil {
+	if err := r.e.checkOperationTable(&r.ops[i]); err != nil {
 		return nil, err
 	}
 
@@ -520,11 +509,10 @@ type TransactGetEntry struct {
 
 // TransactGetItems atomically reads the items of a transaction, in the order of D13: the item count
 // (#319), the walk of the entries in request order, an entry without a Get answering before
-// anything else (#319), the emulated failure, the first other problem of the items (a missing
-// table, an invalid key, a key of the wrong type, which cancels the transaction (#367), a duplicate),
-// then the reads, and an invalid ReturnConsumedCapacity last, which Local never checks, so it is
-// rejected only when nothing else fails (#243). The walk stops at the first error of either kind,
-// so an entry after it is never examined.
+// anything else (#319), the emulated failure, an invalid ReturnConsumedCapacity (#463), the first
+// other problem of the items (a missing table, an invalid key, a key of the wrong type, which cancels
+// the transaction (#367), a duplicate), then the reads. The walk stops at the first error of either
+// kind, so an entry after it is never examined.
 //
 // load runs right after the count, because an entry without a Get answers before the emulated
 // failure. It returns the cheap fields of every entry (NoGet, Table, Projection, Names), not the
@@ -557,6 +545,10 @@ func (e *Engine) TransactGetItems(req *TransactGet, load func() []TransactGetEnt
 
 	if err := e.entriesFailure(entries); err != nil {
 		return err
+	}
+
+	if modeErr != nil {
+		return sdkmap.MapKnownError(modeErr)
 	}
 
 	if itemErr != nil {
@@ -592,10 +584,6 @@ func (e *Engine) TransactGetItems(req *TransactGet, load func() []TransactGetEnt
 		}
 	}
 
-	if modeErr != nil {
-		return sdkmap.MapKnownError(modeErr)
-	}
-
 	done(entries, capacity.TransactReadsByTable(mode, unitsByTable))
 
 	return nil
@@ -619,7 +607,7 @@ func (e *Engine) entriesFailure(entries []TransactGetEntry) error {
 // checkTransactGet walks the entries in request order, as DynamoDB Local does, and returns two
 // errors: entryErr for an entry without a Get, which answers before the emulated failure and an
 // invalid ReturnConsumedCapacity (#319), and itemErr for the first other problem, which answers
-// after the emulated failure and before an invalid ReturnConsumedCapacity, which comes last (#243).
+// after both (#463).
 // It sets the Key of each entry from key(i), where the old code mapped it, and the checked
 // projection of each entry, for the reads.
 func (e *Engine) checkTransactGet(entries []TransactGetEntry, key func(i int) map[string]*types.Item) (entryErr, itemErr error) {
@@ -662,8 +650,7 @@ func (e *Engine) checkTransactGet(entries []TransactGetEntry, key func(i int) ma
 		keyText, err := table.CheckedKeyOf(entry.Key)
 		if err != nil {
 			// A key of the wrong type cancels the transaction. The table is looked up to know it, so it
-			// answers after the emulated failure, and before an invalid ReturnConsumedCapacity, which
-			// comes last (#367, #243, D13).
+			// answers after the emulated failure and an invalid ReturnConsumedCapacity (#367, #463, D13).
 			if message, ok := core.TransactGetKeyCancellation(err); ok {
 				return nil, sdkmap.TransactionCanceledMessage(message)
 			}

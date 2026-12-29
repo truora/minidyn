@@ -21,6 +21,9 @@ import (
 
 const defaultIndexActivationDelay = 0
 
+// BatchGetKeyLimit is the most keys a BatchGetItem may name, over all its tables.
+const BatchGetKeyLimit = 100
+
 // DynamoDB's text for the checks a batch gets before any of its keys or items is looked at.
 const (
 	msgBatchDuplicateKeys   = "Provided list of item keys contains duplicates"
@@ -51,9 +54,6 @@ const (
 	// clientRequestTokenLimit is the longest ClientRequestToken of a TransactWriteItems, in
 	// UTF-16 code units (Java's String.length, which is what DynamoDB counts).
 	clientRequestTokenLimit = 36
-
-	// batchGetKeyLimit is the most keys a BatchGetItem may name, over all its tables.
-	batchGetKeyLimit = 100
 )
 
 // QueryInput struct to represent a query input
@@ -563,14 +563,40 @@ func ValidateBatchGetKeys(requests map[string][]map[string]*types.Item) error {
 			seen[id] = struct{}{}
 
 			count++
-			if count > batchGetKeyLimit {
-				return TooManyItemsError("BatchGetItem", batchGetKeyCount(requests), batchGetKeyLimit)
+			if count > BatchGetKeyLimit {
+				return TooManyItemsError("BatchGetItem", batchGetKeyCount(requests), BatchGetKeyLimit)
 			}
 		}
 	}
 
 	// the names come after every key, as DynamoDB Local reads them, and before any table is looked up
 	return validateTableReferences(names)
+}
+
+// ValidateBatchGetLists checks the lengths of the lists of a BatchGetItem, by table, as
+// ValidateBatchGetKeys does among its checks of the keys: a batch without tables, a table without
+// keys and more keys than the limit. They are all that answers ahead of an invalid
+// ReturnConsumedCapacity (#463, record R4RequestEnumOrder).
+func ValidateBatchGetLists(lengths map[string]int) error {
+	if len(lengths) == 0 {
+		return validationError(msgBatchGetNoRequests)
+	}
+
+	total := 0
+
+	for _, name := range slices.Sorted(maps.Keys(lengths)) {
+		if lengths[name] == 0 {
+			return validationError(fmt.Sprintf(msgBatchGetEmptyKeys, name))
+		}
+
+		total += lengths[name]
+	}
+
+	if total > BatchGetKeyLimit {
+		return TooManyItemsError("BatchGetItem", total, BatchGetKeyLimit)
+	}
+
+	return nil
 }
 
 // checkBatchGetKey validates the values of a key of a BatchGetItem (validateKeyValues) and
@@ -3357,6 +3383,9 @@ type WriteRequest struct {
 // WriteValues are one item of a TransactWriteItems request: how many operations it sets and the
 // attribute values of its operation.
 type WriteValues struct {
+	// ReturnValuesOnConditionCheckFailure is the mode of the operation, "" when not sent, and Shape
+	// the name DynamoDB gives the operation in its error: "put", "update", "delete" or "conditionCheck".
+	ReturnValuesOnConditionCheckFailure, Shape string
 	// Operations is how many of Put, Update, Delete and ConditionCheck the item sets. Exactly
 	// one is valid.
 	Operations int
@@ -3513,6 +3542,10 @@ func ValidateWriteValues(ops []WriteValues) error {
 			return validationError(msgTransactWriteTwoOps, "index", strconv.Itoa(i))
 		}
 
+		if err := validateWriteItemEnum(i, op); err != nil {
+			return err
+		}
+
 		// A names or values map sent as {} next to an expression comes right after it (#336).
 		if err := validateWriteItemEmptyMaps(op); err != nil {
 			return err
@@ -3525,19 +3558,63 @@ func ValidateWriteValues(ops []WriteValues) error {
 		}
 
 		if err := validateWriteItemValues(op); err != nil {
-			return err
+			return afterLaterEnums(err, ops, i+1)
 		}
 
 		// The item's own expressions, then the names and values they do not use, are checked in the
-		// item's turn, ahead of the shape and the numbers of the items after it, of the tables and of
-		// RVOCCF (#243, #444). The walk stops there. A problem of an expression waits for the token
-		// lookup; an unused name or value does not (#470).
+		// item's turn, ahead of the shape and the numbers of the items after it and of the tables
+		// (#243, #444). The walk stops there. A problem of an expression waits for the token lookup; an
+		// unused name or value does not (#470).
 		if err := op.expressionProblems(); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// afterLaterEnums is the answer for err, a problem of the values of an item: an item that is too
+// large comes after the enum of every item, so of those from next on too (#463).
+func afterLaterEnums(err error, ops []WriteValues, next int) error {
+	if !isItemSizeError(err) {
+		return err
+	}
+
+	for i := next; i < len(ops); i++ {
+		if enumErr := validateWriteItemEnum(i, ops[i]); enumErr != nil {
+			return enumErr
+		}
+	}
+
+	return err
+}
+
+// validateWriteItemEnum checks the ReturnValuesOnConditionCheckFailure of the item at index, in its
+// turn and ahead of its expressions, its keys, its table and the token lookup. DynamoDB reads the
+// numbers and attribute names of the item first (#463, record R4RequestEnumOrder).
+func validateWriteItemEnum(index int, op WriteValues) error {
+	if isNoneOrAllOld(op.ReturnValuesOnConditionCheckFailure) {
+		return nil
+	}
+
+	if op.hasExpression() {
+		if err := validateValueNames(op.Expression); err != nil {
+			return err
+		}
+
+		err := types.ValidateExpressionAttributeValues(op.Expression, func() []string {
+			return interpreter.ExpressionValuePlaceholders(op.Expressions...)
+		})
+		if err != nil {
+			return types.NewError("ValidationException", err.Error(), nil)
+		}
+	}
+
+	if err := validateItemValues(op.Item); err != nil {
+		return err
+	}
+
+	return ValidateTransactItemReturnValuesOnConditionCheckFailure(index, op.Shape, &op.ReturnValuesOnConditionCheckFailure)
 }
 
 // inItemTurn is the error of the expressions of an item of a TransactWriteItems. It ends the walk of
@@ -3753,20 +3830,16 @@ func ValidateBatchWriteLists(lengths map[string]int) error {
 // uses table name order, and the requests of a table in order. Both are minidyn's choices (D1
 // level 3), pinned by unit tests.
 func ValidateBatchWrite(lookup func(name string) (*Table, bool), requests map[string][]WriteRequest) error {
-	if len(requests) == 0 {
-		return validationError(msgBatchWriteNoRequests)
-	}
-
-	names := slices.Sorted(maps.Keys(requests))
-
 	lengths := make(map[string]int, len(requests))
 	for name, reqs := range requests {
 		lengths[name] = len(reqs)
 	}
 
-	if err := ValidateBatchWriteLists(lengths); err != nil {
+	if err := validateBatchWriteEntries(lengths); err != nil {
 		return err
 	}
+
+	names := slices.Sorted(maps.Keys(requests))
 
 	var missing error
 
@@ -3795,6 +3868,28 @@ func ValidateBatchWrite(lookup func(name string) (*Table, bool), requests map[st
 	}
 
 	return missing
+}
+
+// validateBatchWriteEntries rejects a batch without tables, or a table without requests.
+func validateBatchWriteEntries(lengths map[string]int) error {
+	if len(lengths) == 0 {
+		return validationError(msgBatchWriteNoRequests)
+	}
+
+	return ValidateBatchWriteLists(lengths)
+}
+
+// ValidateBatchWriteEntries runs the checks of a BatchWriteItem that answer ahead of an invalid
+// ReturnConsumedCapacity (#463): a batch without tables, a table without requests, and a table name
+// DynamoDB does not accept. No record has the last one next to an invalid mode: for a BatchGetItem
+// with a short name DynamoDB answers one message with both (R4RequestEnumOrder), which minidyn does
+// not. lengths are the lengths of the lists by table name.
+func ValidateBatchWriteEntries(lengths map[string]int) error {
+	if err := validateBatchWriteEntries(lengths); err != nil {
+		return err
+	}
+
+	return validateTableReferences(slices.Sorted(maps.Keys(lengths)))
 }
 
 // validateTableReferences checks the table names of a batch request.
@@ -3975,11 +4070,11 @@ func (t *Table) PutInTransaction(input *types.PutItemInput) (map[string]*types.I
 }
 
 func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional write, key resolution, GSI updates
-	if err := ValidateNoneOrAllOldReturnValues(input.ReturnValues); err != nil {
+	if err := validateWriteEnums(PutItemOperation, input.ReturnValues, input.ReturnValuesOnConditionCheckFailure, input.ReturnConsumedCapacity); err != nil {
 		return nil, err
 	}
 
-	// Names or values with no condition to use them come right after ReturnValues, ahead of the
+	// Names or values with no condition to use them come right after the enums, ahead of the
 	// legacy parameters (#243), which come ahead of the item (#156, #447).
 	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), input.ExpressionAttributeNames, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
 		return nil, err
@@ -3990,7 +4085,7 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	}
 
 	// DynamoDB reports the numbers of the item first, then its size (#320), the values of its key
-	// attributes and a key attribute it lacks, and only then RVOCCF, the keys of the placeholders
+	// attributes and a key attribute it lacks, and only then the keys of the placeholders
 	// and the numbers of the condition values (#243).
 	if err := validatePutItem(input.Item, sizeItem); err != nil {
 		return nil, err
@@ -4003,10 +4098,6 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 	key, keyErr := t.primaryKeyOf(input.Item)
 	if keyErr != nil {
 		return nil, keyErr
-	}
-
-	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
-		return nil, err
 	}
 
 	if err := validatePlaceholderKeys(input.ExpressionAttributeNames, input.ExpressionAttributeValues); err != nil {
@@ -4066,13 +4157,6 @@ func (t *Table) put(input *types.PutItemInput, sizeItem bool) (map[string]*types
 		return nil, err
 	}
 
-	// DynamoDB Local does not report an invalid ReturnConsumedCapacity at all, so the value is
-	// rejected, as the docs say, only when nothing else in the request fails: right before the write,
-	// after the condition (#243, D1).
-	if err := ValidateReturnConsumedCapacity(input.ReturnConsumedCapacity); err != nil {
-		return nil, err
-	}
-
 	old := t.Data[key]
 
 	t.writeItem(key, item, indexKeys)
@@ -4090,6 +4174,15 @@ func (t *Table) interpreterUpdate(input interpreter.UpdateInput) error {
 	}
 
 	return t.LangInterpreter.Update(input)
+}
+
+// validateWriteEnums is ValidateRequestEnums for the input of a write.
+func validateWriteEnums(op Operation, returnValues, onFailure, capacity *string) error {
+	return ValidateRequestEnums(op, RequestEnums{
+		ReturnValues:                        derefString(returnValues),
+		ReturnValuesOnConditionCheckFailure: derefString(onFailure),
+		ReturnConsumedCapacity:              derefString(capacity),
+	})
 }
 
 // ValidateNoneOrAllOldReturnValues accepts the ReturnValues modes that PutItem
@@ -4198,12 +4291,11 @@ func buildUpdateItemReturnAttributes(rv *string, paths [][]language.PathElement,
 
 // Update updates an item in the table based on the input
 func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional writes, interpreter update, GSI updates
-	// DynamoDB Local reports ReturnValues, the names or values sent with no expression to use them,
-	// the legacy parameters (#156), the key, the names or values sent as {} next to an expression,
+	// The enums come first (#463). Then DynamoDB Local reports the names or values sent with no
+	// expression to use them, the legacy parameters (#156), the key, the names or values sent as {} next to an expression,
 	// the keys of the placeholders, the numbers and sizes of the values, the update expression in
-	// full, the condition, the names and values no expression uses, RVOCCF, and ReturnConsumedCapacity
-	// last (#243).
-	if err := ValidateUpdateItemReturnValues(input.ReturnValues); err != nil {
+	// full, the condition, and the names and values no expression uses (#243).
+	if err := validateWriteEnums(UpdateItemOperation, input.ReturnValues, input.ReturnValuesOnConditionCheckFailure, input.ReturnConsumedCapacity); err != nil {
 		return nil, err
 	}
 
@@ -4252,7 +4344,7 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	}
 
 	// DynamoDB Local reports, after the expressions' own problems: a name or a value no expression
-	// uses, a nested key path of the condition, RVOCCF, a target on the table's key, then a nested
+	// uses, a nested key path of the condition, a target on the table's key, then a nested
 	// key path of the update (#243, #322).
 	expressions := []string{input.UpdateExpression, derefString(input.ConditionExpression)}
 	if err := validateUnusedPlaceholders(input.ExpressionAttributeNames, input.ExpressionAttributeValues, expressions, expressions); err != nil {
@@ -4260,10 +4352,6 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 	}
 
 	if err := t.validateNestedKeyPathsInCondition(input.ExpressionAttributeNames, input.ConditionExpression); err != nil {
-		return nil, err
-	}
-
-	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
 		return nil, err
 	}
 
@@ -4364,23 +4452,11 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 		indexKeys, err = t.indexKeysOf(item)
 	}
 
-	// DynamoDB Local does not report an invalid ReturnConsumedCapacity at all, so the value is
-	// rejected, as the docs say, only when nothing else in the request fails: right before the write,
-	// after the condition and the evaluation of the update (#243, D1).
-	var capacityErr error
-	if err == nil {
-		capacityErr = ValidateReturnConsumedCapacity(input.ReturnConsumedCapacity)
-	}
-
-	if err != nil || capacityErr != nil {
+	if err != nil {
 		if ok {
 			// the update ran on the stored item: put it back as it was
 			clear(item)
 			maps.Copy(item, oldItem)
-		}
-
-		if capacityErr != nil {
-			return nil, capacityErr
 		}
 
 		return nil, validationFailure(err)
@@ -4394,23 +4470,19 @@ func (t *Table) Update(input *types.UpdateItemInput) (map[string]*types.Item, er
 
 // Delete deletes an item in the table based on the input
 func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, error) { //nolint:gocognit,gocyclo // conditional delete, key resolution, index cleanup
-	if err := ValidateNoneOrAllOldReturnValues(input.ReturnValues); err != nil {
+	if err := validateWriteEnums(DeleteItemOperation, input.ReturnValues, input.ReturnValuesOnConditionCheckFailure, input.ReturnConsumedCapacity); err != nil {
 		return nil, err
 	}
 
 	aliases := deleteAliases(input.ExpressionAttributeNames)
 
 	// DeleteItem reports names or values with no condition to use them, then the legacy parameters
-	// (#156, #447), then RVOCCF, then the key, and then the keys of the placeholders (#243).
+	// (#156, #447), then the key, and then the keys of the placeholders (#243).
 	if err := validateMapsNeedExpression(types.EmptyOf(input.ConditionExpression, types.ConditionExpr), aliases, input.ExpressionAttributeValues, derefString(input.ConditionExpression)); err != nil {
 		return nil, err
 	}
 
 	if err := validateWriteLegacyParameters(input.Legacy, "", false, input.ConditionExpression); err != nil {
-		return nil, err
-	}
-
-	if err := ValidateReturnValuesOnConditionCheckFailure(input.ReturnValuesOnConditionCheckFailure); err != nil {
 		return nil, err
 	}
 
@@ -4469,13 +4541,6 @@ func (t *Table) Delete(input *types.DeleteItemInput) (map[string]*types.Item, er
 		if !matched {
 			return nil, t.conditionalCheckFailed(input.ConditionExpression, input.ReturnValuesOnConditionCheckFailure, item)
 		}
-	}
-
-	// DynamoDB Local does not report an invalid ReturnConsumedCapacity at all, so the value is
-	// rejected, as the docs say, only when nothing else in the request fails: after the condition,
-	// before the delete (#243, D1).
-	if err := ValidateReturnConsumedCapacity(input.ReturnConsumedCapacity); err != nil {
-		return nil, err
 	}
 
 	if !ok {
@@ -4761,10 +4826,7 @@ func (t *Table) markIndexCreating(g *types.GlobalSecondaryIndexDescription) {
 // ValidateReturnValuesOnConditionCheckFailure accepts the modes DynamoDB defines
 // for ReturnValuesOnConditionCheckFailure: empty, ALL_OLD and NONE.
 //
-// Put, Delete and Update call it, each at its place in DynamoDB Local's order (#243): Put after the
-// key of the item, Delete after the names and values sent with no condition and before the key, and
-// Update near the end, after the expressions, the unused placeholders and the nested key path of the
-// condition. No front end calls it, so core never runs with a bad mode.
+// Put and Delete reach it through ValidateRequestEnums, ahead of the rest of the request (#463).
 func ValidateReturnValuesOnConditionCheckFailure(rv *string) error {
 	if rv == nil || isNoneOrAllOld(*rv) {
 		return nil
@@ -4793,7 +4855,11 @@ func ValidateTransactItemReturnValuesOnConditionCheckFailure(index int, shape st
 }
 
 func returnValuesOnConditionCheckFailureMessage(value, path string) string {
-	return fmt.Sprintf("1 validation error detected: Value '%s' at '%s' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]", value, path)
+	return "1 validation error detected: " + returnValuesOnConditionCheckFailureConstraint(value, path)
+}
+
+func returnValuesOnConditionCheckFailureConstraint(value, path string) string {
+	return fmt.Sprintf("Value '%s' at '%s' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]", shownEnum(value), path)
 }
 
 // ConditionalCheckFailed builds the error of a failed condition. With

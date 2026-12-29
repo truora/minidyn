@@ -63,6 +63,12 @@ func TestBothFrontEndsRefuseTableARNsAsRealDynamoDB(t *testing.T) {
 						TransactItems: []ddbtypes.TransactWriteItem{item},
 					})
 					require.ErrorContains(t, err, arnRefusal(ref, "transactItems.1.member."+member+".tableName", constraint))
+
+					// the table comes before an invalid ReturnConsumedCapacity too (#463)
+					_, err = f.TransactWriteItems(bg, &dynamodb.TransactWriteItemsInput{
+						TransactItems: []ddbtypes.TransactWriteItem{item}, ReturnConsumedCapacity: "FOO",
+					})
+					require.ErrorContains(t, err, arnRefusal(ref, "transactItems.1.member."+member+".tableName", constraint))
 				}
 			}
 		})

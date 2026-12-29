@@ -174,6 +174,10 @@ func isGrown(ctx context.Context, c *dynamodb.Client) error {
 const isGrowRoom = isLimit - 300007 - 1
 
 func TestE2E_ItemSize_Put(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"OverInvalidConditionRVOCCF": {enumOne(enumOnConditionFailure("X", "returnValuesOnConditionCheckFailure")), "api error ValidationException: Item size has exceeded the maximum allowed size"},
+	}
+
 	num := voN("1")
 	bigN := ekItem{"n": ksS(isAtLimit + 1)}
 	tooBig := func(extra ekItem) ekItem {
@@ -234,11 +238,15 @@ func TestE2E_ItemSize_Put(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }
 
 func TestE2E_ItemSize_Update(t *testing.T) {
+	ahead := map[string]enumAhead{
+		"GrowOverInvalidRVOCCF": {enumBare(enumOnConditionFailure("X", "returnValuesOnConditionCheckFailure")), enumOne(enumOnConditionFailure("X", "returnValuesOnConditionCheckFailure"))},
+	}
+
 	k2 := ekItem{"pk": ekS("a"), "sk": ekS("2")}
 	existing := ekItem{"pk": ekS("a"), "sk": ekS("1")}
 	failing := func(in *dynamodb.UpdateItemInput) { in.ConditionExpression = aws.String("attribute_exists(zzz)") }
@@ -288,7 +296,7 @@ func TestE2E_ItemSize_Update(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }
 

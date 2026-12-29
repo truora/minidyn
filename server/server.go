@@ -118,7 +118,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	decoder := json.NewDecoder(r.Body)
+	body := keepBody(r.Body, r.ContentLength)
+	defer body.release()
+
+	decoder := json.NewDecoder(body)
 	encoder := json.NewEncoder(w)
 	encoder.SetEscapeHTML(false)
 
@@ -155,52 +158,52 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "PutItem":
 		var input PutItemInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.PutItem(context.Background(), &input)
 		}
 	case "DeleteItem":
 		var input DeleteItemInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.DeleteItem(context.Background(), &input)
 		}
 	case "UpdateItem":
 		var input UpdateItemInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.UpdateItem(context.Background(), &input)
 		}
 	case "GetItem":
 		var input GetItemInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.GetItem(context.Background(), &input)
 		}
 	case "Query":
 		var input wireQuery
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.Query(context.Background(), input.request())
 		}
 	case "Scan":
 		var input wireScan
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.Scan(context.Background(), input.request())
 		}
 	case "BatchWriteItem":
 		var input BatchWriteItemInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.BatchWriteItem(context.Background(), &input)
 		}
 	case "BatchGetItem":
 		var input BatchGetItemInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.BatchGetItem(context.Background(), &input)
 		}
 	case "TransactWriteItems":
 		var input TransactWriteItemsInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.TransactWriteItems(context.Background(), &input)
 		}
 	case "TransactGetItems":
 		var input TransactGetItemsInput
-		if err = decoder.Decode(&input); err == nil {
+		if err = body.decode(decoder, &input); err == nil {
 			resp, err = s.client.TransactGetItems(context.Background(), &input)
 		}
 	default:

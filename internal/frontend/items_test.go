@@ -950,15 +950,15 @@ func TestSingleItemOperationsBillTheCapacityAsked(t *testing.T) {
 		require.InDelta(t, want, res.Consumed.CapacityUnits, 0, "a projected read bills the stored item (consistent: %t)", consistent)
 	}
 
-	// an invalid mode: a read reports it after the read answered, a write where core reports it
+	// an invalid mode is reported ahead of the table and the key (#463)
 	_, err = get(e, "pokemons", idKey("1"), func(r *GetItem) { r.ReturnConsumedCapacity = "BOGUS" })
 	requireError(t, err, "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'")
 
 	_, err = get(e, "missing", idKey("1"), func(r *GetItem) { r.ReturnConsumedCapacity = "BOGUS" })
-	requireError(t, err, "ResourceNotFoundException", "Cannot do operations on a non-existent table")
+	requireError(t, err, "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'")
 
 	_, err = get(e, "pokemons", map[string]*types.Item{}, func(r *GetItem) { r.ReturnConsumedCapacity = "BOGUS" })
-	requireError(t, err, "ValidationException", "The number of conditions on the keys is invalid")
+	requireError(t, err, "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'")
 
 	_, err = del(e, types.DeleteItemInput{TableName: new("pokemons"), Key: idKey("1"), ReturnConsumedCapacity: new("BOGUS")})
 	requireError(t, err, "ValidationException", "Value 'BOGUS' at 'returnConsumedCapacity'")

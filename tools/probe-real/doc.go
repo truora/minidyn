@@ -24,7 +24,7 @@
 //     account ID in table ARNs is replaced with 111122223333.
 //
 // Cases named R2... are the second round, which repeats each claim; the others are the
-// first round.
+// first round. Those named R4... settle the 1 MB page of #466.
 //
 // Every table a probe creates is named with the prefix "m224-" and deleted when the probe
 // ends. -cleanup deletes any that a crashed run left behind: only those created over

@@ -2869,6 +2869,8 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 		count   int64
 		scanned = int64(skip)
 		read    readTrace
+		size    int
+		more    bool
 	)
 
 	for pos := skip; pos < len(sortedKeys); pos++ {
@@ -2907,17 +2909,29 @@ func (t *Table) SearchData(input QueryInput) (SearchResult, error) { //nolint:go
 			if input.TrackRead {
 				read.add(&input, index, keyItem)
 			}
+
+			size += readSize(&input, index, keyItem)
 		}
 
 		if shouldBreakPage(count, limit) {
 			break
 		}
+
+		if size >= pageSizeLimit {
+			more, err = t.itemFollows(input, index, segment, sortedKeys, pos+1)
+			if err != nil {
+				return SearchResult{}, err
+			}
+
+			break
+		}
 	}
 
 	// A page that Limit stops has a next page, as in DynamoDB Local (#153, #466), except where
-	// the last item read ends a table Query's range.
+	// the last item read ends a table Query's range. One that its size stops has a next page when
+	// another item follows.
 	var lastKey map[string]*types.Item
-	if shouldReturnNextKey(last, count, scanned, limit, sortedKeysSize) && !t.endsOnBound(&input, index, last) {
+	if more || (shouldReturnNextKey(last, count, scanned, limit, sortedKeysSize) && !t.endsOnBound(&input, index, last)) {
 		lastKey = t.getLastKey(last, index)
 	}
 

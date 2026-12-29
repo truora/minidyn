@@ -346,6 +346,23 @@ separately:
   [R2PageIndexGSI](../docs/verification/real-dynamodb-2026-12-10/R2PageIndexGSI.json.gz),
   [R2PageHandout](../docs/verification/real-dynamodb-2026-12-10/R2PageHandout.json.gz),
   [CapIndexPagingTies](../docs/verification/real-dynamodb-2026-12-10/CapIndexPagingTies.json.gz).
+- **The 1 MiB page of a `Query` or `Scan`** (#466). Both engines stop a page
+  after the item that brings what it read to 1048576 bytes
+  (`TestE2E_PageSizeCut`). They weigh two reads differently, and each test
+  asserts each engine's pages:
+  - a `KEYS_ONLY` or `INCLUDE` index (`TestE2E_PageSizeWeighsIndexEntries`):
+    minidyn weighs its entries, Local the whole table items;
+  - a `Query` with a filter (`TestE2E_PageSizeQueryFilter`): minidyn counts the
+    items the filter drops, as the
+    [API reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html)
+    says; Local counts only those that pass, though its `Scan` counts them all.
+
+  **Real DynamoDB (2026-12-10 and 2026-12-28):** does the same as minidyn in
+  both, but stops a page slightly before 1048576 bytes. Records:
+  [PageSizeCut](../docs/verification/real-dynamodb-2026-12-10/PageSizeCut.json.gz),
+  [R4PageSizeIndex](../docs/verification/real-dynamodb-2026-12-10/R4PageSizeIndex.json.gz),
+  [R4PageSizeBigItems](../docs/verification/real-dynamodb-2026-12-10/R4PageSizeBigItems.json.gz),
+  [R4PageSizeSmallItems](../docs/verification/real-dynamodb-2026-12-10/R4PageSizeSmallItems.json.gz).
 - **Trailing zeros in numbers** (`TestE2E_NumberPrecision/TrailingZerosAreTrimmed`).
   DynamoDB Local keeps the `BigDecimal` scale in arithmetic and the text as
   sent in the values `UpdateItem` writes and inside lists and maps:

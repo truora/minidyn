@@ -441,6 +441,9 @@ ADRs for the layers:
     `AttributeNameEmpty`/`KeyTypeEmpty` on core's key schema elements (the SDK
     client never does, so empty means left out there); core owns the checks and
     texts (D2, D4);
+  - `server/wire_integers.go` decodes `Limit`, `Segment` and `TotalSegments` as real
+    DynamoDB reads them (#466): a number is truncated and held to 32 bits, any
+    other value is a `SerializationException`.
   - a null member of a String, Number or Binary Set (#281), which only raw JSON
     can send: Local words the SS one ("An string set may not have a null string
     as a member") and the NS one (a member that is not a number). A String

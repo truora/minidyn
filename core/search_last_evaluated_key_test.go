@@ -102,17 +102,47 @@ func TestSearchData_lastEvaluatedKeyFollowsLocal(t *testing.T) {
 	}
 }
 
+// Local omits the key of a GSI over the table's sort key at the inclusive bound, and loses the
+// items tied with the last one (#153). minidyn keeps the key, as real DynamoDB does (#276).
 func TestSearchData_lastEvaluatedKeyOnAGSIOverTheTableSortKey(t *testing.T) {
-	table := lastKeyTable(t)
+	table := NewTable("ties")
+	table.AttributesDef = map[string]string{"pk": "S", "sk": "S", "g": "S"}
+	table.KeySchema = newKeySchema("pk", "sk")
 
-	// Local omits the key of this index at the inclusive bound, and loses the items tied with
-	// the last one (#153). minidyn keeps returning it: an index never omits it.
-	res, err := table.SearchData(QueryInput{
-		Index: "by-g", KeyConditionExpression: "g = :h AND gr <= :b", Limit: 2, LimitSet: true, ScanIndexForward: true,
-		ExpressionAttributeValues: map[string]*types.Item{":h": skS("g"), ":b": skS("b")},
-	})
-	require.NoError(t, err)
-	require.NotNil(t, res.LastEvaluatedKey)
+	require.NoError(t, table.AddIndexes([]*types.GlobalSecondaryIndex{{
+		IndexName: aws.String("by-g"), Projection: &types.Projection{ProjectionType: aws.String("ALL")},
+		ProvisionedThroughput: &types.ProvisionedThroughput{ReadCapacityUnits: 1, WriteCapacityUnits: 1},
+		KeySchema:             []*types.KeySchemaElement{{AttributeName: "g", KeyType: "HASH"}, {AttributeName: "sk", KeyType: "RANGE"}},
+	}}, nil))
+
+	for _, key := range [][2]string{{"p1", "a"}, {"p1", "b"}, {"p2", "b"}, {"p1", "c"}} {
+		_, err := table.Put(&types.PutItemInput{TableName: aws.String("ties"), Item: skItem{"pk": skS(key[0]), "sk": skS(key[1]), "g": skS("g")}})
+		require.NoError(t, err)
+	}
+
+	// The first page ends on the first of the two items tied at the bound b.
+	for _, tc := range []struct {
+		cond    string
+		forward bool
+	}{{"g = :h AND sk <= :b", true}, {"g = :h AND sk >= :b", false}} {
+		in := QueryInput{
+			Index: "by-g", KeyConditionExpression: tc.cond, Limit: 2, LimitSet: true, ScanIndexForward: tc.forward,
+			ExpressionAttributeValues: skItem{":h": skS("g"), ":b": skS("b")},
+		}
+
+		first, err := table.SearchData(in)
+		require.NoError(t, err)
+		require.Len(t, first.Items, 2)
+		require.Equal(t, "b", *first.Items[1]["sk"].S)
+		require.NotNil(t, first.LastEvaluatedKey, tc.cond)
+
+		in.ExclusiveStartKey = first.LastEvaluatedKey
+		second, err := table.SearchData(in)
+		require.NoError(t, err)
+		require.Len(t, second.Items, 1)
+		require.Equal(t, "b", *second.Items[0]["sk"].S)
+		require.NotEqual(t, *first.Items[1]["pk"].S, *second.Items[0]["pk"].S)
+	}
 }
 
 func TestSearchData_lastEvaluatedKeyBoundIsComparedByValue(t *testing.T) {

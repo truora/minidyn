@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -78,7 +79,38 @@ func ValidateItemEntry(name string, v *Item) error {
 // invalid attributes of an item has not been verified: it is unstable for expression values (see
 // ValidateExpressionAttributeValues), and the lowest name is minidyn's own choice.
 func ValidateItemMap(m map[string]*Item) error {
-	return validateEntries(m, nil, func(_ string, ve *ValueError) error { return ve })
+	return validateEntries(m, nil, func(_ string, ve *ValueError) error {
+		ve.markBesideNull(m)
+
+		return ve
+	})
+}
+
+// holdsNullSetMember reports whether any set in the values of m, nested ones included, has a null
+// member. It walks m again, so it is for the error path only.
+func holdsNullSetMember(m map[string]*Item) bool {
+	for _, v := range m {
+		if hasNullSetMember(v) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasNullSetMember(av *Item) bool {
+	if av == nil {
+		return false
+	}
+
+	isNil := func(member *string) bool { return member == nil }
+
+	if slices.ContainsFunc(av.SS, isNil) || slices.ContainsFunc(av.NS, isNil) ||
+		slices.ContainsFunc(av.BS, func(member []byte) bool { return member == nil }) {
+		return true
+	}
+
+	return slices.ContainsFunc(av.L, hasNullSetMember) || holdsNullSetMember(av.M)
 }
 
 // ValidateExpressionAttributeValues is ValidateItemMap for the values of an expression. A
@@ -91,6 +123,8 @@ func ValidateItemMap(m map[string]*Item) error {
 // only when a value is invalid, so a valid request does not pay for the list; it may be nil.
 func ValidateExpressionAttributeValues(m map[string]*Item, first func() []string) error {
 	return validateEntries(m, first, func(key string, ve *ValueError) error {
+		ve.markBesideNull(m)
+
 		return &expressionValueError{value: ve, key: key}
 	})
 }
@@ -191,12 +225,51 @@ const (
 	emptyBinarySetText = "One or more parameter values were invalid: Binary sets should not be empty"
 )
 
-// Local's text for a null member of a String Set (#281). It answers an InternalFailure for a
-// Binary Set, so minidyn words that one the same way, with a ValidationException (D1, level 3).
+// The texts for a null member of a set (#281, #472), as real DynamoDB answers them: DynamoDB Local
+// answers an InternalFailure for a Binary Set and reads a null of a Number Set as a bad number.
 const (
 	nullStringSetMemberText = "One or more parameter values were invalid: An string set may not have a null string as a member"
-	nullBinarySetMemberText = "One or more parameter values were invalid: A binary set may not have a null binary as a member"
+	nullBinarySetMemberText = "One or more parameter values were invalid: Binary sets may not contain null or empty values"
+	nullNumberSetMemberText = "One or more parameter values were invalid: Numeric sets may not contain null"
 )
+
+// invalidNumberText is real DynamoDB's text for text that is not a number, which follows it (#472).
+const invalidNumberText = "The parameter cannot be converted to a numeric value: "
+
+// NumberErrorText is DynamoDB's text for err, the error ValidateNumber returned for the N value s. A
+// number whose exponent does not fit in 32 bits keeps DynamoDB Local's text: real DynamoDB answers an
+// overflow for a positive one (record ItemHugeNumber), and what it answers for the others is not known.
+func NumberErrorText(err error, s string) string {
+	if errors.Is(err, ErrInvalidNumber) && !isNumberText(s) {
+		return invalidNumberText + s
+	}
+
+	return err.Error()
+}
+
+// isNumberText reports whether s is written as a number, whatever its exponent.
+func isNumberText(s string) bool {
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		s = s[1:]
+	}
+
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		exponent := s[i+1:]
+		s = s[:i]
+
+		if exponent != "" && (exponent[0] == '-' || exponent[0] == '+') {
+			exponent = exponent[1:]
+		}
+
+		if exponent == "" || !onlyDigits(exponent) {
+			return false
+		}
+	}
+
+	digits := strings.Replace(s, ".", "", 1)
+
+	return digits != "" && onlyDigits(digits)
+}
 
 // nullAttributeValueText is DynamoDB's text for an attribute value that is JSON null. A Go
 // caller of the aws-v2 client sends the same shape as a nil AttributeValue (#268).
@@ -221,7 +294,19 @@ type ValueError struct {
 	// setType (SS, NS or BS) names.
 	index   int
 	setType string
+	// besideNull is set when a set of the validated values has a null member.
+	besideNull bool
 }
+
+// markBesideNull sets besideNull on a number error of the values m.
+func (e *ValueError) markBesideNull(m map[string]*Item) {
+	e.besideNull = e.kind == kindNumber && holdsNullSetMember(m)
+}
+
+// BesideNullSetMember reports whether a set of the values that were validated has a null member.
+// Real DynamoDB then words a bad number as Local does its other problems of a value: with the
+// ExpressionAttributeValues wrapper, and with no prefix on a standalone write (#472).
+func (e *ValueError) BesideNullSetMember() bool { return e.besideNull }
 
 // message is DynamoDB's text.
 func (e *ValueError) message() string {
@@ -230,9 +315,31 @@ func (e *ValueError) message() string {
 		return nullAttributeValueText + ": " + e.attribute + " is null"
 	case kindNullElement:
 		return nullAttributeValueText
-	default:
-		return e.cause.Error()
+	case kindNumber:
+		return NumberErrorText(e.cause, e.number)
+	case kindNullSetMember:
+		if e.setType == "NS" {
+			return nullNumberSetMemberText
+		}
 	}
+
+	return e.cause.Error()
+}
+
+// NumberError is the number error (ErrInvalidNumber, ErrNumberOverflow, ...) of a problem with a
+// number, and nil for any other problem.
+func (e *ValueError) NumberError() error {
+	if e.kind != kindNumber {
+		return nil
+	}
+
+	return e.cause
+}
+
+// NotANumber reports whether the problem is an N value that is no number at all, which real DynamoDB
+// words its own way (#472). One that is a number with an exponent too long for 32 bits is not.
+func (e *ValueError) NotANumber() bool {
+	return errors.Is(e.NumberError(), ErrInvalidNumber) && !isNumberText(e.number)
 }
 
 // detail is what minidyn adds to the text.
@@ -268,6 +375,15 @@ func (e *ValueError) detail() string {
 
 func (e *ValueError) Error() string { return e.message() + e.detail() }
 
+// LocalText is Error with DynamoDB Local's text of a number error in place of real DynamoDB's.
+func (e *ValueError) LocalText() string {
+	if e.kind != kindNumber {
+		return e.Error()
+	}
+
+	return e.cause.Error() + e.detail()
+}
+
 func (e *ValueError) Unwrap() error { return e.cause }
 
 // prependKey and prependIndex place the entry the error was found under at the start of its path.
@@ -292,6 +408,11 @@ type expressionValueError struct {
 }
 
 func (e *expressionValueError) Error() string {
+	// Real DynamoDB names the number and not the key of one that is not a number (#472).
+	if e.value.NotANumber() && !e.value.besideNull {
+		return e.value.Error()
+	}
+
 	text := e.value.message()
 
 	if e.value.kind == kindNullValue && e.value.top {

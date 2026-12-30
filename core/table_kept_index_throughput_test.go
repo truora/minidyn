@@ -13,7 +13,7 @@ import (
 // the capacity of an index to create and the one of the table (#434), as DynamoDB Local does.
 func TestUpdateTableKeptIndexesComeBeforeTheCapacityOfTheTable(t *testing.T) {
 	keptMessage := func(index string) string {
-		return types.WithDetail(testMsgNoGSIThroughput,
+		return types.WithDetail("One or more parameter values were invalid: ProvisionedThroughput must be specified for index: existing",
 			"reason", "the table goes back to provisioned and the index has no capacity", "index", index, "table", "described")
 	}
 	created := func(pt *types.ProvisionedThroughput) *types.GlobalSecondaryIndexUpdate {

@@ -383,8 +383,8 @@ func eoCombinedCases() []eoCase { //nolint:gocognit // one table of independent 
 			in.Segment, in.TotalSegments = aws.Int32(0), aws.Int32(0)
 		}), eoPrefix + "Value '0' at 'segment' failed to satisfy constraint: Member must have value less than or equal to -1"},
 
-		eoCase{"transact number and BOGUS in one item", eoTransact("", with("BOGUS", "n", badNumber)), "A value provided cannot be converted into a number"},
-		eoCase{"transact number then BOGUS", eoTransact("", with("", "n", badNumber), eoTransactPut("2", "BOGUS", nil)), "A value provided cannot be converted into a number"},
+		eoCase{"transact number and BOGUS in one item", eoTransact("", with("BOGUS", "n", badNumber)), "The parameter cannot be converted to a numeric value: abc"},
+		eoCase{"transact number then BOGUS", eoTransact("", with("", "n", badNumber), eoTransactPut("2", "BOGUS", nil)), "The parameter cannot be converted to a numeric value: abc"},
 		eoCase{"transact BOGUS then number", eoTransact("", eoTransactPut("1", "BOGUS", nil), with("", "n", badNumber)), occfAt("1")},
 		eoCase{"transact empty name and BOGUS in one item", eoTransact("", with("BOGUS", "", avS("x"))), "Empty attribute name"},
 		eoCase{"transact empty name then BOGUS", eoTransact("", with("", "", avS("x")), eoTransactPut("2", "BOGUS", nil)), "Empty attribute name"},

@@ -406,7 +406,7 @@ func TestE2E_ValidationOrder_GetItemProjection(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, voRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(voRun(tt.fn))) })
 	}
 }
 
@@ -738,14 +738,14 @@ func TestE2E_ValidationOrder_SearchValueErrors(t *testing.T) {
 			}
 
 			t.Run(search.kind+name, func(t *testing.T) {
-				RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+				RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) string {
 					t.Helper()
 					ctx := context.Background()
 
 					paritySelectTable(ctx, t, client)
 
 					return search.fn(ctx, client, vals)
-				})
+				}))
 			})
 		}
 	}
@@ -1209,7 +1209,7 @@ func (r ubcRequest) answers(ctx context.Context, cl *dynamodb.Client) string {
 func TestE2E_ValidationOrder_UpdateBeforeCondition(t *testing.T) {
 	reqs := ubcRequests()
 
-	RunE2E(t, voRun(func(ctx context.Context, cl *dynamodb.Client) string {
+	RunE2E(t, recordedTexts(voRun(func(ctx context.Context, cl *dynamodb.Client) string {
 		var out strings.Builder
 
 		for _, r := range reqs {
@@ -1221,7 +1221,7 @@ func TestE2E_ValidationOrder_UpdateBeforeCondition(t *testing.T) {
 		}
 
 		return out.String()
-	}))
+	})))
 }
 
 // An undeclared #name or an undefined :value is reported before an unused name or value on every
@@ -1866,9 +1866,10 @@ func TestE2E_ValidationOrder_SearchRequestErrors(t *testing.T) {
 							got = fuzzErrString(err)
 						}
 
-						require.Contains(t, got, tc.want)
+						// a bad number is worded as real DynamoDB words it by minidyn (#472)
+						require.Contains(t, maskText(recordedTextMasks, engineOf(t), got), maskText(recordedTextMasks, engineLocal, tc.want))
 
-						return got
+						return maskText(recordedTextMasks, engineOf(t), got)
 					})
 				})
 			}

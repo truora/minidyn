@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/truora/minidyn/types"
 )
 
 func TestValidateTransactGetCount(t *testing.T) {
@@ -33,9 +34,9 @@ func TestTransactGetNoGetError(t *testing.T) {
 }
 
 func TestValidateClientRequestToken(t *testing.T) {
-	const suffix = " at 'clientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"
+	const overMessage = "1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length less than or equal to 36"
 	// The API reference gives the token a minimum length of 1 (D1); DynamoDB Local accepts "".
-	const emptyMessage = "Value '' at 'clientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1"
+	const emptyMessage = "1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1"
 
 	long := strings.Repeat("x", 37)
 	// Length is counted in UTF-16 code units, as DynamoDB does: an emoji is two.
@@ -52,11 +53,11 @@ func TestValidateClientRequestToken(t *testing.T) {
 		{"OneCharacter", new("x"), ""},
 		{"Limit", new(strings.Repeat("x", 36)), ""},
 		{"Accents", new(strings.Repeat("é", 36)), ""},
-		{"OverLimit", new(long), "Value " + long + suffix},
-		{"Emoji", new(emoji), "Value " + emoji + suffix},
+		{"OverLimit", new(long), types.WithDetail(overMessage, "value", long)},
+		{"Emoji", new(emoji), types.WithDetail(overMessage, "value", emoji)},
 		{"EmojiAtLimit", new(strings.Repeat("\U0001F600", 18)), ""},
 		{"EmojiAndTwoAscii", new(strings.Repeat("\U0001F600", 17) + "aa"), ""},
-		{"EmojiAndThreeAscii", new(strings.Repeat("\U0001F600", 17) + "aaa"), "Value " + strings.Repeat("\U0001F600", 17) + "aaa" + suffix},
+		{"EmojiAndThreeAscii", new(strings.Repeat("\U0001F600", 17) + "aaa"), types.WithDetail(overMessage, "value", strings.Repeat("\U0001F600", 17)+"aaa")},
 	}
 
 	for _, tt := range tests {

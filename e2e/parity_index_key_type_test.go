@@ -177,7 +177,7 @@ func indexKeyTypeCases() []ikCase {
 
 func TestE2E_IndexKeyType(t *testing.T) {
 	for _, tt := range indexKeyTypeCases() {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(ekRun(tt.fn))) })
 	}
 }
 

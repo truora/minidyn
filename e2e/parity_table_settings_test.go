@@ -742,7 +742,7 @@ func TestE2E_UpdateTableProvisionedNeedsIndexCapacity(t *testing.T) {
 	runDivergence(t, []settingsCreateOption{payPerRequest, withIndex(nil)},
 		[]settingsStep{update("BackToProvisioned", withMode(dynamodbtypes.BillingModeProvisioned), withThroughput(3, 3))},
 		[]string{settingsOnDemandIndex, "BackToProvisioned: operation error DynamoDB: UpdateTable, https response error StatusCode: 400, RequestID: , api error ValidationException: " +
-			"No provisioned throughput specified for the global secondary index | describe: " + described},
+			"One or more parameter values were invalid: ProvisionedThroughput must be specified for index: existing | describe: " + described},
 		[]string{settingsOnDemandIndex, "BackToProvisioned: " + settingsLocal500Update + " | describe: " + described})
 }
 
@@ -843,6 +843,9 @@ func TestE2E_GlobalIndexCapacityOnDemandCreate(t *testing.T) {
 		noTable   = "describe: operation error DynamoDB: DescribeTable, https response error StatusCode: 400, RequestID: , ResourceNotFoundException: Cannot do operations on a non-existent table"
 		invalid   = "operation error DynamoDB: %s, https response error StatusCode: 400, RequestID: , api error ValidationException: " +
 			"One or more parameter values were invalid: ProvisionedThroughput should not be specified for index: %s when BillingMode is PAY_PER_REQUEST"
+		// UpdateTable words it apart from CreateTable, as real DynamoDB does (#472)
+		invalidUpdate = "operation error DynamoDB: UpdateTable, https response error StatusCode: 400, RequestID: , api error ValidationException: " +
+			"One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: created when BillingMode is PAY_PER_REQUEST"
 	)
 
 	for _, capacity := range []struct {
@@ -862,7 +865,7 @@ func TestE2E_GlobalIndexCapacityOnDemandCreate(t *testing.T) {
 		t.Run("UpdateTable"+capacity.name, func(t *testing.T) {
 			runDivergence(t, []settingsCreateOption{payPerRequest},
 				[]settingsStep{update("Create", withIndexCreate("created", capacity.pt))},
-				[]string{"create: " + described, "Create: " + fmt.Sprintf(invalid, "UpdateTable", "created") + " | describe: " + described},
+				[]string{"create: " + described, "Create: " + invalidUpdate + " | describe: " + described},
 				[]string{"create: " + described, "Create: " + described + " indexes:created=none | describe: " + described + " indexes:created=none"})
 		})
 	}

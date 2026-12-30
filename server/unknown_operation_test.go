@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	unknownOperationCode    = "UnknownOperationException"
-	unknownOperationMessage = "An unknown operation was requested."
+	unknownOperationCode = "UnknownOperationException"
+	// real DynamoDB sends no message (#472).
+	unknownOperationMessage = ""
 )
 
 // An operation minidyn does not implement is answered as DynamoDB answers an unknown one (#400):
@@ -36,7 +37,8 @@ func TestServerUnsupportedOperationIsUnknownOperationException(t *testing.T) {
 
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, unknownOperationCode, apiErr.ErrorCode())
-	require.Equal(t, unknownOperationMessage, apiErr.ErrorMessage())
+	// the SDK words an answer with no message so
+	require.Equal(t, "UnknownError", apiErr.ErrorMessage())
 	require.Contains(t, err.Error(), "StatusCode: 400")
 }
 
@@ -56,7 +58,7 @@ func TestServerUnknownOperationWire(t *testing.T) {
 
 			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 			require.Equal(t, "application/x-amz-json-1.0", resp.Header.Get("Content-Type"))
-			require.JSONEq(t, `{"__type":"UnknownOperationException","message":"An unknown operation was requested."}`, body)
+			require.JSONEq(t, `{"__type":"UnknownOperationException","message":""}`, body)
 		})
 	}
 }

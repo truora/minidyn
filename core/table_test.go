@@ -178,7 +178,7 @@ func TestApplyIndexChange(t *testing.T) {
 	newTable := NewTable(tableName)
 
 	err := newTable.ApplyIndexChange(create)
-	c.Contains(err.Error(), "No provisioned throughput specified for the global secondary index")
+	c.Contains(err.Error(), "Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: indexname")
 
 	newTable.BillingMode = new("PAY_PER_REQUEST")
 	err = newTable.ApplyIndexChange(create)

@@ -74,7 +74,21 @@ func runEnumOrder[T any](
 	}
 }
 
-// runEnumOrderLines is runEnumOrder for a case that returns one "name => answer" line per request.
+// runMaskedEnumOrder is runEnumOrder with the texts of #472 masked in the cases ahead does not list.
+func runMaskedEnumOrder[T any](
+	t *testing.T, ahead map[string]enumAhead, name, knownIssue string, fn func(t *testing.T, client *dynamodb.Client) T,
+) {
+	t.Helper()
+
+	if _, ok := ahead[name]; !ok {
+		fn = recordedTexts(fn)
+	}
+
+	runEnumOrder(t, ahead, name, knownIssue, fn)
+}
+
+// runEnumOrderLines is runEnumOrder for a case that returns one "name => answer" line per request. The
+// texts of #472 are masked in the lines ahead does not list.
 func runEnumOrderLines(t *testing.T, ahead map[string]enumAhead, fn func(t *testing.T, client *dynamodb.Client) []string) {
 	t.Helper()
 
@@ -95,18 +109,22 @@ func runEnumOrderLines(t *testing.T, ahead map[string]enumAhead, fn func(t *test
 
 	seen := 0
 
+	require.Len(t, gotMinidyn, len(gotLocal))
+
 	for i, line := range gotMinidyn {
 		name, _, _ := strings.Cut(line, " => ")
 
 		want, ok := ahead[name]
 		if !ok {
+			gotMinidyn[i] = maskText(recordedTextMasks, engineMinidyn, line)
+			gotLocal[i] = maskText(recordedTextMasks, engineLocal, gotLocal[i])
+
 			continue
 		}
 
 		seen++
 
 		require.Contains(t, line, want.minidyn, name)
-		require.Less(t, i, len(gotLocal), name)
 		require.Contains(t, gotLocal[i], want.local, name)
 
 		gotMinidyn[i] = strings.Replace(line, want.minidyn, want.local, 1)

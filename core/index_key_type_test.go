@@ -91,12 +91,12 @@ func TestTable_PutIndexKeyOrder(t *testing.T) {
 	}{
 		{"primary type before an empty index key", map[string]*types.Item{"name": {N: new("1")}, "type": emptyS()}, "Type mismatch for key"},
 		{"primary type before a NULL index key", map[string]*types.Item{"name": {N: new("1")}, "type": {NULL: new(true)}}, "Type mismatch for key"},
-		{"local before global", map[string]*types.Item{"type": {N: new("1")}, "l": {N: new("1")}}, "Type mismatch for Index Key | index: zz-local; attribute: l"},
+		{"local before global", map[string]*types.Item{"type": {N: new("1")}, "l": {N: new("1")}}, "IndexName: zz-local | index: zz-local; attribute: l"},
 		{"wrong global before empty local", map[string]*types.Item{"type": {N: new("1")}, "l": emptyS()}, "IndexName: zz-local, IndexKey: l"},
-		{"empty global before wrong local", map[string]*types.Item{"type": emptyS(), "l": {N: new("1")}}, "Type mismatch for Index Key | index: zz-local; attribute: l"},
+		{"empty global before wrong local", map[string]*types.Item{"type": emptyS(), "l": {N: new("1")}}, "IndexName: zz-local | index: zz-local; attribute: l"},
 		{"hash before range, empty first", map[string]*types.Item{"type": emptyS(), "rank": {N: new("1")}}, "IndexName: by-type, IndexKey: type"},
-		{"hash before range, wrong first", map[string]*types.Item{"type": {N: new("1")}, "rank": emptyS()}, "Type mismatch for Index Key | index: by-type; attribute: type"},
-		{"hash before range, NULL range", map[string]*types.Item{"type": {N: new("1")}, "rank": {NULL: new(true)}}, "Type mismatch for Index Key | index: by-type; attribute: type"},
+		{"hash before range, wrong first", map[string]*types.Item{"type": {N: new("1")}, "rank": emptyS()}, "IndexName: by-type | index: by-type; attribute: type"},
+		{"hash before range, NULL range", map[string]*types.Item{"type": {N: new("1")}, "rank": {NULL: new(true)}}, "IndexName: by-type | index: by-type; attribute: type"},
 	}
 
 	for _, tt := range cases {

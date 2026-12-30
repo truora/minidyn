@@ -752,7 +752,7 @@ func TestE2E_MultiAttributeGSI_Writes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				ctx := context.Background()
@@ -773,7 +773,7 @@ func TestE2E_MultiAttributeGSI_Writes(t *testing.T) {
 				require.NoError(t, qerr)
 
 				return []any{fuzzErrString(err), len(stored.Item) > 0, maPKs(queried.Items)}
-			})
+			}))
 		})
 	}
 }
@@ -795,7 +795,7 @@ func TestE2E_MultiAttributeGSI_BatchAndTransactWrites(t *testing.T) {
 		bad = maSetValue(bad, "pk", maS("bad"))
 
 		t.Run("Batch"+name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				ctx := context.Background()
@@ -816,11 +816,11 @@ func TestE2E_MultiAttributeGSI_BatchAndTransactWrites(t *testing.T) {
 				sort.Strings(stored)
 
 				return []any{fuzzErrString(err), stored}
-			})
+			}))
 		})
 
 		t.Run("Transact"+name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				ctx := context.Background()
@@ -839,12 +839,12 @@ func TestE2E_MultiAttributeGSI_BatchAndTransactWrites(t *testing.T) {
 				sort.Strings(stored)
 
 				return []any{nkwTxErr(err), stored}
-			})
+			}))
 		})
 	}
 
 	t.Run("TransactMovesAnItemInTheIndex", func(t *testing.T) {
-		RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+		RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 			t.Helper()
 
 			ctx := context.Background()
@@ -867,7 +867,7 @@ func TestE2E_MultiAttributeGSI_BatchAndTransactWrites(t *testing.T) {
 				maQuery(ctx, t, client, maQueryGSI, "a = :a AND b = :b AND c = :c", maVals(":a", "x", ":b", "y", ":c", 1), nil),
 				maQuery(ctx, t, client, maQueryGSI, "a = :a AND b = :b", maVals(":a", "x", ":b", "y"), nil),
 			}
-		})
+		}))
 	})
 }
 
@@ -895,7 +895,7 @@ func TestE2E_MultiAttributeGSI_UpdateKeyAttributes(t *testing.T) {
 
 	for _, tt := range updates {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				ctx := context.Background()
@@ -921,12 +921,12 @@ func TestE2E_MultiAttributeGSI_UpdateKeyAttributes(t *testing.T) {
 					maQuery(ctx, t, client, maQueryGSI, "a = :a AND b = :b", maVals(":a", "x", ":b", "y"), nil),
 					maQuery(ctx, t, client, maQueryGSI, "a = :a AND b = :b", maVals(":a", "x", ":b", "z"), nil),
 				}
-			})
+			}))
 		})
 	}
 
 	t.Run("DeleteItemLeavesTheIndex", func(t *testing.T) {
-		RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+		RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 			t.Helper()
 
 			ctx := context.Background()
@@ -937,7 +937,7 @@ func TestE2E_MultiAttributeGSI_UpdateKeyAttributes(t *testing.T) {
 			require.NoError(t, err)
 
 			return maQuery(ctx, t, client, maQueryGSI, "a = :a AND b = :b", maVals(":a", "x", ":b", "y"), nil)
-		})
+		}))
 	})
 }
 
@@ -967,7 +967,7 @@ func TestE2E_MultiAttributeGSI_KeySizes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run("Put"+tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				ctx := context.Background()
@@ -977,7 +977,7 @@ func TestE2E_MultiAttributeGSI_KeySizes(t *testing.T) {
 				_, err := client.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(parityPokemonTable), Item: tt.item})
 
 				return fuzzErrString(err)
-			})
+			}))
 		})
 	}
 
@@ -995,7 +995,7 @@ func TestE2E_MultiAttributeGSI_KeySizes(t *testing.T) {
 
 	for _, tt := range queries {
 		t.Run("Query"+tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				ctx := context.Background()
@@ -1003,7 +1003,7 @@ func TestE2E_MultiAttributeGSI_KeySizes(t *testing.T) {
 				maCreateOnly(ctx, t, client)
 
 				return maQuery(ctx, t, client, maStrGSI, tt.cond, tt.values, nil)
-			})
+			}))
 		})
 	}
 }

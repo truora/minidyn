@@ -87,7 +87,7 @@ func TestE2E_TransactWriteClientRequestToken(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
 
@@ -101,7 +101,7 @@ func TestE2E_TransactWriteClientRequestToken(t *testing.T) {
 				require.NoError(t, scanErr)
 
 				return map[string]any{"error": fuzzErrString(err), "items": scan.Count}
-			})
+			}))
 		})
 	}
 }
@@ -137,7 +137,7 @@ func TestE2E_TransactWriteEmptyClientRequestToken(t *testing.T) {
 		require.ErrorAs(t, err, &apiErr)
 		require.Equal(t, "ValidationException", apiErr.ErrorCode())
 		require.True(t, strings.HasPrefix(apiErr.ErrorMessage(),
-			"Value '' at 'clientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1"), apiErr.ErrorMessage())
+			"1 validation error detected: Value at 'ClientRequestToken' failed to satisfy constraint: Member must have length greater than or equal to 1"), apiErr.ErrorMessage())
 		require.Zero(t, count)
 	})
 
@@ -208,7 +208,7 @@ func TestE2E_TransactGetItemsShape(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			run := func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
 
@@ -217,17 +217,23 @@ func TestE2E_TransactGetItemsShape(t *testing.T) {
 				_, err := client.TransactGetItems(ctx, tt.input, tt.opts...)
 
 				return fuzzErrString(err)
-			})
+			}
+			// a null entry has real DynamoDB's text on minidyn (#472); the other cases do not
+			if strings.Contains(tt.name, "NullEntry") {
+				run = recordedTexts(run)
+			}
+
+			RunE2E(t, run)
 		})
 	}
 }
 
 // TestE2E_TransactWriteNullEntry covers a null entry in the TransactItems of a TransactWriteItems
 // (#319). It is an intentional divergence (see e2e/README.md): DynamoDB Local answers 500
-// InternalFailure, which no caller can act on, so minidyn answers a ValidationException with the
-// text of an item that sets no operation. The test asserts each engine's answer, and that
-// neither applies the valid entries around the null one. (A null entry in TransactGetItems is
-// not a divergence: Local rejects it as a ValidationException too, see TestE2E_TransactGetItemsShape.)
+// InternalFailure, which no caller can act on, so minidyn answers a ValidationException with real
+// DynamoDB's text (#472). The test asserts each engine's answer, and that neither applies the
+// valid entries around the null one. (In TransactGetItems only the text differs: Local rejects it
+// as a ValidationException too, see TestE2E_TransactGetItemsShape.)
 func TestE2E_TransactWriteNullEntry(t *testing.T) {
 	entries := map[string][]dynamodbtypes.TransactWriteItem{
 		"Only":        {{}},
@@ -259,7 +265,7 @@ func TestE2E_TransactWriteNullEntry(t *testing.T) {
 
 				require.ErrorAs(t, err, &apiErr)
 				require.Equal(t, "ValidationException", apiErr.ErrorCode())
-				require.True(t, strings.HasPrefix(apiErr.ErrorMessage(), "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request"), apiErr.ErrorMessage())
+				require.True(t, strings.HasPrefix(apiErr.ErrorMessage(), "TransactItems can't be null"), apiErr.ErrorMessage())
 				require.Zero(t, count)
 			})
 

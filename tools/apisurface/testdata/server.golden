@@ -533,6 +533,7 @@ type TransactGetItem struct {
 type TransactGetItemsInput struct {
 	TransactItems          []TransactGetItem               `json:"TransactItems,omitempty"`
 	ReturnConsumedCapacity ddbtypes.ReturnConsumedCapacity `json:"ReturnConsumedCapacity,omitempty"`
+	// Has unexported fields.
 }
 
 type TransactGetItemsOutput struct {
@@ -553,6 +554,7 @@ type TransactWriteItemsInput struct {
 	ClientRequestToken          *string                              `json:"ClientRequestToken,omitempty"`
 	ReturnConsumedCapacity      ddbtypes.ReturnConsumedCapacity      `json:"ReturnConsumedCapacity,omitempty"`
 	ReturnItemCollectionMetrics ddbtypes.ReturnItemCollectionMetrics `json:"ReturnItemCollectionMetrics,omitempty"`
+	// Has unexported fields.
 }
 
 type TransactWriteItemsOutput struct {

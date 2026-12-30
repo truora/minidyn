@@ -52,7 +52,15 @@ func ValidateExpressionNames(names map[string]string) error {
 		}
 
 		if found {
-			return validationError(msgExpressionNameInvalid+bad.text+" for key "+key, "bytes", strconv.Itoa(len(names[key])))
+			size := strconv.Itoa(len(names[key]))
+			err := validationError(msgExpressionNameInvalid+bad.text+" for key "+key, "bytes", size)
+
+			if bad.text != msgNameTooLarge {
+				return err
+			}
+
+			// A standalone UpdateItem answers the text without the wrapper (#472).
+			return &standaloneError{typesError: err, update: detectedPrefix + types.WithDetail(bad.text+" for key "+key, "bytes", size)}
 		}
 	}
 
@@ -122,11 +130,13 @@ func validateItemNames(m map[string]*types.Item) error {
 // validateItemNameLengths rejects an attribute name of an item of 65536 bytes or more. It follows
 // the size of the item, so an item that is over 400 KB because of its names is reported as that.
 func validateItemNameLengths(m map[string]*types.Item) error {
-	if hasName(m, largeName) {
-		return validationError(msgNameTooLarge, "limit", strconv.Itoa(attributeNameLimit-1))
+	if !hasName(m, largeName) {
+		return nil
 	}
 
-	return nil
+	err := validationError(msgNameTooLarge, "limit", strconv.Itoa(attributeNameLimit-1))
+
+	return &standaloneError{typesError: err, put: detectedPrefix + err.Message()}
 }
 
 // validateValueNames rejects an empty or too long attribute name inside the value bound to an

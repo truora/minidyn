@@ -118,7 +118,7 @@ func nullSetValues() []nullSetValue {
 }
 
 func TestE2E_NullSetElements(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedNullMemberTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		raw := nullSetClient(t, client)
@@ -141,7 +141,7 @@ func TestE2E_NullSetElements(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }
 
 // nullBinarySetValues are the placements and the neighbours of a null Binary Set member.
@@ -191,8 +191,8 @@ func nullBinarySetValues() []nullSetValue {
 func TestE2E_NullBinarySetMember(t *testing.T) {
 	const (
 		localText   = "InternalFailure: The request processing has failed because of an unknown error, exception or failure."
-		minidynText = "ValidationException: One or more parameter values were invalid: A binary set may not have a null binary as a member"
-		eavText     = "ValidationException: ExpressionAttributeValues contains invalid value: One or more parameter values were invalid: A binary set may not have a null binary as a member for key :v"
+		minidynText = "ValidationException: One or more parameter values were invalid: Binary sets may not contain null or empty values"
+		eavText     = "ValidationException: ExpressionAttributeValues contains invalid value: One or more parameter values were invalid: Binary sets may not contain null or empty values for key :v"
 	)
 
 	run := func(t *testing.T, client *dynamodb.Client) []string {
@@ -262,7 +262,7 @@ func TestE2E_NullBinarySetMemberInBatchGetKey(t *testing.T) {
 	}
 
 	t.Run("minidyn", func(t *testing.T) {
-		require.Equal(t, "ValidationException: One or more parameter values were invalid: A binary set may not have a null binary as a member",
+		require.Equal(t, "ValidationException: One or more parameter values were invalid: Binary sets may not contain null or empty values",
 			run(t, newSDKClient(t, setupMinidynEndpoint(t))))
 	})
 

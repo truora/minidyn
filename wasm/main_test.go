@@ -15,8 +15,8 @@ import (
 const target = "DynamoDB_20120810."
 
 // unknownOperation is the answer to an operation minidyn does not implement, and to a call with no
-// target (#400).
-const unknownOperation = `{"__type":"UnknownOperationException","message":"An unknown operation was requested."}`
+// target (#400), with no message (#472).
+const unknownOperation = `{"__type":"UnknownOperationException","message":""}`
 
 // call runs minidynHandle the way a page does and returns what it gets back.
 func call(t *testing.T, args ...any) (int, string) {

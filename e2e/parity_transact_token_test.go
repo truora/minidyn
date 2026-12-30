@@ -260,7 +260,7 @@ func TestE2E_TransactWriteClientRequestTokenMismatch(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 				ctx := context.Background()
 
@@ -280,7 +280,7 @@ func TestE2E_TransactWriteClientRequestTokenMismatch(t *testing.T) {
 				second.Err = strings.Replace(second.Err, " "+msgE2ETokenMismatch, "", 1)
 
 				return map[string]any{"first": first, "second": second, "items": tokenCount(ctx, t, client)}
-			})
+			}))
 		})
 	}
 

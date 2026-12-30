@@ -126,7 +126,7 @@ func TestPutItemSizeOrder(t *testing.T) {
 		mod  func(*types.PutItemInput)
 		want string
 	}{
-		{"invalid number first", over(badNumber), nil, "cannot be converted into a number"},
+		{"invalid number first", over(badNumber), nil, "cannot be converted to a numeric value"},
 		{"empty set first", over(emptySet), nil, "may not be empty"},
 		{"over a hash key over the limit", over(map[string]*types.Item{"id": sizedS(2049)}), nil, putItemSizeMsg},
 		{"over a missing key attribute", func() map[string]*types.Item {
@@ -315,7 +315,7 @@ func TestValidateBatchWriteItemSize(t *testing.T) {
 		{"a duplicate, then over", []WriteRequest{put(other("1")), put(other("1")), over(map[string]*types.Item{"name": {S: new("2")}})}, putItemSizeMsg},
 		{"over, then a duplicate", []WriteRequest{over(nil), del}, putItemSizeMsg},
 		{"over, then an invalid number", []WriteRequest{over(nil), put(ikItem(map[string]*types.Item{"name": {S: new("2")}, "x": {N: new("abc")}}))}, putItemSizeMsg},
-		{"an invalid number, then over", []WriteRequest{put(ikItem(map[string]*types.Item{"name": {S: new("2")}, "x": {N: new("abc")}})), over(nil)}, "cannot be converted into a number"},
+		{"an invalid number, then over", []WriteRequest{put(ikItem(map[string]*types.Item{"name": {S: new("2")}, "x": {N: new("abc")}})), over(nil)}, "cannot be converted to a numeric value"},
 		{"a delete is not sized", []WriteRequest{del}, ""},
 	}
 
@@ -349,7 +349,7 @@ func TestValidateWriteValuesItemSize(t *testing.T) {
 
 	// per item, in request order: the operation count, the numbers, then the size
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{over, badNumber}), putItemSizeMsg)
-	require.ErrorContains(t, ValidateWriteValues([]WriteValues{badNumber, over}), "cannot be converted into a number")
+	require.ErrorContains(t, ValidateWriteValues([]WriteValues{badNumber, over}), "cannot be converted to a numeric value")
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{over, {Operations: 0}}), putItemSizeMsg)
 	require.ErrorContains(t, ValidateWriteValues([]WriteValues{{Operations: 0}, over}), msgTransactWriteNoOp)
 
@@ -422,11 +422,11 @@ func TestValidateExpressionValuesSize(t *testing.T) {
 	// minidyn checks the numbers and the sets before the size, in any value: Local's order is not
 	// stable (#341), and sizing an unvalidated value would cost time and memory (a huge exponent)
 	big := list(sizedS(maxItemBytes + 1))
-	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {N: new("abc")}}), "cannot be converted into a number")
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {N: new("abc")}}), "cannot be converted to a numeric value")
 	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": {SS: []*string{}}}), "may not be empty")
 	// with several values over the limit, the lowest name is reported, whatever the map order
 	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": big, ":a": big}), "Item size has exceeded the maximum allowed size for key :a")
-	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": {M: map[string]*types.Item{"k": sizedS(maxItemBytes), "j": {N: new("abc")}}}}), "cannot be converted into a number")
+	require.ErrorContains(t, validateExpressionValues(map[string]*types.Item{":z": {M: map[string]*types.Item{"k": sizedS(maxItemBytes), "j": {N: new("abc")}}}}), "cannot be converted to a numeric value")
 }
 
 // The numbers and the sets of the placeholder values are checked before their size (#341 says
@@ -437,11 +437,11 @@ func TestValidateExpressionValues_NumbersAndSetsBeforeSize(t *testing.T) {
 	// a list just under the limit with a bad number: the number error, not the size error
 	near := &types.Item{L: []*types.Item{sizedS(409590), {N: new("abc")}}}
 	err := validateExpressionValues(map[string]*types.Item{":v": near})
-	require.ErrorContains(t, err, "A value provided cannot be converted into a number")
+	require.ErrorContains(t, err, "The parameter cannot be converted to a numeric value: abc")
 	require.NotContains(t, err.Error(), "Item size")
 
 	err = validateExpressionValues(map[string]*types.Item{":v": big})
-	require.ErrorContains(t, err, "cannot be converted into a number")
+	require.ErrorContains(t, err, "cannot be converted to a numeric value")
 
 	// a binary set with a nil member, next to an oversized list
 	over := &types.Item{L: []*types.Item{sizedS(maxItemBytes + 1)}}

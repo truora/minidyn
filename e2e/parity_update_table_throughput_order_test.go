@@ -195,14 +195,20 @@ func TestE2E_UpdateTableProvisionedKeptIndexes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) any {
+			run := func(t *testing.T, client *dynamodb.Client) any {
 				t.Helper()
 
 				return throughputOrderUpdate(t, client, tt.existing, &dynamodb.UpdateTableInput{
 					BillingMode: dynamodbtypes.BillingModeProvisioned, AttributeDefinitions: tt.attrs,
 					ProvisionedThroughput: tt.table, GlobalSecondaryIndexUpdates: tt.ups,
 				})
-			})
+			}
+			// this one answers Local's text on minidyn too; the others have real DynamoDB's (#472)
+			if tt.name != "UpdateNoCapacityBeforeKept" {
+				run = recordedTexts(run)
+			}
+
+			RunE2E(t, run)
 		})
 	}
 }

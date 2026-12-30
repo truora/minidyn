@@ -233,7 +233,7 @@ func TestValidateBatchGetKeys(t *testing.T) {
 		dupMsg   = "Provided list of item keys contains duplicates"
 		limitMsg = "Too many items requested for the BatchGetItem call"
 
-		numMsg       = "A value provided cannot be converted into a number"
+		numMsg       = "The parameter cannot be converted to a numeric value: abc"
 		precisionMsg = "DynamoDB only supports precision up to 38 digits"
 		overflowMsg  = "Number overflow. Attempting to store a number with magnitude larger than supported range"
 		emptySetMsg  = "One or more parameter values were invalid: An string set  may not be empty"

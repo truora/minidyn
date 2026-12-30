@@ -201,7 +201,10 @@ func TestE2E_OnDemandIndexCapacityRejectedLast(t *testing.T) {
 		}
 
 		t.Run("minidyn", func(t *testing.T) {
-			require.Equal(t, fmt.Sprintf(rejected, "UpdateTable", "fresh")+" | attributes: gk:S,id:S | indexes: existing", run(t, setupMinidynEndpoint(t)))
+			// UpdateTable words it apart from CreateTable, as real DynamoDB does (#472)
+			require.Equal(t, "operation error DynamoDB: UpdateTable, https response error StatusCode: 400, RequestID: , api error ValidationException: "+
+				"One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified for index: fresh when BillingMode is PAY_PER_REQUEST"+
+				" | attributes: gk:S,id:S | indexes: existing", run(t, setupMinidynEndpoint(t)))
 		})
 
 		t.Run("dynamodb-local", func(t *testing.T) {

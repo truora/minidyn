@@ -41,7 +41,7 @@ func TestTransactWriteValidatesTheItemsBeforeLookingUpTheToken(t *testing.T) {
 		"a number abc": {
 			1,
 			[]core.TransactWriteOp{badNumber},
-			"A value provided cannot be converted into a number | path: n; number: abc",
+			"The parameter cannot be converted to a numeric value: abc | path: n; number: abc",
 		},
 		"a name with an empty value": {
 			1,

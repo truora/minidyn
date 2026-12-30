@@ -129,7 +129,7 @@ func TestE2E_TransactPlaceholderKeysItemByItem(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+			RunE2E(t, recordedTexts(func(t *testing.T, client *dynamodb.Client) string {
 				t.Helper()
 
 				ctx := context.Background()
@@ -139,7 +139,7 @@ func TestE2E_TransactPlaceholderKeysItemByItem(t *testing.T) {
 				_, err := client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: tt.items})
 
 				return errString(err)
-			})
+			}))
 		})
 	}
 }

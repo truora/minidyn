@@ -55,7 +55,7 @@ func TestMatchConditionCheck_orderAndNativeMatcher(t *testing.T) {
 		values map[string]*types.Item
 		want   string
 	}{
-		{"InvalidNumberBeforeSize", map[string]*types.Item{":v": {N: new("x")}}, "cannot be converted into a number"},
+		{"InvalidNumberBeforeSize", map[string]*types.Item{":v": {N: new("x")}}, "cannot be converted to a numeric value"},
 		{"ValuesTooBigBeforeSize", map[string]*types.Item{":v": {S: new(strings.Repeat("x", 2*1024*1024))}}, valuesBig},
 		{"Size", map[string]*types.Item{":v": {S: new("x")}}, sizeCond + "5006"},
 	}

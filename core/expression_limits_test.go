@@ -70,7 +70,7 @@ func TestSearchData_expressionLimits(t *testing.T) {
 		{"LongValueKey", QueryInput{Scan: true, FilterExpression: "a = a", ExpressionAttributeValues: map[string]*types.Item{":" + strings.Repeat("a", 255): s("x")}}, longValue},
 		{"ValuesTooBig", QueryInput{Scan: true, FilterExpression: "a = :v", ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024-1))}}, valuesBig},
 		{"ValuesTooBigBeforeFilterSyntax", QueryInput{Scan: true, FilterExpression: "(((", ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024))}}, valuesBig},
-		{"ValuesTooBigAfterInvalidNumber", QueryInput{Scan: true, FilterExpression: "a = :v AND b = :n", ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024)), ":n": {N: new("x")}}}, "A value provided cannot be converted into a number"},
+		{"ValuesTooBigAfterInvalidNumber", QueryInput{Scan: true, FilterExpression: "a = :v AND b = :n", ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024)), ":n": {N: new("x")}}}, "The parameter cannot be converted to a numeric value: x"},
 		{"NamesTooBig", QueryInput{Scan: true, FilterExpression: "attribute_exists(#a)", Aliases: bigNames(33)}, namesBig},
 		{"NamesTooBigBeforeValues", QueryInput{Scan: true, FilterExpression: "a = :v", Aliases: bigNames(33), ExpressionAttributeValues: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024))}}, namesBig},
 	}
@@ -301,7 +301,7 @@ func TestValidateWriteValues_expressionLimits(t *testing.T) {
 		{"BigCondition", WriteValues{Operations: 1, Sized: cond(big)}, sizeCond + "5005"},
 		{"BigUpdate", WriteValues{Operations: 1, Sized: upd(spaces("REMOVE a", 5000), "")}, sizeUpdate},
 		{"BigConditionOfUpdate", WriteValues{Operations: 1, Sized: upd("REMOVE a", big)}, sizeCond + "5005"},
-		{"InvalidNumberBeforeBig", WriteValues{Operations: 1, Sized: cond(big), Expression: map[string]*types.Item{":n": {N: new("x")}}}, "A value provided cannot be converted into a number"},
+		{"InvalidNumberBeforeBig", WriteValues{Operations: 1, Sized: cond(big), Expression: map[string]*types.Item{":n": {N: new("x")}}}, "The parameter cannot be converted to a numeric value: x"},
 		{"EmptyNameValueBeforeBig", WriteValues{Operations: 1, Sized: cond(big), Names: map[string]string{"#n": ""}}, "Empty attribute name for key #n"},
 		{"ValuesTooBigBeforeBig", WriteValues{Operations: 1, Sized: cond(big), Expression: map[string]*types.Item{":v": s(strings.Repeat("x", 2*1024*1024))}}, valuesBig},
 		{"BigBeforeItemNumber", WriteValues{Operations: 1, Sized: cond(big), Item: map[string]*types.Item{"n": {N: new("x")}}}, sizeCond + "5005"},
@@ -324,7 +324,7 @@ func TestValidateWriteValues_expressionLimits(t *testing.T) {
 		{Operations: 1, Expressions: []string{"a = :n"}, Expression: map[string]*types.Item{":n": {N: new("x")}}},
 		{Operations: 1, Sized: cond(big)},
 	})
-	require.ErrorContains(t, err, "A value provided cannot be converted into a number")
+	require.ErrorContains(t, err, "The parameter cannot be converted to a numeric value: x")
 }
 
 func TestLabeledWriteExpressions(t *testing.T) {

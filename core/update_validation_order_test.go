@@ -13,7 +13,7 @@ import (
 // no expression, the key, the keys of the placeholders, the numbers and sizes, the update's own
 // problems, then the condition's, the names and values no expression uses, and RVOCCF last.
 func TestUpdateItemValidationOrder(t *testing.T) {
-	const badNumberText = "A value provided cannot be converted into a number for key :v"
+	const badNumberText = "The parameter cannot be converted to a numeric value: abc | path: :v"
 
 	table := orderTable(t)
 	key := map[string]*types.Item{"id": {S: new("001")}, "name": {S: new("Bulbasaur")}}

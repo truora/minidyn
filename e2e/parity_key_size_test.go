@@ -217,7 +217,7 @@ func ksPutCases() []ikCase {
 
 func TestE2E_KeySize_Put(t *testing.T) {
 	for _, tt := range ksPutCases() {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(ekRun(tt.fn))) })
 	}
 }
 
@@ -385,9 +385,9 @@ func TestE2E_KeySize_UpdateIndexKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RunE2E(t, ekRun(func(ctx context.Context, c *dynamodb.Client) error {
+			RunE2E(t, recordedTexts(ekRun(func(ctx context.Context, c *dynamodb.Client) error {
 				return tt.fn(ctx, c)
-			}))
+			})))
 		})
 	}
 }
@@ -545,7 +545,7 @@ func TestE2E_KeySize_Batches(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(ekRun(tt.fn))) })
 	}
 }
 
@@ -617,7 +617,7 @@ func TestE2E_KeySize_Transactions(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(ekRun(tt.fn))) })
 	}
 }
 
@@ -689,8 +689,8 @@ func TestE2E_KeySize_LocalUpdateDivergence(t *testing.T) {
 // DynamoDB Local indexes an item whose new index key is over the size limit, while the developer
 // guide ("Phases of index creation") lists a key size over the limit among the index key
 // violations that leave an item out of the index once it is ACTIVE. minidyn leaves it out. The item
-// stays in the table; a write that would put it in the index is rejected on both engines with
-// "Size limit exceeded", and deleting it is fine. See "Intentional divergences" in e2e/README.md.
+// stays in the table; a write that would put it in the index is rejected on both engines (minidyn
+// with real DynamoDB's text), and deleting it is fine. See "Intentional divergences" in e2e/README.md.
 func TestE2E_KeySize_BackfillDivergence(t *testing.T) {
 	const (
 		minidyn = "minidyn"
@@ -730,8 +730,17 @@ func TestE2E_KeySize_BackfillDivergence(t *testing.T) {
 
 				require.Equal(t, indexed, got.indexed)
 				require.Equal(t, 4, got.tableCount, "the items stay in the table")
-				require.Contains(t, got.updateOfOver, "One or more parameter values were invalid: Size limit exceeded")
-				require.Contains(t, got.putOfOver, "One or more parameter values were invalid: Size limit exceeded")
+				// an update of an item the index left out has a text of its own on real DynamoDB (#472)
+				update := "One or more parameter values were invalid: Size limit exceeded"
+				put := update
+
+				if engine == minidyn {
+					update = "The update expression attempted to update the secondary index key beyond allowed size limits"
+					put += " for Index Key "
+				}
+
+				require.Contains(t, got.updateOfOver, update)
+				require.Contains(t, got.putOfOver, put)
 				require.Equal(t, "ok", got.deleteOfOver)
 				require.Equal(t, []string{"limit", "ok"}, got.indexedAfter)
 			})

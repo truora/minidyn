@@ -201,7 +201,7 @@ func TestSearchData_requestErrorsComeBeforeAnyItemIsRead(t *testing.T) {
 		{
 			"QueryEmptyKeyConditionAfterBadNumber",
 			QueryInput{ExpressionAttributeValues: map[string]*types.Item{":n": {N: new("abc")}}, EmptyExpressions: types.KeyConditionExpr},
-			"A value provided cannot be converted into a number",
+			"The parameter cannot be converted to a numeric value: abc",
 		},
 	}
 

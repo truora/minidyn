@@ -85,7 +85,7 @@ func TestE2E_TableDefinitionsLocalFails(t *testing.T) {
 		}
 
 		defOnEach(t, nil, update,
-			contains("ValidationException: No provisioned throughput specified for the global secondary index"),
+			contains("ValidationException: One or more parameter values were invalid: Both ReadCapacityUnits and WriteCapacityUnits must be specified for index: fresh"),
 			contains(internalFailure))
 	})
 }

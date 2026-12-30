@@ -296,7 +296,7 @@ func TestE2E_ItemSize_Update(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { runEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { runMaskedEnumOrder(t, ahead, tt.name, "", ekRun(tt.fn)) })
 	}
 }
 
@@ -350,7 +350,7 @@ func TestE2E_ItemSize_BatchWrite(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(ekRun(tt.fn))) })
 	}
 }
 
@@ -408,7 +408,7 @@ func TestE2E_ItemSize_TransactWrite(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { RunE2E(t, ekRun(tt.fn)) })
+		t.Run(tt.name, func(t *testing.T) { RunE2E(t, recordedTexts(ekRun(tt.fn))) })
 	}
 }
 

@@ -91,7 +91,7 @@ func TestValidateItemAttributeValue_emptySetOrder(t *testing.T) {
 		{"empty then duplicate", &Item{L: []*Item{empty(), dup()}}, textEmptyStringSet},
 		{"duplicate then empty", &Item{L: []*Item{dup(), empty()}}, "contains duplicates"},
 		{"empty NS then bad number set", &Item{L: []*Item{{NS: []*string{}}, {NS: []*string{new("x")}}}}, textEmptyNumberSet},
-		{"bad number set then empty NS", &Item{L: []*Item{{NS: []*string{new("x")}}, {NS: []*string{}}}}, textInvalidNumber},
+		{"bad number set then empty NS", &Item{L: []*Item{{NS: []*string{new("x")}}, {NS: []*string{}}}}, "The parameter cannot be converted to a numeric value: x"},
 		{"empty then nil element", &Item{L: []*Item{empty(), nil}}, textEmptyStringSet},
 		{"nil element then empty", &Item{L: []*Item{nil, empty()}}, nullAttributeValueText},
 	}

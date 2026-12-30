@@ -14,32 +14,36 @@ import (
 // rejected on every write, wherever the number sits, and in the values of an expression.
 
 const (
-	msgInvalidNumber = "A value provided cannot be converted into a number"
-	msgOverflow      = "Number overflow. Attempting to store a number with magnitude larger than supported range"
-	msgUnderflow     = "Number underflow. Attempting to store a number with magnitude smaller than supported range"
-	msgPrecision     = "DynamoDB only supports precision up to 38 digits"
-	msgEAV           = "ExpressionAttributeValues contains invalid value: "
+	// msgNotANumber is followed by the number (#472), and msgInvalidNumber is the one for "abc".
+	msgNotANumber    = "The parameter cannot be converted to a numeric value: "
+	msgInvalidNumber = msgNotANumber + "abc"
+	// msgLongExponent is DynamoDB Local's text, kept for a number whose exponent does not fit in 32 bits.
+	msgLongExponent = "A value provided cannot be converted into a number"
+	msgOverflow     = "Number overflow. Attempting to store a number with magnitude larger than supported range"
+	msgUnderflow    = "Number underflow. Attempting to store a number with magnitude smaller than supported range"
+	msgPrecision    = "DynamoDB only supports precision up to 38 digits"
+	msgEAV          = "ExpressionAttributeValues contains invalid value: "
 
 	digits39 = "123456789012345678901234567890123456789"
 )
 
 var invalidNumbers = []struct{ in, msg string }{
-	{"abc", msgInvalidNumber},
-	{"", msgInvalidNumber},
-	{"-", msgInvalidNumber},
-	{"1e", msgInvalidNumber},
-	{"0x10", msgInvalidNumber},
-	{" 5", msgInvalidNumber},
-	{"NaN", msgInvalidNumber},
-	{"Infinity", msgInvalidNumber},
-	{"1e2147483648", msgInvalidNumber},
+	{"abc", msgNotANumber + "abc"},
+	{"", msgNotANumber + ""},
+	{"-", msgNotANumber + "-"},
+	{"1e", msgNotANumber + "1e"},
+	{"0x10", msgNotANumber + "0x10"},
+	{" 5", msgNotANumber + " 5"},
+	{"NaN", msgNotANumber + "NaN"},
+	{"Infinity", msgNotANumber + "Infinity"},
+	{"1e2147483648", msgLongExponent},
 	{"1e126", msgOverflow},
 	{"1e2147483647", msgOverflow},
 	{"10e2147483647", msgUnderflow},
 	{"100e2147483646", msgUnderflow},
 	{"100e2147483645", msgOverflow},
 	{"-10e2147483647", msgUnderflow},
-	{"100e2147483647", msgInvalidNumber},
+	{"100e2147483647", msgLongExponent},
 	{"1e-131", msgUnderflow},
 	{"1e-2147483647", msgUnderflow},
 	{digits39, msgPrecision},
@@ -199,7 +203,11 @@ func TestExpressionAttributeValues_validateNumbers(t *testing.T) {
 			t.Parallel()
 
 			table := numValidationTable()
+			// real DynamoDB names a value that is not a number without its placeholder (#472)
 			want := msgEAV + tc.msg
+			if strings.HasPrefix(tc.msg, msgNotANumber) {
+				want = tc.msg
+			}
 			values := map[string]*types.Item{":v": nItem(tc.in)}
 			nested := map[string]*types.Item{":v": list(&types.Item{M: map[string]*types.Item{"a": nItem(tc.in)}})}
 
@@ -266,7 +274,14 @@ func TestSearchData_validatesStartKeyNumbers(t *testing.T) {
 
 	for _, tc := range invalidNumbers {
 		_, err := table.SearchData(QueryInput{Scan: true, ExclusiveStartKey: numKey(tc.in)})
-		requireNumberError(t, err, tc.msg)
+
+		// an ExclusiveStartKey keeps DynamoDB Local's text of a value that is not a number
+		want := tc.msg
+		if strings.HasPrefix(tc.msg, msgNotANumber) {
+			want = ErrInvalidNumber.Error()
+		}
+
+		requireNumberError(t, err, want)
 	}
 }
 
@@ -473,7 +488,7 @@ func TestSearchData_numbersBeforeExpressions(t *testing.T) {
 
 	table := numValidationTable()
 	bad := map[string]*types.Item{":v": nItem("abc")}
-	want := msgEAV + msgInvalidNumber
+	want := msgInvalidNumber
 
 	for name, in := range map[string]QueryInput{
 		"undeclared name": {Scan: true, FilterExpression: "#n = :v", ExpressionAttributeValues: bad},
@@ -531,7 +546,7 @@ func TestValidateWriteValues(t *testing.T) {
 		{Operations: 1, Item: numKey("1")},
 		{Operations: 1, Expressions: []string{"a = :v"}, Expression: map[string]*types.Item{":v": nItem("abc")}, Item: numItem(nItem("1e126"))},
 	})
-	requireNumberError(t, err, msgEAV+msgInvalidNumber)
+	requireNumberError(t, err, msgInvalidNumber)
 
 	err = ValidateWriteValues([]WriteValues{
 		{Operations: 1, Item: numItem(nItem("1e126")), Expression: map[string]*types.Item{":v": nItem("1")}},

@@ -193,12 +193,15 @@ func TestE2E_UpdateTableCreateIndexBackfill(t *testing.T) {
 
 		const wrongTypeUpdateErr = "operation error DynamoDB: UpdateItem, https response error StatusCode: 400, RequestID: , " +
 			"api error ValidationException: One or more parameter values were invalid: Type mismatch for Index Key"
+		// real DynamoDB's text for an update of an item the index left out, which minidyn gives (#472)
+		const wrongTypeUpdateReal = "operation error DynamoDB: UpdateItem, https response error StatusCode: 400, RequestID: , " +
+			"api error ValidationException: The update expression attempted to update the secondary index key to unsupported type"
 
 		wrongType := backfillRecord("wrong", map[string]dynamodbtypes.AttributeValue{"type": &dynamodbtypes.AttributeValueMemberN{Value: "5"}})
 		common := []string{
 			"scan", "a1(extra,id,type)", "a2(extra,id,type)", "b1(extra,id,type)",
 			"query a", "a1(extra,id,type)", "a2(extra,id,type)",
-			"update wrong: " + wrongTypeUpdateErr, "extra of wrong: S:e-wrong",
+			"update wrong: " + wrongTypeUpdateReal, "extra of wrong: S:e-wrong",
 			"delete wrong: OK",
 			"scan after deletes", "a1(extra,id,type)", "a2(extra,id,type)", "b1(extra,id,type)",
 		}
@@ -221,7 +224,7 @@ func TestE2E_UpdateTableCreateIndexBackfill(t *testing.T) {
 
 				got := backfillOutcome(t, client, gsiAll(), append(backfillBaseItems(), wrongType), []string{"wrong"}, []string{"wrong"})
 
-				// Both engines reject the update, with the same text, and leave the item as it was.
+				// Both engines reject the update, each with its own text, and leave the item as it was.
 				require.Equal(t, want[engine], got)
 			})
 		}

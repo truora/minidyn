@@ -87,7 +87,7 @@ func TestValidateNumberSet_orderOfChecks(t *testing.T) {
 		want string
 	}{
 		{"duplicate then bad number", []*string{new("1"), new("1.0"), new("abc")}, textDuplicateNumberSet},
-		{"bad number then duplicate", []*string{new("1"), new("abc"), new("1")}, "A value provided cannot be converted into a number"},
+		{"bad number then duplicate", []*string{new("1"), new("abc"), new("1")}, "The parameter cannot be converted to a numeric value: abc"},
 	}
 
 	for _, tt := range tests {

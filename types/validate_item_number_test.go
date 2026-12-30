@@ -9,11 +9,14 @@ import (
 )
 
 const (
-	textInvalidNumber = "A value provided cannot be converted into a number"
-	textOverflow      = "Number overflow. Attempting to store a number with magnitude larger than supported range"
-	textUnderflow     = "Number underflow. Attempting to store a number with magnitude smaller than supported range"
-	textPrecision     = "DynamoDB only supports precision up to 38 digits"
-	textDuplicates    = "One or more parameter values were invalid: Input collection"
+	textNotANumber    = "The parameter cannot be converted to a numeric value: "
+	textInvalidNumber = textNotANumber + "abc"
+	// textLongExponent is DynamoDB Local's text, kept for a number whose exponent does not fit in 32 bits.
+	textLongExponent = "A value provided cannot be converted into a number"
+	textOverflow     = "Number overflow. Attempting to store a number with magnitude larger than supported range"
+	textUnderflow    = "Number underflow. Attempting to store a number with magnitude smaller than supported range"
+	textPrecision    = "DynamoDB only supports precision up to 38 digits"
+	textDuplicates   = "One or more parameter values were invalid: Input collection"
 )
 
 func numItem(s string) *Item { return &Item{N: &s} }
@@ -36,15 +39,18 @@ func TestValidateItemAttributeValue_numbers(t *testing.T) {
 		{"limits", numItem("9.9999999999999999999999999999999999999E+125"), ""},
 		{"smallest", numItem("-1e-130"), ""},
 		{"zero with an exponent in 32 bits", numItem("0e2147483647"), ""},
-		{"zero with an exponent past 32 bits", numItem("0e99999999999"), textInvalidNumber},
+		{"zero with an exponent past 32 bits", numItem("0e99999999999"), textLongExponent},
 		{"not a number", numItem("abc"), textInvalidNumber},
-		{"empty", numItem(""), textInvalidNumber},
-		{"sign only", numItem("-"), textInvalidNumber},
-		{"hex", numItem("0x10"), textInvalidNumber},
-		{"space", numItem(" 5"), textInvalidNumber},
-		{"NaN", numItem("NaN"), textInvalidNumber},
-		{"exponent past 32 bits", numItem("1e2147483648"), textInvalidNumber},
-		{"negative exponent past 32 bits", numItem("1e-2147483649"), textInvalidNumber},
+		{"empty", numItem(""), textNotANumber + ""},
+		{"sign only", numItem("-"), textNotANumber + "-"},
+		{"hex", numItem("0x10"), textNotANumber + "0x10"},
+		{"space", numItem(" 5"), textNotANumber + " 5"},
+		{"NaN", numItem("NaN"), textNotANumber + "NaN"},
+		{"exponent past 32 bits", numItem("1e2147483648"), textLongExponent},
+		{"negative exponent past 32 bits", numItem("1e-2147483649"), textLongExponent},
+		{"exponent without digits", numItem("1e+"), textNotANumber + "1e+"},
+		{"signs and point with an exponent past 32 bits", numItem("-1.5E+2147483648"), textLongExponent},
+		{"two points", numItem("1.2.3e2147483648"), textNotANumber + "1.2.3e2147483648"},
 		{"overflow", numItem("1e126"), textOverflow},
 		{"overflow with exponent at 32 bits", numItem("1e2147483647"), textOverflow},
 		{"underflow", numItem("-1e-131"), textUnderflow},
@@ -58,7 +64,7 @@ func TestValidateItemAttributeValue_numbers(t *testing.T) {
 		{"deep", &Item{L: []*Item{{M: map[string]*Item{"a": {L: []*Item{numItem("1e-131")}}}}}}, textUnderflow},
 		{"number set member", &Item{NS: []*string{new("1"), new("abc")}}, textInvalidNumber},
 		{"number set member precision", &Item{NS: []*string{new(digits39)}}, textPrecision},
-		{"nil number set member", &Item{NS: []*string{nil, new("1")}}, textInvalidNumber},
+		{"nil number set member", &Item{NS: []*string{nil, new("1")}}, "One or more parameter values were invalid: Numeric sets may not contain null"},
 	}
 
 	for _, tt := range tests {
@@ -144,10 +150,10 @@ func TestValidateExpressionAttributeValues(t *testing.T) {
 		vals map[string]*Item
 		want string
 	}{
-		{"invalid", map[string]*Item{":v": numItem("abc")}, prefix + textInvalidNumber + " for key :v"},
+		{"invalid", map[string]*Item{":v": numItem("abc")}, textInvalidNumber + " | path: :v; number: abc"},
 		{"overflow", map[string]*Item{":v": numItem("1e126")}, prefix + textOverflow + " for key :v"},
 		{"nested", map[string]*Item{":w": {L: []*Item{numItem("1e-131")}}}, prefix + textUnderflow + " for key :w"},
-		{"set", map[string]*Item{":s": {NS: []*string{new("1"), new("x")}}}, prefix + textInvalidNumber + " for key :s"},
+		{"set", map[string]*Item{":s": {NS: []*string{new("1"), new("x")}}}, "The parameter cannot be converted to a numeric value: x | path: :s; number: x"},
 		{"precision", map[string]*Item{":p": numItem("123456789012345678901234567890123456789")}, prefix + textPrecision + " for key :p"},
 	}
 

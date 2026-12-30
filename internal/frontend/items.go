@@ -129,7 +129,7 @@ func (e *Engine) PutItem(req *Request, load func() types.PutItemInput, done func
 	// an error of core.Table.Put always comes with a nil item
 	item, err := table.Put(&in)
 	if err != nil {
-		return sdkmap.MapKnownError(err)
+		return sdkmap.MapKnownError(core.PutItemError(err))
 	}
 
 	done(Result{Item: item, Consumed: capacity.ForItemWrite(mode, table, nameOf(req.Table), in.Item, before, in.Item)})
@@ -189,7 +189,7 @@ func (e *Engine) UpdateItem(req *Request, load func() types.UpdateItemInput, don
 
 	item, err := table.Update(&in)
 	if err != nil {
-		return sdkmap.MapKnownError(err)
+		return sdkmap.MapKnownError(core.UpdateItemError(err))
 	}
 
 	var after map[string]*types.Item

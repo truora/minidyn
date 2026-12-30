@@ -100,7 +100,7 @@ func setDuplicateValues() []nullSetValue {
 }
 
 func TestE2E_SetDuplicateText(t *testing.T) {
-	RunE2E(t, func(t *testing.T, client *dynamodb.Client) []string {
+	RunE2E(t, recordedNullMemberTexts(func(t *testing.T, client *dynamodb.Client) []string {
 		t.Helper()
 
 		env := emptySetSetup(t, nullSetClient(t, client))
@@ -122,5 +122,5 @@ func TestE2E_SetDuplicateText(t *testing.T) {
 		}
 
 		return out
-	})
+	}))
 }

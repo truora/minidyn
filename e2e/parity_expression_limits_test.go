@@ -124,11 +124,19 @@ type limCase struct {
 func runLimitCases(t *testing.T, cases []limCase) {
 	t.Helper()
 
+	runMaskedLimitCases(t, cases, nil)
+}
+
+// runMaskedLimitCases is runLimitCases for cases whose answers mask rewrites before they are
+// compared; nil compares them as they are.
+func runMaskedLimitCases(t *testing.T, cases []limCase, mask func(func(*testing.T, *dynamodb.Client) string) func(*testing.T, *dynamodb.Client) string) {
+	t.Helper()
+
 	ops := limOps()
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			RunE2E(t, func(t *testing.T, client *dynamodb.Client) string {
+			run := func(t *testing.T, client *dynamodb.Client) string {
 				t.Helper()
 
 				ctx := context.Background()
@@ -136,7 +144,12 @@ func runLimitCases(t *testing.T, cases []limCase) {
 				parityCreatePokemon(ctx, t, client, parityPokemon{ID: "p1", Type: "fire", Name: "Charmander"})
 
 				return errString(ops[tc.op](ctx, client, tc.parts))
-			})
+			}
+			if mask != nil {
+				run = mask(run)
+			}
+
+			RunE2E(t, run)
 		})
 	}
 }
@@ -307,8 +320,12 @@ func TestE2E_ExpressionAttributesSize(t *testing.T) {
 		{"TransactPutNames", "TransactPut", limParts{cond: bigExists, names: big}},
 		{"PutNamesBeforeValues", "Put", limParts{cond: bigExists + " AND a = :v", names: big, values: value(over)}},
 		{"PutValuesBeforeSyntax", "Put", limParts{cond: "((( :v", values: value(over)}},
-		{"PutInvalidNumberBeforeValues", "Put", limParts{cond: "a = :v AND b = :n", values: map[string]dynamodbtypes.AttributeValue{":v": limStr(strings.Repeat("x", over)), ":n": &dynamodbtypes.AttributeValueMemberN{Value: "x"}}}},
 	})
+
+	// the bad number is worded as real DynamoDB words it by minidyn (#472)
+	runMaskedLimitCases(t, []limCase{
+		{"PutInvalidNumberBeforeValues", "Put", limParts{cond: "a = :v AND b = :n", values: map[string]dynamodbtypes.AttributeValue{":v": limStr(strings.Repeat("x", over)), ":n": &dynamodbtypes.AttributeValueMemberN{Value: "x"}}}},
+	}, recordedTexts[string])
 }
 
 // An expression whose text, names and values together are over 1 MiB is rejected by both engines

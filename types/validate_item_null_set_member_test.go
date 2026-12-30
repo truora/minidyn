@@ -12,7 +12,8 @@ import (
 // InternalFailure to the BS one, for which minidyn picks a ValidationException (D1, level 3).
 const (
 	textNullStringMember = "One or more parameter values were invalid: An string set may not have a null string as a member"
-	textNullBinaryMember = "One or more parameter values were invalid: A binary set may not have a null binary as a member"
+	textNullBinaryMember = "One or more parameter values were invalid: Binary sets may not contain null or empty values"
+	textNullNumberMember = "One or more parameter values were invalid: Numeric sets may not contain null"
 )
 
 func nullMemberSets() map[string]struct {
@@ -24,7 +25,7 @@ func nullMemberSets() map[string]struct {
 		text string
 	}{
 		"SS": {&Item{SS: []*string{new("a"), nil}}, textNullStringMember},
-		"NS": {&Item{NS: []*string{new("1"), nil}}, textInvalidNumber},
+		"NS": {&Item{NS: []*string{new("1"), nil}}, textNullNumberMember},
 		"BS": {&Item{BS: [][]byte{[]byte("a"), nil}}, textNullBinaryMember},
 	}
 }
@@ -75,7 +76,7 @@ func TestValidateItemAttributeValue_nullSetMemberDetail(t *testing.T) {
 	require.EqualError(t, err, textNullBinaryMember+" | reason: BS member 0 is nil")
 
 	err = ValidateItemAttributeValue(&Item{NS: []*string{new("1"), nil}})
-	require.EqualError(t, err, textInvalidNumber+" | reason: NS member 1 is nil")
+	require.EqualError(t, err, textNullNumberMember+" | reason: NS member 1 is nil")
 	require.ErrorIs(t, err, ErrInvalidNumber)
 }
 
@@ -122,10 +123,10 @@ func TestValidateItemAttributeValue_nullSetMemberOrder(t *testing.T) {
 		{"SS null then duplicate", ss(nil, a, a), "contains duplicates"},
 		{"SS empty and null are not duplicates", ss(new(""), nil), textNullStringMember},
 		{"SS null and empty are not duplicates", ss(nil, new("")), textNullStringMember},
-		{"NS null then duplicate", ns(nil, one, one), textInvalidNumber},
+		{"NS null then duplicate", ns(nil, one, one), textNullNumberMember},
 		{"NS duplicate then null", ns(one, one, nil), "contains duplicates"},
-		{"NS two nulls", ns(nil, nil), textInvalidNumber},
-		{"NS null then bad number", ns(nil, new("abc")), textInvalidNumber},
+		{"NS two nulls", ns(nil, nil), textNullNumberMember},
+		{"NS null then bad number", ns(nil, new("abc")), textNullNumberMember},
 		{"NS bad number then null", ns(new("abc"), nil), textInvalidNumber},
 		{"list null SS then empty SS", list(ss(nil), ss()), textNullStringMember},
 		{"list empty SS then null SS", list(ss(), ss(nil)), textEmptyStringSet},
@@ -133,7 +134,7 @@ func TestValidateItemAttributeValue_nullSetMemberOrder(t *testing.T) {
 		{"list bad number then null SS", list(numItem("abc"), ss(nil)), textInvalidNumber},
 		{"list null SS then duplicate SS", list(ss(nil), ss(a, a)), textNullStringMember},
 		{"list duplicate SS then null SS", list(ss(a, a), ss(nil)), "contains duplicates"},
-		{"list null NS then null SS", list(ns(nil), ss(nil)), textInvalidNumber},
+		{"list null NS then null SS", list(ns(nil), ss(nil)), textNullNumberMember},
 		{"list null SS then null NS", list(ss(nil), ns(nil)), textNullStringMember},
 		{"BS null in two nulls", bs(nil, nil), textNullBinaryMember},
 		{"BS duplicate then null", bs([]byte("a"), []byte("a"), nil), textNullBinaryMember},
@@ -183,6 +184,6 @@ func TestValidateNullBinarySetMembers(t *testing.T) {
 	require.NoError(t, ValidateNullBinarySetMembers(map[string]*Item{"a": nil, "b": {N: &abc}, "c": {BS: [][]byte{{}}}}))
 
 	err := ValidateNullBinarySetMembers(map[string]*Item{"a": {N: &abc}, "b": {L: []*Item{{BS: [][]byte{nil}}}}})
-	require.ErrorContains(t, err, "A binary set may not have a null binary as a member")
+	require.ErrorContains(t, err, "Binary sets may not contain null or empty values")
 	require.ErrorContains(t, err, "b")
 }

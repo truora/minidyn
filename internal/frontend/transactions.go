@@ -26,6 +26,9 @@ type TransactWrite struct {
 	// only raw JSON sends.
 	Items     int
 	ItemsNull bool
+	// NullEntries marks the members of TransactItems that are null, which only raw JSON sends. It
+	// is nil when none is.
+	NullEntries []bool
 	// Token is the ClientRequestToken, nil when the request sent none.
 	Token *string
 	// ReturnConsumedCapacity is the text of the request's ReturnConsumedCapacity, "" when it sent none.
@@ -87,7 +90,12 @@ func (e *Engine) TransactWriteItems(req *TransactWrite, load func() []core.Trans
 	// item by item, before the ClientRequestToken is looked up and before any other problem (#345).
 	// The names or values an item does not use are in that walk too, as real DynamoDB reports them
 	// (#470). A problem of an item's expressions is reported after the lookup (core.IsInItemTurn).
-	valuesErr := core.ValidateWriteValues(e.writeValues(req.Items, ops))
+	values := e.writeValues(req.Items, ops)
+	for i, null := range req.NullEntries {
+		values[i].Null = null
+	}
+
+	valuesErr := core.ValidateWriteValues(values)
 	if valuesErr != nil && !core.IsInItemTurn(valuesErr) {
 		return nil, sdkmap.MapKnownError(valuesErr)
 	}
@@ -489,8 +497,9 @@ type TransactGet struct {
 // TransactGetEntry is one member of a TransactGetItems request in the types of minidyn.
 type TransactGetEntry struct {
 	// NoGet says the member sets no Get, which is what a null member looks like once decoded. The
-	// other fields are then empty.
+	// other fields are then empty. Null says it is one, which only raw JSON tells apart.
 	NoGet bool
+	Null  bool
 	// Table is the table as the request wrote it, a name or an ARN; the engine names it by its name,
 	// in place.
 	Table      string
@@ -604,6 +613,15 @@ func (e *Engine) entriesFailure(entries []TransactGetEntry) error {
 	return nil
 }
 
+// noGetError is the error of the entry at index i, which has no Get: it is null, or an empty object.
+func noGetError(i int, null bool) error {
+	if null {
+		return sdkmap.MapKnownError(core.TransactNullEntryError(i))
+	}
+
+	return sdkmap.MapKnownError(core.TransactGetNoGetError(i))
+}
+
 // checkTransactGet walks the entries in request order, as DynamoDB Local does, and returns two
 // errors: entryErr for an entry without a Get, which answers before the emulated failure and an
 // invalid ReturnConsumedCapacity (#319), and itemErr for the first other problem, which answers
@@ -616,7 +634,7 @@ func (e *Engine) checkTransactGet(entries []TransactGetEntry, key func(i int) ma
 	for i := range entries {
 		entry := &entries[i]
 		if entry.NoGet {
-			return sdkmap.MapKnownError(core.TransactGetNoGetError(i)), nil
+			return noGetError(i, entry.Null), nil
 		}
 
 		// A TransactGetItems does not check the format of a name (Local), but the ARNs real DynamoDB
